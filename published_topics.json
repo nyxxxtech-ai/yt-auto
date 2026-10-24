@@ -1,6 +1,5 @@
 {
   "topics": [
-    "The bizarre 'fluorescent glass' crystal lattice doped with rare-earth ions that stores and emits light indefinitely at room temperature without fading.",
     "The 'Macroscopic Quantum Superposition' states in diamond crystal oscillators that keep single objects in two separate vibrational locations simultaneously",
     "How 'Quantum Carpentry' lets physicists use laser beams to nail free-floating atoms into rigid three-dimensional crystal cages made entirely of light",
     "How 'pulsar timing arrays' use dead spinning neutron stars scattered across the galaxy as an organic galactic clock to detect ultra-low frequency gravitational wave hums.",
@@ -89,9 +88,10 @@
     "Silica Aerogel: The 99.8% air solid matrix that stops a 1000-degree blowtorch from melting a crayon",
     "Silica Aerogel: The 99.8% air solid matrix that stops a 1000-degree blowtorch from melting a crayon",
     "Silica Aerogel: The 99.8% air solid matrix that stops a 1000-degree blowtorch from melting a crayon",
+    "Silica Aerogel: The 99.8% air solid matrix that stops a 1000-degree blowtorch from melting a crayon",
     "Silica Aerogel: The 99.8% air solid matrix that stops a 1000-degree blowtorch from melting a crayon"
   ],
-  "subcluster_idx": 3,
+  "subcluster_idx": 4,
   "fallback_idx": 13,
-  "call_count": 443
+  "call_count": 444
 }
