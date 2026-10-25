@@ -1,6 +1,5 @@
 {
   "topics": [
-    "The programmable shape-shifting metamaterial lattice composed of microscopic buckyballs that instantly snaps into locked rigid structures upon absorbing sudden kinetic impacts.",
     "Silica Aerogel: The 99.8% air solid matrix that stops a 1000-degree blowtorch from melting a crayon",
     "How the Novikov Self-Consistency Principle Restricts Closed Timelike Curves to Prevent Any Actual Grandfather Paradox Violations",
     "Magnetars: The super-dense magnetic stars whose field would dissolve human atoms from 1,000 miles away",
@@ -89,9 +88,10 @@
     "Silica Aerogel: The 99.8% air solid matrix that stops a 1000-degree blowtorch from melting a crayon",
     "Silica Aerogel: The 99.8% air solid matrix that stops a 1000-degree blowtorch from melting a crayon",
     "Silica Aerogel: The 99.8% air solid matrix that stops a 1000-degree blowtorch from melting a crayon",
+    "Silica Aerogel: The 99.8% air solid matrix that stops a 1000-degree blowtorch from melting a crayon",
     "Silica Aerogel: The 99.8% air solid matrix that stops a 1000-degree blowtorch from melting a crayon"
   ],
-  "subcluster_idx": 2,
+  "subcluster_idx": 3,
   "fallback_idx": 13,
-  "call_count": 447
+  "call_count": 448
 }
