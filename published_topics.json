@@ -1,6 +1,5 @@
 {
   "topics": [
-    "Strontium Optical Lattice Clocks: Timekeepers so precise they lose less than one second in 30 billion years",
     "The 'Entropy-Reverse' cooling effect in Josephson junction arrays, where microscopic superconducting loops extract heat from the environment to trigger localized time-reversal symmetry.",
     "How 'Macroscopic Quantum Tunneling' lets solid superconducting loops ghost right through impenetrable energy barriers like subatomic ghosts.",
     "The 'Ghost Pulse' of PSR J1719-1438, a planet-sized diamond core leftover from a stripped neutron star that defies planetary formation physics.",
@@ -89,9 +88,10 @@
     "Magnetars: The super-dense magnetic stars whose field would dissolve human atoms from 1,000 miles away",
     "Magnetars: The super-dense magnetic stars whose field would dissolve human atoms from 1,000 miles away",
     "Strontium Optical Lattice Clocks: Timekeepers so precise they lose less than one second in 30 billion years",
+    "Strontium Optical Lattice Clocks: Timekeepers so precise they lose less than one second in 30 billion years",
     "Strontium Optical Lattice Clocks: Timekeepers so precise they lose less than one second in 30 billion years"
   ],
-  "subcluster_idx": 3,
+  "subcluster_idx": 4,
   "fallback_idx": 20,
-  "call_count": 453
+  "call_count": 454
 }
