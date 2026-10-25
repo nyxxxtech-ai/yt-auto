@@ -1,6 +1,5 @@
 {
   "topics": [
-    "Magnetars: The super-dense magnetic stars whose field would dissolve human atoms from 1,000 miles away",
     "The 'Cosmic String' Candidate J1000+0221: A One-Million-Light-Year-Long Crack in Spacetime That Double-Images Background Quasars",
     "The self-assembling peptide nanofiber hydrogel that instantly cross-links inside human tissue to stop arterial bleeding without any pressure.",
     "Strontium Optical Lattice Clocks: Timekeepers so precise they lose less than one second in 30 billion years",
@@ -89,9 +88,10 @@
     "Silica Aerogel: The 99.8% air solid matrix that stops a 1000-degree blowtorch from melting a crayon",
     "Silica Aerogel: The 99.8% air solid matrix that stops a 1000-degree blowtorch from melting a crayon",
     "Silica Aerogel: The 99.8% air solid matrix that stops a 1000-degree blowtorch from melting a crayon",
+    "Magnetars: The super-dense magnetic stars whose field would dissolve human atoms from 1,000 miles away",
     "Magnetars: The super-dense magnetic stars whose field would dissolve human atoms from 1,000 miles away"
   ],
-  "subcluster_idx": 0,
+  "subcluster_idx": 1,
   "fallback_idx": 17,
-  "call_count": 450
+  "call_count": 451
 }
