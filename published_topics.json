@@ -1,6 +1,5 @@
 {
   "topics": [
-    "The bizarre 'flux pinning' phenomenon in yttrium barium copper oxide superconductors that locks floating magnets permanently in mid-air against gravity.",
     "How 'Negative Absolute Temperature' systems in ultra-cold atomic lattices achieve states hotter than infinity by completely inverting thermodynamic energy distributions.",
     "Graphene Aerogel: The world's lightest solid that can rest atop a flower petal without bending it",
     "How the dead pulsar PSR B1257+12 hosts the first-ever discovered exoplanets, which were chillingly born from the vaporized graveyard ashes of a catastrophic supernova explosion",
@@ -89,9 +88,10 @@
     "Bose-Einstein Condensate: The macroscopic quantum state where thousands of chilled atoms act as one wave",
     "Bose-Einstein Condensate: The macroscopic quantum state where thousands of chilled atoms act as one wave",
     "Bose-Einstein Condensate: The macroscopic quantum state where thousands of chilled atoms act as one wave",
-    "Bose-Einstein Condensate: The macroscopic quantum state where thousands of chilled atoms act as one wave"
+    "Bose-Einstein Condensate: The macroscopic quantum state where thousands of chilled atoms act as one wave",
+    "Graphene Aerogel: The world's lightest solid that can rest atop a flower petal without bending it"
   ],
-  "subcluster_idx": 3,
-  "fallback_idx": 24,
-  "call_count": 458
+  "subcluster_idx": 4,
+  "fallback_idx": 4,
+  "call_count": 459
 }
