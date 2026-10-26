@@ -1,6 +1,5 @@
 {
   "topics": [
-    "How 'Macroscopic Quantum Tunneling' lets solid superconducting loops ghost right through impenetrable energy barriers like subatomic ghosts.",
     "The 'Ghost Pulse' of PSR J1719-1438, a planet-sized diamond core leftover from a stripped neutron star that defies planetary formation physics.",
     "Bose-Einstein Condensate: The macroscopic quantum state where thousands of chilled atoms act as one wave",
     "The bizarre 'flux pinning' phenomenon in yttrium barium copper oxide superconductors that locks floating magnets permanently in mid-air against gravity.",
@@ -89,9 +88,10 @@
     "Strontium Optical Lattice Clocks: Timekeepers so precise they lose less than one second in 30 billion years",
     "Strontium Optical Lattice Clocks: Timekeepers so precise they lose less than one second in 30 billion years",
     "Strontium Optical Lattice Clocks: Timekeepers so precise they lose less than one second in 30 billion years",
+    "Bose-Einstein Condensate: The macroscopic quantum state where thousands of chilled atoms act as one wave",
     "Bose-Einstein Condensate: The macroscopic quantum state where thousands of chilled atoms act as one wave"
   ],
-  "subcluster_idx": 0,
+  "subcluster_idx": 1,
   "fallback_idx": 24,
-  "call_count": 455
+  "call_count": 456
 }
