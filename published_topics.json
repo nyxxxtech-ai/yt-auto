@@ -1,6 +1,5 @@
 {
   "topics": [
-    "Bose-Einstein Condensate: The macroscopic quantum state where thousands of chilled atoms act as one wave",
     "The bizarre 'flux pinning' phenomenon in yttrium barium copper oxide superconductors that locks floating magnets permanently in mid-air against gravity.",
     "How 'Negative Absolute Temperature' systems in ultra-cold atomic lattices achieve states hotter than infinity by completely inverting thermodynamic energy distributions.",
     "Graphene Aerogel: The world's lightest solid that can rest atop a flower petal without bending it",
@@ -89,9 +88,10 @@
     "Strontium Optical Lattice Clocks: Timekeepers so precise they lose less than one second in 30 billion years",
     "Bose-Einstein Condensate: The macroscopic quantum state where thousands of chilled atoms act as one wave",
     "Bose-Einstein Condensate: The macroscopic quantum state where thousands of chilled atoms act as one wave",
+    "Bose-Einstein Condensate: The macroscopic quantum state where thousands of chilled atoms act as one wave",
     "Bose-Einstein Condensate: The macroscopic quantum state where thousands of chilled atoms act as one wave"
   ],
-  "subcluster_idx": 2,
+  "subcluster_idx": 3,
   "fallback_idx": 24,
-  "call_count": 457
+  "call_count": 458
 }
