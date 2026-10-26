@@ -1,6 +1,5 @@
 {
   "topics": [
-    "Graphene Aerogel: The world's lightest solid that can rest atop a flower petal without bending it",
     "How the dead pulsar PSR B1257+12 hosts the first-ever discovered exoplanets, which were chillingly born from the vaporized graveyard ashes of a catastrophic supernova explosion",
     "The synthetic molecular 'nanocars' powered by electrical pulses that race across gold surfaces on four microscopic buckyball wheels.",
     "Neutron Star Degeneracy: Why a single sugar-cube volume of neutron star weighs as much as Mount Everest",
@@ -89,9 +88,10 @@
     "Bose-Einstein Condensate: The macroscopic quantum state where thousands of chilled atoms act as one wave",
     "Bose-Einstein Condensate: The macroscopic quantum state where thousands of chilled atoms act as one wave",
     "Graphene Aerogel: The world's lightest solid that can rest atop a flower petal without bending it",
+    "Graphene Aerogel: The world's lightest solid that can rest atop a flower petal without bending it",
     "Graphene Aerogel: The world's lightest solid that can rest atop a flower petal without bending it"
   ],
-  "subcluster_idx": 0,
+  "subcluster_idx": 1,
   "fallback_idx": 4,
-  "call_count": 460
+  "call_count": 461
 }
