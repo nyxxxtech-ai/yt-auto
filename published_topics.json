@@ -1,6 +1,5 @@
 {
   "topics": [
-    "The self-folding origami metamaterial built from microscopic polymer sheets that automatically configures its shape when exposed to near-infrared light.",
     "How 'Kagome Metal' Crystal Lattices Force Electrons into Frustrated Flat Bands That Generate Spontaneous Magnetic Vortices",
     "DNA Origami Nanobots: Synthetic molecular containers programmed to deliver payloads at cellular scale",
     "How 'Anyons' in two-dimensional quantum systems remember their movement history by tying microscopic geometric knots in invisible fields.",
@@ -89,9 +88,10 @@
     "Neutron Star Degeneracy: Why a single sugar-cube volume of neutron star weighs as much as Mount Everest",
     "Metallic Hydrogen: The superheated ultra-high pressure fuel synthesized inside diamond anvil cells",
     "Metallic Hydrogen: The superheated ultra-high pressure fuel synthesized inside diamond anvil cells",
+    "DNA Origami Nanobots: Synthetic molecular containers programmed to deliver payloads at cellular scale",
     "DNA Origami Nanobots: Synthetic molecular containers programmed to deliver payloads at cellular scale"
   ],
-  "subcluster_idx": 2,
+  "subcluster_idx": 3,
   "fallback_idx": 18,
-  "call_count": 467
+  "call_count": 468
 }
