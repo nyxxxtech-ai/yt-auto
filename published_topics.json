@@ -1,6 +1,5 @@
 {
   "topics": [
-    "Neutron Star Degeneracy: Why a single sugar-cube volume of neutron star weighs as much as Mount Everest",
     "How 'Maxwell's Demon' thought experiments were experimentally realized using single-electron transistors that physically extract usable work from thermal noise.",
     "Metallic Hydrogen: The superheated ultra-high pressure fuel synthesized inside diamond anvil cells",
     "The 'Diamond Rain' of the Exoplanet WASP-121b, Where Scorching Atmospheres Forge Molten Gemstones and Hurl Them Through Alien Skies",
@@ -89,9 +88,10 @@
     "Graphene Aerogel: The world's lightest solid that can rest atop a flower petal without bending it",
     "Graphene Aerogel: The world's lightest solid that can rest atop a flower petal without bending it",
     "Neutron Star Degeneracy: Why a single sugar-cube volume of neutron star weighs as much as Mount Everest",
+    "Neutron Star Degeneracy: Why a single sugar-cube volume of neutron star weighs as much as Mount Everest",
     "Neutron Star Degeneracy: Why a single sugar-cube volume of neutron star weighs as much as Mount Everest"
   ],
-  "subcluster_idx": 3,
+  "subcluster_idx": 4,
   "fallback_idx": 7,
-  "call_count": 463
+  "call_count": 464
 }
