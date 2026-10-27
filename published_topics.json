@@ -1,6 +1,5 @@
 {
   "topics": [
-    "How 'Kagome Metal' Crystal Lattices Force Electrons into Frustrated Flat Bands That Generate Spontaneous Magnetic Vortices",
     "DNA Origami Nanobots: Synthetic molecular containers programmed to deliver payloads at cellular scale",
     "How 'Anyons' in two-dimensional quantum systems remember their movement history by tying microscopic geometric knots in invisible fields.",
     "The 'Cosmic Cannibal' Pulsar J1748-2446ad, which spins a staggering 716 times every single second, pushing matter to the absolute breaking point of centrifugal force.",
@@ -89,9 +88,10 @@
     "Metallic Hydrogen: The superheated ultra-high pressure fuel synthesized inside diamond anvil cells",
     "Metallic Hydrogen: The superheated ultra-high pressure fuel synthesized inside diamond anvil cells",
     "DNA Origami Nanobots: Synthetic molecular containers programmed to deliver payloads at cellular scale",
+    "DNA Origami Nanobots: Synthetic molecular containers programmed to deliver payloads at cellular scale",
     "DNA Origami Nanobots: Synthetic molecular containers programmed to deliver payloads at cellular scale"
   ],
-  "subcluster_idx": 3,
+  "subcluster_idx": 4,
   "fallback_idx": 18,
-  "call_count": 468
+  "call_count": 469
 }
