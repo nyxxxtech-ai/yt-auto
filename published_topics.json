@@ -1,6 +1,5 @@
 {
   "topics": [
-    "How 'Maxwell's Demon' thought experiments were experimentally realized using single-electron transistors that physically extract usable work from thermal noise.",
     "Metallic Hydrogen: The superheated ultra-high pressure fuel synthesized inside diamond anvil cells",
     "The 'Diamond Rain' of the Exoplanet WASP-121b, Where Scorching Atmospheres Forge Molten Gemstones and Hurl Them Through Alien Skies",
     "The self-folding origami metamaterial built from microscopic polymer sheets that automatically configures its shape when exposed to near-infrared light.",
@@ -89,9 +88,10 @@
     "Graphene Aerogel: The world's lightest solid that can rest atop a flower petal without bending it",
     "Neutron Star Degeneracy: Why a single sugar-cube volume of neutron star weighs as much as Mount Everest",
     "Neutron Star Degeneracy: Why a single sugar-cube volume of neutron star weighs as much as Mount Everest",
-    "Neutron Star Degeneracy: Why a single sugar-cube volume of neutron star weighs as much as Mount Everest"
+    "Neutron Star Degeneracy: Why a single sugar-cube volume of neutron star weighs as much as Mount Everest",
+    "Metallic Hydrogen: The superheated ultra-high pressure fuel synthesized inside diamond anvil cells"
   ],
-  "subcluster_idx": 4,
-  "fallback_idx": 7,
-  "call_count": 464
+  "subcluster_idx": 0,
+  "fallback_idx": 9,
+  "call_count": 465
 }
