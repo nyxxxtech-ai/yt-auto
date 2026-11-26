@@ -262,7 +262,14 @@ def generate_audio(script: dict) -> list[str]:
                     wf.setframerate(24000)
                     wf.writeframes(audio_bytes)
             print(f"[TTS] Segment {seg_id} generated via Gemini TTS ({gemini_voice}).")
-    else:
+            max_seg_s = max(14.0, len(seg.get("narration", "").split()) * 0.85 + 3.0)
+            actual_s = get_wav_duration(out_path)
+            if actual_s > max_seg_s:
+                print(f"[TTS] Segment {seg_id} anomalous duration ({actual_s:.1f}s > {max_seg_s:.1f}s). Switching to Edge-TTS for 100% clean narration.")
+                gemini_success = False
+                break
+
+    if not gemini_success or len(gemini_audio_data) != len(segments):
         # Pass 2: Local Kokoro CPU Neural TTS (if installed) before dead Edge-TTS / fallback gTTS
         kokoro_success = False
         try:

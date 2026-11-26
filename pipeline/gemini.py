@@ -699,29 +699,47 @@ class GeminiClient:
         plan_note = f"Arc note: {voiceover_plan}\n" if voiceover_plan else ""
         beat_note = f"Beat {segment_num} of {total_segments}. " if (segment_num and total_segments) else ""
 
-        # Structured [Audio Profile]/[Director's Notes]/[Transcript] keeps Gemini 3.8 TTS expressive without reading directions aloud
-        full_prompt = (
-            f"[Audio Profile]\n"
-            f"{tone_block}\n\n"
-            f"[Director's Notes]\n"
-            f"{beat_note}{plan_note}"
-            f"Keep vocal pitch grounded, crisp, and energetic. Never shout or drop into heavy vocal fry. "
-            f"Read ONLY the exact transcript text below.\n\n"
-            f"[Transcript]\n"
-            f"{text}"
-        )
+        # Concise inline direction prevents Gemini 3.8 TTS from reading multi-paragraph brackets aloud
+        short_style = {
+            "dramatic_whisper": "low intimate suspenseful documentary whisper",
+            "suspenseful_mystery": "calm tense investigative documentary narrator",
+            "energetic_storytelling": "crisp high-energy viral science narrator",
+            "deep_curiosity": "warm authoritative awe-inspiring documentary voice",
+            "bold_authority": "sharp confident investigative journalist",
+            "warm_storyteller": "warm engaging conversational documentary host",
+            "dark_revelation": "serious measured urgent investigative narrator",
+            "playful_wit": "bright sharp witty narrator",
+        }.get(vocal_tone or "", "crisp authoritative documentary narrator")
 
-        payload = {
-            "contents": [{"role": "user", "parts": [
-                {"text": full_prompt}
-            ]}],
-            "generationConfig": {
-                "responseModalities": ["AUDIO"],
-                "speechConfig": {
-                    "voiceConfig": {"prebuiltVoiceConfig": {"voiceName": voice}}
+        word_count = max(1, len(text.split()))
+        max_expected_s = max(13.5, word_count * 0.80 + 3.0)
+
+        def _estimate_audio_secs(raw_audio: bytes, mime: str) -> float:
+            if raw_audio.startswith(b"RIFF") and len(raw_audio) > 44:
+                try:
+                    import io as _io
+                    with wave.open(_io.BytesIO(raw_audio), "rb") as wf_mem:
+                        fr = wf_mem.getframerate() or 24000
+                        return wf_mem.getnframes() / float(fr)
+                except Exception:
+                    pass
+            return len(raw_audio) / 48000.0  # 24kHz 16-bit mono PCM
+
+        def _build_tts_payload(tts_text: str) -> dict:
+            return {
+                "contents": [{"role": "user", "parts": [{"text": tts_text}]}],
+                "generationConfig": {
+                    "responseModalities": ["AUDIO"],
+                    "speechConfig": {
+                        "voiceConfig": {"prebuiltVoiceConfig": {"voiceName": voice}}
+                    },
                 },
-            },
-        }
+            }
+
+        prompt_variants = [
+            f"Say ONLY the following words verbatim in a {short_style} tone (do not read instructions): {text}",
+            text,
+        ]
 
         tts_models = []
         for m in [GEMINI_TTS_MODEL, "gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts", "gemini-3.1-flash-tts-preview", "gemini-2.5-flash-preview-tts"]:
@@ -730,20 +748,29 @@ class GeminiClient:
 
         last_exc = None
         for tts_m in tts_models:
-            try:
-                url = f"{GEMINI_API_BASE}/models/{tts_m}:generateContent?key={{key}}"
-                resp = self._post(url, payload, quick=True)
-                data = resp.json()
-                if "promptFeedback" in data and "blockReason" in data["promptFeedback"]:
-                    reason = data["promptFeedback"]["blockReason"]
-                    raise TTSError(f"Safety block: {reason}")
-                inline = data["candidates"][0]["content"]["parts"][0]["inlineData"]
-                return base64.b64decode(inline["data"]), inline["mimeType"]
-            except Exception as exc:
-                last_exc = exc
-                if "Safety block:" in str(exc):
-                    raise exc
-                print(f"[TTS] Model {tts_m} failed ({exc}). Trying next TTS model...")
-                continue
+            for p_idx, tts_prompt in enumerate(prompt_variants):
+                try:
+                    url = f"{GEMINI_API_BASE}/models/{tts_m}:generateContent?key={{key}}"
+                    resp = self._post(url, _build_tts_payload(tts_prompt), quick=True)
+                    data = resp.json()
+                    if "promptFeedback" in data and "blockReason" in data["promptFeedback"]:
+                        reason = data["promptFeedback"]["blockReason"]
+                        raise TTSError(f"Safety block: {reason}")
+                    inline = data["candidates"][0]["content"]["parts"][0]["inlineData"]
+                    audio_bytes = base64.b64decode(inline["data"])
+                    mime_type = inline["mimeType"]
+                    est_dur = _estimate_audio_secs(audio_bytes, mime_type)
+                    if est_dur > max_expected_s:
+                        print(f"[TTS] Warning: {tts_m} returned anomalously long audio ({est_dur:.1f}s > {max_expected_s:.1f}s for {word_count}w). Retrying clean text...")
+                        last_exc = TTSError(f"Anomalous TTS duration {est_dur:.1f}s for {word_count} words")
+                        continue
+                    return audio_bytes, mime_type
+                except Exception as exc:
+                    last_exc = exc
+                    if "Safety block:" in str(exc):
+                        raise exc
+                    if p_idx == len(prompt_variants) - 1:
+                        print(f"[TTS] Model {tts_m} failed ({exc}). Trying next TTS model...")
+                    break
 
         raise TTSError(f"All Gemini TTS models failed: {last_exc}") from last_exc
