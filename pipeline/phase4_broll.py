@@ -2737,14 +2737,17 @@ def _deep_inspect_video_frames(
             temp_frames.append(frame_file)
 
             cmd = [
-                "ffmpeg", "-y", "-ss", f"{ts:.3f}",
+                "ffmpeg", "-y", "-threads", "2", "-ss", f"{ts:.3f}",
                 "-i", video_path,
                 "-vf", "scale=-2:720",
                 "-vframes", "1",
                 "-q:v", "2",
                 frame_file
             ]
-            subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=25)
+            try:
+                subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=40)
+            except subprocess.TimeoutExpired:
+                return False, f"Frame extraction timed out at t={ts:.2f}s"
 
             if not os.path.exists(frame_file) or os.path.getsize(frame_file) < 1000:
                 return False, f"Failed to extract frame at t={ts:.2f}s"
@@ -2957,6 +2960,15 @@ def _fetch_broll_core(query: str, format_type: str, segment_index: int, duration
         except Exception:
             pass
 
+    os.makedirs("output", exist_ok=True)
+    is_space_active = is_space_topic(query=query, topic=topic, channel=channel)
+    is_space_topic_flag = is_space_active
+
+    # Return cached clip if already valid before clearing sidecar metadata
+    if os.path.exists(out_path) and os.path.getsize(out_path) > 10_000:
+        print(f"[B-roll] Segment {segment_index}: using cached clip.")
+        return out_path
+
     # Ensure any stale credit files or secondary sub-shot from previous attempts are wiped
     for f_stale in [
         f"output/broll_{segment_index}_b.mp4",
@@ -2977,15 +2989,6 @@ def _fetch_broll_core(query: str, format_type: str, segment_index: int, duration
             return False
         print(f"[B-roll] Segment {segment_index}: time budget exceeded ({budget_seconds}s). Using fast fallback.")
         return True
-
-    os.makedirs("output", exist_ok=True)
-    is_space_active = is_space_topic(query=query, topic=topic, channel=channel)
-    is_space_topic_flag = is_space_active
-
-    # Return cached clip if already valid
-    if os.path.exists(out_path) and os.path.getsize(out_path) > 10_000:
-        print(f"[B-roll] Segment {segment_index}: using cached clip.")
-        return out_path
 
     # Build fallback queries with sanitization
     sanitized_q = _sanitize_broll_query(query)
