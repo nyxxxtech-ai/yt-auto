@@ -163,7 +163,8 @@ def main():
         used_urls = set()
         urls_lock = threading.Lock()
         broll_files = [None] * len(script["segments"])
-        channel_niche = topic.get("niche") or os.environ.get("CHANNEL_NICHE") or "general"
+        from pipeline.config import CHANNEL_NICHE
+        channel_niche = topic.get("niche") or os.environ.get("CHANNEL_NICHE") or CHANNEL_NICHE or "general"
         print(f"[Phase 4] Using channel niche priority: '{channel_niche}' (parallel 3x worker pool)")
 
         def _fetch_segment_broll(idx, seg):

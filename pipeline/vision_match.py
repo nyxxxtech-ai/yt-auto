@@ -403,10 +403,10 @@ def verify_video_frames(
         data = _parse_vision_json(raw)
         is_valid = bool(data.get("is_valid", False))
         conf = int(data.get("confidence", 0))
-        reason = data.get("reject_reason", "")
+        reason = str(data.get("reject_reason") or "").strip() or f"Rejected by vision gate (conf={conf}%)"
         if not is_valid:
             print(f"[VisionMatch] Frame verification REJECTED: {reason}")
-            return False, reason or "Rejected by vision gate"
+            return False, reason
         if conf < 70:
             print(f"[VisionMatch] Frame verification rejected due to low confidence: {conf}%")
             return False, f"Low visual confidence ({conf}%)"

@@ -1620,20 +1620,13 @@ def _download_video_robust(
                 pass
 
             js_args = ["--js-runtimes", "node"]
-            client_options = [
-                "android,web,mweb",
-                "web_creator",
-                "web",
-                "android",
-                "ios"
-            ]
-            format_selector = "bestvideo[ext=mp4][height<=1080]+bestaudio[ext=m4a]/bestvideo[height<=1080]+bestaudio/bestvideo+bestaudio/best[ext=mp4][height<=1080]/best[height<=1080]/best"
+            client_options = ["android,web,mweb", "web", "android"]
+            format_selector = "bestvideo[ext=mp4][height<=720]/best[ext=mp4][height<=720]/bestvideo[height<=720]/best[height<=720]/best"
 
             if duration_secs >= 60.0:
                 candidate_starts = [
                     max(15.0, duration_secs * 0.25),
                     max(25.0, duration_secs * 0.50),
-                    max(35.0, duration_secs * 0.75),
                 ]
             elif duration_secs >= 25.0:
                 candidate_starts = [
@@ -1646,10 +1639,17 @@ def _download_video_robust(
                     max(6.0, duration_secs * 0.50),
                 ]
             else:
-                candidate_starts = [15.0, 35.0, 55.0]
+                candidate_starts = [15.0, 35.0]
 
+            yt_start_time = time.monotonic()
             for client_str in client_options:
+                if time.monotonic() - yt_start_time > 55.0:
+                    print(f"[B-roll] YouTube download budget (55s) reached for {url[:50]}. Aborting.")
+                    break
+                transport_worked = False
                 for target_start in candidate_starts:
+                    if time.monotonic() - yt_start_time > 55.0:
+                        break
                     target_end = int(target_start + slice_dur + 2)
                     if os.path.exists(temp_full):
                         try: os.remove(temp_full)
@@ -1658,28 +1658,27 @@ def _download_video_robust(
                     cmd_dl_section = ytdlp_bin_cmd + proxy_args + js_args + [
                         "--extractor-args", f"youtube:player_client={client_str}",
                         "--format", format_selector,
-                        "--merge-output-format", "mp4",
                         "--download-sections", f"*{int(target_start)}-{target_end}",
                         "--force-keyframes-at-cuts",
                         "--no-check-certificates",
-                        "--socket-timeout", "15",
+                        "--socket-timeout", "10",
                         "-o", temp_full,
                         url
                     ]
                     try:
-                        res_dl = subprocess.run(cmd_dl_section, capture_output=True, text=True, timeout=25)
+                        subprocess.run(cmd_dl_section, capture_output=True, text=True, timeout=22)
                         if os.path.exists(temp_full) and os.path.getsize(temp_full) > 10_000:
+                            transport_worked = True
                             cmd_cut = [
-                                "ffmpeg", "-y",
+                                "ffmpeg", "-y", "-threads", "2",
                                 "-ss", "0.5",
                                 "-i", temp_full,
                                 "-t", str(slice_dur),
-                                "-c:v", "libx264", "-preset", "ultrafast", "-crf", "20",
-                                "-c:a", "aac",
+                                "-c:v", "libx264", "-preset", "ultrafast", "-crf", "20", "-an",
                                 "-avoid_negative_ts", "make_zero",
                                 out_path
                             ]
-                            subprocess.run(cmd_cut, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=25)
+                            subprocess.run(cmd_cut, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20)
                             try: os.remove(temp_full)
                             except Exception: pass
 
@@ -1708,25 +1707,29 @@ def _download_video_robust(
                                         json.dump(credit_data, cf, indent=2)
                                 except Exception: pass
                                 return True
-                    except Exception as e_slice:
+                    except Exception:
                         pass
 
-                # Fallback: full download probe if section download failed
+                # If transport already worked and all slices failed visual inspection, do NOT re-download whole video
+                if transport_worked or (time.monotonic() - yt_start_time > 40.0):
+                    break
+
+                # Fallback: full download probe only if section download failed cleanly
                 try:
                     cmd_dl_full = ytdlp_bin_cmd + proxy_args + js_args + [
                         "--extractor-args", f"youtube:player_client={client_str}",
                         "--format", format_selector,
-                        "--merge-output-format", "mp4",
+                        "--max-filesize", "35M",
                         "--no-check-certificates",
-                        "--socket-timeout", "15",
+                        "--socket-timeout", "10",
                         "-o", temp_full,
                         url
                     ]
-                    res_dl = subprocess.run(cmd_dl_full, capture_output=True, text=True, timeout=40)
+                    subprocess.run(cmd_dl_full, capture_output=True, text=True, timeout=25)
                     if os.path.exists(temp_full) and os.path.getsize(temp_full) > 10_000:
                         actual_dur = _get_video_duration(temp_full)
                         if actual_dur >= 60.0:
-                            fallback_starts = [max(15.0, actual_dur * 0.25), max(25.0, actual_dur * 0.50), max(35.0, actual_dur * 0.75)]
+                            fallback_starts = [max(15.0, actual_dur * 0.25), max(25.0, actual_dur * 0.50)]
                         elif actual_dur >= 25.0:
                             fallback_starts = [max(8.0, actual_dur * 0.25), max(14.0, actual_dur * 0.55)]
                         elif actual_dur >= 6.0:
@@ -1736,16 +1739,15 @@ def _download_video_robust(
 
                         for f_start in fallback_starts:
                             cmd_cut = [
-                                "ffmpeg", "-y",
+                                "ffmpeg", "-y", "-threads", "2",
                                 "-ss", f"{f_start:.3f}",
                                 "-i", temp_full,
                                 "-t", str(slice_dur),
-                                "-c:v", "libx264", "-preset", "ultrafast", "-crf", "20",
-                                "-c:a", "aac",
+                                "-c:v", "libx264", "-preset", "ultrafast", "-crf", "20", "-an",
                                 "-avoid_negative_ts", "make_zero",
                                 out_path
                             ]
-                            subprocess.run(cmd_cut, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=25)
+                            subprocess.run(cmd_cut, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20)
                             if os.path.exists(out_path) and os.path.getsize(out_path) > 10_000:
                                 if query or narration:
                                     passed_win, reason_win = _deep_inspect_video_frames(out_path, query=query, narration=narration, topic=topic)
@@ -1775,6 +1777,7 @@ def _download_video_robust(
                                 return True
                         try: os.remove(temp_full)
                         except Exception: pass
+                        break
                 except Exception as e_yt:
                     print(f"[B-roll] YouTube download exception ({client_str}): {e_yt}")
             return False
@@ -2976,6 +2979,7 @@ def _fetch_broll_core(query: str, format_type: str, segment_index: int, duration
     # Prioritize authentic institutional archives first across all channels (100% unblocked on cloud runners)
     CHANNEL_SOURCE_PRIORITY = {
         "mystery":     ["wikimedia", "archive", "youtube", "pexels", "pixabay"],
+        "history":     ["wikimedia", "archive", "youtube", "pexels", "pixabay"],
         "nature":      ["wikimedia", "youtube", "pexels", "pixabay"],
         "science":     (["nasa"] if is_space_active else []) + ["wikimedia", "youtube", "pexels", "pixabay", "archive"],
         "space":       ["nasa", "wikimedia", "youtube", "archive", "pexels", "pixabay"],
@@ -3318,11 +3322,11 @@ def _fetch_broll_core(query: str, format_type: str, segment_index: int, duration
         ("Coverr (fallback)", lambda: _coverr_video(clean_fallback)),
     ])
 
-    # Gather candidate URLs to download in parallel (up to 5)
+    # Gather candidate URLs to download in parallel (up to 5) unless time budget already expired
     candidates_to_download = []
     seen_urls = set()
     for label, fetch_url_fn in other_videos:
-        if candidates_to_download and budget_exceeded():
+        if budget_exceeded():
             break
         try:
             video_url = fetch_url_fn()
@@ -3341,6 +3345,8 @@ def _fetch_broll_core(query: str, format_type: str, segment_index: int, duration
 
     # Helper function for parallel downloads and frame extraction
     def download_and_extract_frame(cand, idx):
+        if budget_exceeded():
+            return None
         lbl = cand["label"]
         vurl = cand["video_url"]
         temp_v = f"output/temp_video_{segment_index}_{idx}.mp4"
@@ -3453,8 +3459,8 @@ def _fetch_broll_core(query: str, format_type: str, segment_index: int, duration
                         pass
         return out_path
 
-    # If all parallel downloads failed, execute Stage 2 broad video harvest
-    if not downloaded_results:
+    # If all parallel downloads failed, execute Stage 2 broad video harvest unless budget already expired
+    if not downloaded_results and not budget_exceeded():
         print(f"[B-roll] Segment {segment_index}: Parallel candidates unavailable. Executing Stage 2 broad video harvest...")
 
         # Stage 2 Broad Video Harvest across YouTube CC, Pexels, Pixabay
@@ -3508,9 +3514,11 @@ def _fetch_broll_core(query: str, format_type: str, segment_index: int, duration
                 broad_queries.append(t.strip())
 
         stage2_results = []
-        for bq in broad_queries[:3]:
+        for bq in broad_queries[:2]:
+            if budget_exceeded():
+                break
             s2_cands = []
-            try: s2_cands.extend(_youtube_candidates(bq, n=3))
+            try: s2_cands.extend(_youtube_candidates(bq, n=2))
             except Exception: pass
             try: s2_cands.extend(_pexels_candidates(bq, orientation, n=3))
             except Exception: pass
@@ -3519,6 +3527,8 @@ def _fetch_broll_core(query: str, format_type: str, segment_index: int, duration
 
             fresh_s2 = [c for c in s2_cands if used_urls is None or c.get("video_url") not in used_urls]
             for cand in fresh_s2[:2]:
+                if budget_exceeded():
+                    break
                 t_vid = f"output/broll_s2_{segment_index}_{len(stage2_results)}.mp4"
                 t_frm = f"output/broll_s2_{segment_index}_{len(stage2_results)}.jpg"
                 if _download_video_robust(cand["video_url"], t_vid, segment_index, candidate_info=cand, query=query, narration=narration, topic=topic):
