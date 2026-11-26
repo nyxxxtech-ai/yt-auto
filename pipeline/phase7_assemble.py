@@ -276,7 +276,7 @@ def _stitch_batch_xfade(batch: list[dict], batch_out: str, td: float = 0.16) -> 
         "-filter_complex", fc_str,
         "-map", "[v_batch]",
         "-r", "30", "-video_track_timescale", "30000",
-        "-c:v", "libx264", "-preset", "superfast", "-crf", "17", "-pix_fmt", "yuv420p",
+        "-c:v", "libx264", "-preset", "superfast", "-x264-params", "rc-lookahead=8:ref=1:bframes=0", "-crf", "17", "-pix_fmt", "yuv420p",
         "-threads", "2", "-an", batch_out,
     ])
     try:
@@ -294,7 +294,7 @@ def _stitch_batch_xfade(batch: list[dict], batch_out: str, td: float = 0.16) -> 
             "-ss", f"{sp['pad_left']:.3f}", "-i", sp["norm_path"],
             "-t", f"{sp['logical_dur']:.3f}",
             "-r", "30", "-video_track_timescale", "30000",
-            "-c:v", "libx264", "-preset", "superfast", "-crf", "17", "-pix_fmt", "yuv420p", "-threads", "2", "-an", trim_p,
+            "-c:v", "libx264", "-preset", "superfast", "-x264-params", "rc-lookahead=8:ref=1:bframes=0", "-crf", "17", "-pix_fmt", "yuv420p", "-threads", "2", "-an", trim_p,
         ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         trimmed.append(trim_p)
     _concat_clips_copy(trimmed, batch_out)
@@ -396,7 +396,7 @@ def assemble_video(broll_files: list[str], tts_files: list[str], captions_ass: s
                 "preframed": bool(is_synthetic_still and os.path.abspath(broll_path) == os.path.abspath(f"output/broll_{i}.mp4")),
             })
 
-    batch_size = 6
+    batch_size = 3
     td = 0.16
     batches = [clip_specs[j:j + batch_size] for j in range(0, len(clip_specs), batch_size)]
 
@@ -427,7 +427,7 @@ def assemble_video(broll_files: list[str], tts_files: list[str], captions_ass: s
                 "-t", f"{render_dur:.3f}",
                 "-vf", vf_chain,
                 "-r", "30", "-video_track_timescale", "30000",
-                "-c:v", "libx264", "-preset", "superfast", "-crf", "17", "-pix_fmt", "yuv420p", "-threads", "2", "-an", sp["norm_path"],
+                "-c:v", "libx264", "-preset", "superfast", "-x264-params", "rc-lookahead=8:ref=1:bframes=0", "-crf", "17", "-pix_fmt", "yuv420p", "-threads", "2", "-an", sp["norm_path"],
             ]
             try:
                 subprocess.run(cmd, check=True, capture_output=True)
@@ -441,7 +441,7 @@ def assemble_video(broll_files: list[str], tts_files: list[str], captions_ass: s
                     "-t", f"{render_dur:.3f}",
                     "-vf", f"scale=trunc({w}/2)*2:trunc({h}/2)*2:force_original_aspect_ratio=increase,crop={w}:{h},fps=30,setsar=1,format=yuv420p",
                     "-r", "30", "-video_track_timescale", "30000",
-                    "-c:v", "libx264", "-preset", "superfast", "-crf", "17", "-pix_fmt", "yuv420p", "-threads", "2", "-an", sp["norm_path"],
+                    "-c:v", "libx264", "-preset", "superfast", "-x264-params", "rc-lookahead=8:ref=1:bframes=0", "-crf", "17", "-pix_fmt", "yuv420p", "-threads", "2", "-an", sp["norm_path"],
                 ]
                 subprocess.run(safe_cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
@@ -462,7 +462,7 @@ def assemble_video(broll_files: list[str], tts_files: list[str], captions_ass: s
                         "-t", f"{render_dur:.3f}",
                         "-vf", vf_chain,
                         "-r", "30", "-video_track_timescale", "30000",
-                        "-c:v", "libx264", "-preset", "superfast", "-crf", "17", "-pix_fmt", "yuv420p", "-threads", "2", "-an", sp["norm_path"],
+                        "-c:v", "libx264", "-preset", "superfast", "-x264-params", "rc-lookahead=8:ref=1:bframes=0", "-crf", "17", "-pix_fmt", "yuv420p", "-threads", "2", "-an", sp["norm_path"],
                     ]
                     subprocess.run(cmd_shift, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                     res_shift_chk = subprocess.run(cmd_chk, stderr=subprocess.PIPE, stdout=subprocess.DEVNULL, text=True, errors="ignore")
@@ -558,7 +558,7 @@ def assemble_video(broll_files: list[str], tts_files: list[str], captions_ass: s
             "-filter_complex", f"{video_fc};{_audio_fc(m, m + 1, m + 2)}",
             "-map", "[v_final]",
             "-map", "[audio_final]",
-            "-c:v", "libx264", "-preset", "faster", "-crf", "18", "-pix_fmt", "yuv420p", "-threads", "2",
+            "-c:v", "libx264", "-preset", "veryfast", "-x264-params", "rc-lookahead=10:ref=1:bframes=2", "-crf", "18", "-pix_fmt", "yuv420p", "-threads", "2",
             "-c:a", "aac", "-b:a", "192k", "-ar", "48000",
             "-metadata", f"title={vid_title}",
             "-metadata", f"artist={artist}",
