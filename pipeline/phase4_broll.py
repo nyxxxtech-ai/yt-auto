@@ -1,4 +1,5 @@
 
+import gc
 import os
 import re
 import random
@@ -271,7 +272,7 @@ def _wikipedia_hd_image(query: str, img_path: str, used_urls: set[str] | None = 
 
 def _get_ytdlp_bin() -> list[str]:
     import shutil, sys
-    for p in ["/usr/local/bin/yt-dlp", "/mnt/g/yt-auto-fleet/venv/bin/yt-dlp", "/home/manveer2/venv_yt_auto/bin/yt-dlp"]:
+    for p in ["/opt/yt-auto-fleet/venv/bin/yt-dlp", "/usr/local/bin/yt-dlp", "/mnt/g/yt-auto-fleet/venv/bin/yt-dlp", "/home/manveer2/venv_yt_auto/bin/yt-dlp"]:
         if os.path.exists(p) and os.access(p, os.X_OK):
             return [p]
     bin_path = shutil.which("yt-dlp")
@@ -1885,24 +1886,50 @@ def _download_video_robust(
         print(f"[B-roll] Robust download failed for {url}: {e}")
         return False
 
-def _image_to_ken_burns_video(img_path: str, out_path: str, w: int, h: int, duration: float = 6.0, niche: str = "general", caption: str = ""):
+def _get_video_duration_fast(path: str) -> float:
+    """Returns duration in seconds via ffprobe, or 0.0 on error."""
+    try:
+        out = subprocess.check_output(
+            ["ffprobe", "-v", "error", "-show_entries", "format=duration",
+             "-of", "default=noprint_wrappers=1:nokey=1", path],
+            stderr=subprocess.DEVNULL, timeout=8
+        ).decode().strip()
+        return float(out)
+    except Exception:
+        return 0.0
+
+
+def _image_to_ken_burns_video(
+    img_path: str,
+    out_path: str,
+    w: int,
+    h: int,
+    duration: float = 6.0,
+    niche: str = "general",
+    caption: str = "",
+    start_offset: float = 0.0,
+):
     """
-    Converts a static image or video clip to a normalized video.
-    If input is already a video asset, normalizes directly with FFmpeg.
-    If input is an image, tries Hyperframes for motion overlays, falling back to Ken Burns zoompan.
+    Converts a static image or video clip to a normalized low-RAM video.
+    Pre-scales images to max 2x target resolution before zoompan (prevents 8000px OOM on 1GB VM)
+    and uses smooth cosine S-curve easing.
     """
     ext = os.path.splitext(img_path)[1].lower()
     is_video = ext in [".mp4", ".webm", ".ogv", ".mov", ".avi"] or "video" in img_path.lower() or img_path.endswith("_video")
-    
+    lowram_in = ["-threads", "2", "-analyzeduration", "500000", "-probesize", "500000"]
+
     if is_video:
-        print(f"[B-roll] Normalizing video asset: {img_path} -> {out_path}")
-        cmd = [
-            "ffmpeg", "-y", "-stream_loop", "-1", "-i", img_path,
+        print(f"[B-roll] Normalizing video asset: {img_path} -> {out_path} (offset={start_offset:.2f}s)")
+        cmd = ["ffmpeg", "-y", *lowram_in]
+        if start_offset > 0.05:
+            cmd.extend(["-ss", f"{start_offset:.2f}"])
+        cmd.extend([
+            "-stream_loop", "-1", "-i", img_path,
             "-vf", f"scale=trunc({w}/2)*2:trunc({h}/2)*2:force_original_aspect_ratio=increase,crop={w}:{h},setsar=1",
             "-t", f"{duration:.3f}", "-r", "30",
             "-c:v", "libx264", "-preset", "fast", "-crf", "20", "-pix_fmt", "yuv420p",
-            "-an", out_path
-        ]
+            "-threads", "2", "-an", out_path,
+        ])
         res = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         if res.returncode == 0 and os.path.exists(out_path) and os.path.getsize(out_path) > 10_000:
             return
@@ -1918,21 +1945,24 @@ def _image_to_ken_burns_video(img_path: str, out_path: str, w: int, h: int, dura
 
     fps    = 30
     frames = max(1, int(duration * fps))
+    pre_w, pre_h = w * 2, h * 2
+    prescale = f"scale=trunc({pre_w}/2)*2:trunc({pre_h}/2)*2:force_original_aspect_ratio=increase,crop={pre_w}:{pre_h}"
+    ease = f"0.5*(1-cos(PI*on/{frames}))"
 
     styles = [
-        f"zoompan=z='min(zoom+0.0012,1.25)':d={frames}:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s={w}x{h}:fps={fps},scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h}",
-        f"zoompan=z='min(zoom+0.0012,1.25)':d={frames}:x='iw/2-(iw/zoom/2)':y='(ih-ih/zoom)*(on/{frames})':s={w}x{h}:fps={fps},scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h}",
-        f"zoompan=z='min(zoom+0.0012,1.25)':d={frames}:x='iw/2-(iw/zoom/2)':y='(ih-ih/zoom)*(1-on/{frames})':s={w}x{h}:fps={fps},scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h}",
-        f"zoompan=z='min(zoom+0.0010,1.20)':d={frames}:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s={w}x{h}:fps={fps},scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h}",
+        f"{prescale},zoompan=z='1.0+0.18*{ease}':d={frames}:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s={w}x{h}:fps={fps}",
+        f"{prescale},zoompan=z='1.18-0.18*{ease}':d={frames}:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s={w}x{h}:fps={fps}",
+        f"{prescale},zoompan=z='1.14':d={frames}:x='iw/2-(iw/zoom/2)':y='(ih-ih/zoom)*(1-{ease})':s={w}x{h}:fps={fps}",
+        f"{prescale},zoompan=z='1.14':d={frames}:x='iw/2-(iw/zoom/2)':y='(ih-ih/zoom)*{ease}':s={w}x{h}:fps={fps}",
     ]
     vf = random.choice(styles)
 
     cmd = [
-        "ffmpeg", "-y", "-loop", "1", "-i", img_path,
+        "ffmpeg", "-y", *lowram_in, "-loop", "1", "-i", img_path,
         "-vf", f"{vf},setsar=1",
-        "-t", str(duration), "-r", str(fps),
+        "-t", f"{duration:.3f}", "-r", str(fps),
         "-c:v", "libx264", "-preset", "fast", "-crf", "18", "-pix_fmt", "yuv420p",
-        "-an", out_path,
+        "-threads", "2", "-an", out_path,
     ]
     try:
         subprocess.run(cmd, check=True, capture_output=True)
@@ -1944,11 +1974,11 @@ def _image_to_ken_burns_video(img_path: str, out_path: str, w: int, h: int, dura
 
     # Robust fallback: simple scale and crop without zoompan
     fallback_cmd = [
-        "ffmpeg", "-y", "-loop", "1", "-i", img_path,
+        "ffmpeg", "-y", *lowram_in, "-loop", "1", "-i", img_path,
         "-vf", f"scale=trunc({w}/2)*2:trunc({h}/2)*2:force_original_aspect_ratio=increase,crop={w}:{h},setsar=1",
-        "-t", str(duration), "-r", str(fps),
+        "-t", f"{duration:.3f}", "-r", str(fps),
         "-c:v", "libx264", "-preset", "fast", "-crf", "18", "-pix_fmt", "yuv420p",
-        "-an", out_path,
+        "-threads", "2", "-an", out_path,
     ]
     try:
         subprocess.run(fallback_cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -2740,11 +2770,80 @@ def _mark_used_url(u: str, used_urls: set[str] | None = None):
         pass
 
 
+def _maybe_extract_shot_b(
+    segment_index: int,
+    primary_video_path: str,
+    w: int,
+    h: int,
+    duration: float,
+    channel: str,
+    secondary_ready_paths: list[str] | None = None,
+    fallback_candidates: list[dict] | None = None,
+    budget_fn=None,
+    used_urls: set[str] | None = None,
+    query: str = "",
+    narration: str = "",
+    topic: str = "",
+) -> None:
+    """Extracts secondary sub-shot output/broll_{i}_b.mp4 when duration > 4.2s."""
+    if duration <= 4.2:
+        return
+    b_out = f"output/broll_{segment_index}_b.mp4"
+    b_dur = round(max(2.1, duration * 0.48), 2)
+    if secondary_ready_paths:
+        for sec_p in secondary_ready_paths:
+            if sec_p and os.path.exists(sec_p) and os.path.getsize(sec_p) > 10_000:
+                print(f"[B-roll] Extracting Shot B from pre-verified candidate: {sec_p}")
+                _image_to_ken_burns_video(sec_p, b_out, w, h, b_dur, niche=channel, start_offset=0.5)
+                if os.path.exists(b_out) and os.path.getsize(b_out) > 10_000:
+                    return
+    if fallback_candidates and not (budget_fn and budget_fn()):
+        for cand_idx, cand in enumerate(fallback_candidates[:2]):
+            if budget_fn and budget_fn():
+                break
+            sec_tmp = f"output/temp_video_{segment_index}_b_{cand_idx}.mp4"
+            try:
+                if _download_video_robust(
+                    cand["video_url"], sec_tmp, f"{segment_index}_b",
+                    candidate_info=cand, query=query, narration=narration, topic=topic
+                ):
+                    ok_b, _ = _deep_inspect_video_frames(sec_tmp, query=query, narration=narration, topic=topic)
+                    if ok_b:
+                        _mark_used_url(cand["video_url"], used_urls)
+                        _mark_used_url(_candidate_fingerprint(cand), used_urls)
+                        print(f"[B-roll] Extracting Shot B from verified candidate {cand_idx}")
+                        _image_to_ken_burns_video(sec_tmp, b_out, w, h, b_dur, niche=channel, start_offset=0.5)
+                        if os.path.exists(b_out) and os.path.getsize(b_out) > 10_000:
+                            return
+            finally:
+                if os.path.exists(sec_tmp):
+                    try:
+                        os.remove(sec_tmp)
+                    except Exception:
+                        pass
+    total_dur = _get_video_duration_fast(primary_video_path)
+    if total_dur >= 18.0:
+        cut_offset = round(total_dur * 0.62, 2)
+        print(f"[B-roll] Extracting Shot B from 0.62*total_dur cut ({cut_offset:.2f}s / {total_dur:.2f}s)")
+        _image_to_ken_burns_video(primary_video_path, b_out, w, h, b_dur, niche=channel, start_offset=cut_offset)
+
+
 def fetch_broll(query: str, format_type: str, segment_index: int, duration: float = 6.0, narration: str = "", alt_queries: list[str] | None = None, used_urls: set[str] | None = None, channel: str = "general", topic: str = "") -> str:
     """
     Unified B-roll candidate ranking across multiple platforms (Reddit & YouTube prioritized, Coverr, Pexels, Pixabay, NASA, Wikimedia)
-    using Gemini Vision matching and URL de-duplication.
+    using Gemini Vision matching and URL de-duplication. Ensures deterministic GC cleanup on return.
     """
+    try:
+        return _fetch_broll_core(
+            query=query, format_type=format_type, segment_index=segment_index,
+            duration=duration, narration=narration, alt_queries=alt_queries,
+            used_urls=used_urls, channel=channel, topic=topic,
+        )
+    finally:
+        gc.collect()
+
+
+def _fetch_broll_core(query: str, format_type: str, segment_index: int, duration: float = 6.0, narration: str = "", alt_queries: list[str] | None = None, used_urls: set[str] | None = None, channel: str = "general", topic: str = "") -> str:
     orientation = "portrait" if format_type == "short" else "landscape"
     out_path    = f"output/broll_{segment_index}.mp4"
     img_path    = f"output/broll_{segment_index}.jpg"
@@ -2776,8 +2875,9 @@ def fetch_broll(query: str, format_type: str, segment_index: int, duration: floa
         except Exception:
             pass
 
-    # Ensure any stale credit files from previous attempts are wiped
+    # Ensure any stale credit files or secondary sub-shot from previous attempts are wiped
     for f_stale in [
+        f"output/broll_{segment_index}_b.mp4",
         f"output/broll_{segment_index}_credit.json",
         f"output/broll_{segment_index}_0_credit.json",
         f"output/broll_{segment_index}_1_credit.json",
@@ -2937,7 +3037,7 @@ def fetch_broll(query: str, format_type: str, segment_index: int, duration: floa
 
     print(f"[B-roll] Segment {segment_index}: starting parallel candidate gathering with timeout={timeout}s for sources: {sources}...")
 
-    with ThreadPoolExecutor(max_workers=min(12, len(tasks))) as executor:
+    with ThreadPoolExecutor(max_workers=min(int(os.environ.get("BROLL_GATHER_WORKERS", "4")), len(tasks))) as executor:
         future_to_info = {}
         for source, q in tasks:
             f = executor.submit(run_source_query, source, q)
@@ -3088,6 +3188,12 @@ def fetch_broll(query: str, format_type: str, segment_index: int, duration: floa
                         _mark_used_url(_candidate_fingerprint(chosen), used_urls)
                         print(f"[B-roll] Candidate {try_idx} VERIFIED frame-by-frame! Normalizing into assembly format...")
                         _image_to_ken_burns_video(temp_video_path, out_path, w, h, duration, niche=channel, caption="")
+                        rem_cands = [valid_candidates[j] for j in ordered_indices if j != try_idx]
+                        _maybe_extract_shot_b(
+                            segment_index, temp_video_path, w, h, duration, channel,
+                            fallback_candidates=rem_cands, budget_fn=budget_exceeded,
+                            used_urls=used_urls, query=query, narration=narration, topic=topic,
+                        )
                         if os.path.exists(temp_video_path):
                             try:
                                 os.remove(temp_video_path)
@@ -3126,6 +3232,12 @@ def fetch_broll(query: str, format_type: str, segment_index: int, duration: floa
                         _mark_used_url(_candidate_fingerprint(chosen), used_urls)
                         print(f"[B-roll] Heuristic candidate {try_idx} VERIFIED frame-by-frame! Normalizing into assembly format...")
                         _image_to_ken_burns_video(temp_video_path, out_path, w, h, duration, niche=channel, caption="")
+                        rem_hq = [c for j, c in enumerate(high_quality_cands[:3]) if j != try_idx]
+                        _maybe_extract_shot_b(
+                            segment_index, temp_video_path, w, h, duration, channel,
+                            fallback_candidates=rem_hq, budget_fn=budget_exceeded,
+                            used_urls=used_urls, query=query, narration=narration, topic=topic,
+                        )
                         if os.path.exists(temp_video_path):
                             try:
                                 os.remove(temp_video_path)
@@ -3153,6 +3265,12 @@ def fetch_broll(query: str, format_type: str, segment_index: int, duration: floa
                         _mark_used_url(_candidate_fingerprint(chosen), used_urls)
                         print(f"[B-roll] Candidate {try_idx} VERIFIED by direct frame inspection! Normalizing into assembly format...")
                         _image_to_ken_burns_video(temp_video_path, out_path, w, h, duration, niche=channel, caption="")
+                        rem_sc = [c for j, c in enumerate(sorted_cands[:3]) if j != try_idx]
+                        _maybe_extract_shot_b(
+                            segment_index, temp_video_path, w, h, duration, channel,
+                            fallback_candidates=rem_sc, budget_fn=budget_exceeded,
+                            used_urls=used_urls, query=query, narration=narration, topic=topic,
+                        )
                         if os.path.exists(temp_video_path):
                             try: os.remove(temp_video_path)
                             except Exception: pass
@@ -3264,7 +3382,7 @@ def fetch_broll(query: str, format_type: str, segment_index: int, duration: floa
     import concurrent.futures
     downloaded_results = []
     if candidates_to_download:
-        max_workers = min(len(candidates_to_download), 5)
+        max_workers = min(len(candidates_to_download), int(os.environ.get("BROLL_GATHER_WORKERS", "4")))
         with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as executor:
             futures = [
                 executor.submit(download_and_extract_frame, cand, i)
@@ -3309,6 +3427,11 @@ def fetch_broll(query: str, format_type: str, segment_index: int, duration: floa
         # Run the video through Ken Burns normalization
         print(f"[B-roll] Winner video. Running video normalization...")
         _image_to_ken_burns_video(winner["temp_v"], out_path, w, h, duration, niche=channel, caption="")
+        extra_vids = [r["temp_v"] for i_r, r in enumerate(downloaded_results) if i_r != winner_idx]
+        _maybe_extract_shot_b(
+            segment_index, winner["temp_v"], w, h, duration, channel,
+            secondary_ready_paths=extra_vids,
+        )
 
         # Copy winner credit metadata if present
         winner_credit_file = f"output/broll_{segment_index}_{winner_idx}_credit.json"

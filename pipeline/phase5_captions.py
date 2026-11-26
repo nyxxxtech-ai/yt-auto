@@ -4,7 +4,8 @@ import soundfile as sf
 import subprocess
 from typing import List, Dict, Any
 
-from pipeline.config import get_channel_profile, FLEET_NICHE_PROFILES
+from pipeline.config import get_channel_profile
+
 
 def resolve_installed_font(candidates: List[str], default_font: str = "DejaVu Sans") -> str:
     """Finds the best available font from candidates on this system."""
@@ -22,17 +23,21 @@ def resolve_installed_font(candidates: List[str], default_font: str = "DejaVu Sa
 POWER_WORDS = {
     "TRUTH", "SECRET", "SHOCKING", "DANGEROUS", "CRITICAL", "BRUTAL", "SURPRISING",
     "REVEALED", "WARNING", "CAUTION", "ACCIDENT", "CRASH", "SAFE", "SAFETY",
-    "IMPOSSIBLE", "MYSTERY", "KILL", "DIED", "ALIVE", "DEATH", "BANNED",
+    "IMPOSSIBLE", "MYSTERY", "KILL", "DIED", "ALIVE", "DEATH", "BANNED", "ZERO",
     "PROVEN", "HIDDEN", "DESTROYED", "BREAKTHROUGH", "DISCOVERY", "UNCOVERED",
     "LIE", "LIES", "TWICE", "EXPLODED", "BRAINS", "SUPERPOWER", "HOT", "ANOMALY",
-    "MONSTER", "WEAPON", "MILLION", "BILLION", "ANCIENT", "EXTINCT"
+    "MONSTER", "WEAPON", "MILLION", "BILLION", "TRILLION", "ANCIENT", "EXTINCT",
+    "NEVER", "EVERY", "INSTANTLY", "DEADLY", "FREEZES", "MELTS", "SNAPS", "GHOST"
 }
 
+
 def fmt_time(seconds: float) -> str:
+    seconds = max(0.0, float(seconds))
     h = int(seconds // 3600)
     m = int((seconds % 3600) // 60)
     s = seconds % 60
     return f"{h}:{m:02d}:{s:05.2f}"
+
 
 def align_words(script_words: List[str], whisper_words: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     aligned = []
@@ -40,7 +45,7 @@ def align_words(script_words: List[str], whisper_words: List[Dict[str, Any]]) ->
     nw = len(whisper_words)
     if ns == 0 or nw == 0:
         return []
-        
+
     w_idx = 0
     for s_idx, s_word in enumerate(script_words):
         best_w_idx = w_idx
@@ -50,7 +55,7 @@ def align_words(script_words: List[str], whisper_words: List[Dict[str, Any]]) ->
             s_word_clean = s_word.strip(".,!?\"'()").upper()
             if w_word == s_word_clean:
                 score = 3
-            elif w_word in s_word_clean or s_word_clean in w_word:
+            elif w_word and s_word_clean and (w_word in s_word_clean or s_word_clean in w_word):
                 score = 2
             else:
                 score = 0
@@ -60,65 +65,115 @@ def align_words(script_words: List[str], whisper_words: List[Dict[str, Any]]) ->
         if best_score > 0:
             w_idx = best_w_idx
         clamped_w_idx = min(max(0, w_idx), nw - 1)
+        st = float(whisper_words[clamped_w_idx]["start"])
+        en = float(whisper_words[clamped_w_idx]["end"])
         aligned.append({
             "word": s_word,
-            "start": whisper_words[clamped_w_idx]["start"],
-            "end": whisper_words[clamped_w_idx]["end"]
+            "start": st,
+            "end": max(st + 0.08, en),
         })
         w_idx = clamped_w_idx + 1
     return aligned
 
+
+def _syllable_weighted_timing(script_words: List[str], duration: float) -> List[Dict[str, Any]]:
+    """Distribute word durations proportionally by phoneme/character weight."""
+    weights = [max(2, len(re.sub(r"[^a-zA-Z0-9]", "", w))) + (1.5 if w.endswith((".", "!", "?", ",")) else 0.0) for w in script_words]
+    total_w = sum(weights) or 1.0
+    cur = 0.0
+    out = []
+    for word, wt in zip(script_words, weights):
+        wdur = duration * (wt / total_w)
+        out.append({"word": word, "start": cur, "end": cur + wdur})
+        cur += wdur
+    return out
+
+
+def _fit_font_size(chunk_text: str, base_size: int, max_chars: int = 16) -> int:
+    """Prevent awkward line wrapping on long scientific/technical phrases."""
+    n = len(chunk_text)
+    if n <= max_chars:
+        return base_size
+    scaled = int(base_size * (max_chars / n) * 1.08)
+    return max(int(base_size * 0.58), min(base_size, scaled))
+
+
+def _hex_bgr_from_ass(ass_color: str, fallback: str = "&H00FFE500&") -> str:
+    return ass_color if ass_color and ass_color.startswith("&H") else fallback
+
+
 def generate_captions(audio_files: List[str], script: Dict[str, Any], format_type: str = "short") -> str:
     niche = (script.get("channel") or os.environ.get("CHANNEL_NICHE", "science")).lower()
     preset = get_channel_profile(niche)
-    
+
     font_name = resolve_installed_font(preset.get("subtitle_fonts", ["Bebas Neue"]))
-    font_size_short = 96
+    font_size_short = 98
     if "cinzel" in font_name.lower():
         font_size_short = 92
     elif "barlow" in font_name.lower():
-        font_size_short = 98
+        font_size_short = 102
 
     if format_type == "short":
         play_res_x = 1080
         play_res_y = 1920
-        font_size  = font_size_short
-        margin_v   = preset.get("margin_v", 440)
+        font_size = font_size_short
+        margin_v = preset.get("margin_v", 440)
         max_chunk_words = 3
+        max_chunk_chars = 16
+        callout_y = 265
+        callout_fs = 38
     else:
         play_res_x = 1920
         play_res_y = 1080
-        font_size  = 64
-        margin_v   = 140
+        font_size = 66
+        margin_v = 135
         max_chunk_words = 5
+        max_chunk_chars = 28
+        callout_y = 115
+        callout_fs = 34
 
     pos_x = play_res_x // 2
     pos_y = play_res_y - margin_v
-    pos_tag = f"{{\\an5\\pos({pos_x},{pos_y})}}"
 
     ass_events = []
     time_offset = 0.0
     prev_event_end = 0.0
 
-    model = None
-    try:
-        from faster_whisper import WhisperModel
-        print("Loading faster-whisper 'base' model on CPU...")
-        cpu_cores = min(4, max(2, os.cpu_count() or 2))
-        model = WhisperModel("base", device="cpu", compute_type="int8", cpu_threads=cpu_cores, num_workers=1)
-    except Exception as model_err:
-        print(f"Warning: Could not load faster-whisper model ({model_err}). Will use rule-based timing.")
+    gemini_client = None
+    if os.environ.get("PREFER_LOCAL_WHISPER") != "1":
+        try:
+            from pipeline.gemini import GeminiClient
+            gemini_client = GeminiClient()
+        except Exception:
+            gemini_client = None
 
+    whisper_model = None
+
+    def _get_whisper_model():
+        nonlocal whisper_model
+        if whisper_model is not None:
+            return whisper_model
+        try:
+            from faster_whisper import WhisperModel
+            model_sz = os.environ.get("WHISPER_MODEL", "tiny.en")
+            print(f"[Captions] Loading lightweight faster-whisper '{model_sz}' (int8)...")
+            whisper_model = WhisperModel(model_sz, device="cpu", compute_type="int8", cpu_threads=1, num_workers=1)
+        except Exception as err:
+            print(f"[Captions] faster-whisper unavailable ({err}); using phoneme-weighted timing fallback.")
+            whisper_model = False
+        return whisper_model
+
+    segment_spans = []
     for i, (audio_path, seg) in enumerate(zip(audio_files, script.get("segments", []))):
         if not os.path.exists(audio_path):
             print(f"Warning: Audio file missing: {audio_path}. Generating fallback audio...")
             try:
                 from gtts import gTTS
-                tts = gTTS(text=seg["narration"], lang='en')
+                tts = gTTS(text=seg["narration"], lang="en")
                 temp_mp3 = f"output/temp_missing_{i}.mp3"
                 tts.save(temp_mp3)
                 subprocess.run(
-                    ["ffmpeg", "-y", "-i", temp_mp3, "-ac", "1", "-ar", "24000", audio_path],
+                    ["ffmpeg", "-y", "-threads", "2", "-i", temp_mp3, "-ac", "1", "-ar", "24000", audio_path],
                     capture_output=True, check=True
                 )
                 if os.path.exists(temp_mp3):
@@ -143,82 +198,132 @@ def generate_captions(audio_files: List[str], script: Dict[str, Any], format_typ
         script_words = seg["narration"].split()
         aligned_words = []
 
-        if model is not None:
-            try:
-                print(f"Transcribing TTS file: {audio_path}...")
-                segments_out, info = model.transcribe(audio_path, word_timestamps=True, beam_size=1)
-                whisper_words = []
-                for whisper_seg in segments_out:
-                    if whisper_seg.words:
-                        for word_info in whisper_seg.words:
-                            w_text = word_info.word.strip()
-                            if w_text:
-                                whisper_words.append({
-                                    "text": w_text,
-                                    "start": word_info.start,
-                                    "end": word_info.end
-                                })
-                aligned_words = align_words(script_words, whisper_words)
-            except Exception as seg_err:
-                print(f"Warning: Whisper failed for segment {seg.get('id', i)} ({seg_err}). Using rule-based timing.")
+        # Primary: Cloud Gemini 2.5 Flash audio word timestamps (0 MB local RAM)
+        if gemini_client is not None and script_words:
+            cloud_words = gemini_client.transcribe_word_timestamps(audio_path, seg["narration"])
+            if len(cloud_words) >= max(2, int(len(script_words) * 0.45)):
+                cand = align_words(script_words, cloud_words)
+                if cand and cand[-1]["end"] <= duration + 0.6:
+                    aligned_words = cand
 
+        # Secondary: Lightweight local tiny.en faster-whisper
         if not aligned_words and script_words:
-            word_dur = duration / len(script_words)
-            for w_idx, word in enumerate(script_words):
-                aligned_words.append({
-                    "word": word,
-                    "start": w_idx * word_dur,
-                    "end": (w_idx + 1) * word_dur
-                })
+            wm = _get_whisper_model()
+            if wm:
+                try:
+                    segments_out, _ = wm.transcribe(audio_path, word_timestamps=True, beam_size=1)
+                    whisper_words = []
+                    for whisper_seg in segments_out:
+                        if whisper_seg.words:
+                            for word_info in whisper_seg.words:
+                                w_text = word_info.word.strip()
+                                if w_text:
+                                    whisper_words.append({"text": w_text, "start": word_info.start, "end": word_info.end})
+                    aligned_words = align_words(script_words, whisper_words)
+                except Exception as seg_err:
+                    print(f"[Captions] Local whisper note seg {i}: {seg_err}")
 
+        # Tertiary: Syllable-weighted timing
+        if not aligned_words and script_words:
+            aligned_words = _syllable_weighted_timing(script_words, duration)
+
+        # Clamp strictly monotonic within [0, duration]
+        last_t = 0.0
         for w in aligned_words:
-            w["start"] += time_offset
-            w["end"] += time_offset
+            w_st = max(last_t, min(duration - 0.08, float(w["start"])))
+            w_en = max(w_st + 0.08, min(duration, float(w["end"])))
+            w["start"] = time_offset + w_st
+            w["end"] = time_offset + w_en
+            last_t = w_en
 
-        # Retention clusters of 2-3 words
+        # Group into crisp 1-line clusters (<= max_chunk_words and <= max_chunk_chars)
         chunks = []
         cur_chunk = []
+        cur_chars = 0
         for w in aligned_words:
-            cur_chunk.append(w)
-            if len(cur_chunk) >= max_chunk_words or w["word"].endswith((".", "!", "?")):
+            wlen = len(w["word"]) + (1 if cur_chunk else 0)
+            if cur_chunk and (len(cur_chunk) >= max_chunk_words or (cur_chars + wlen) > max_chunk_chars + 4):
                 chunks.append(cur_chunk)
-                cur_chunk = []
+                cur_chunk = [w]
+                cur_chars = len(w["word"])
+            else:
+                cur_chunk.append(w)
+                cur_chars += wlen
+                if w["word"].endswith((".", "!", "?", ";")):
+                    chunks.append(cur_chunk)
+                    cur_chunk = []
+                    cur_chars = 0
         if cur_chunk:
             chunks.append(cur_chunk)
 
         for chunk in chunks:
+            raw_phrase = " ".join(item["word"].upper() for item in chunk)
+            eff_fs = _fit_font_size(raw_phrase, font_size, max_chars=max_chunk_chars)
+            fs_tag = f"\\fs{eff_fs}" if eff_fs != font_size else ""
+            pos_tag = f"{{\\an5\\pos({pos_x},{pos_y}){fs_tag}}}"
+
             for act_idx, act_word in enumerate(chunk):
                 start_t = max(act_word["start"], prev_event_end)
-                end_t = max(act_word["end"], start_t + 0.18)
+                end_t = max(act_word["end"], start_t + 0.14)
                 prev_event_end = end_t
 
                 dur_ms = int((end_t - start_t) * 1000)
-                pop_ms = min(60, max(25, int(dur_ms * 0.35)))
-                settle_ms = min(130, max(60, dur_ms))
+                pop_ms = min(65, max(25, int(dur_ms * 0.35)))
+                settle_ms = min(140, max(60, dur_ms))
 
                 line_parts = []
                 for idx, item in enumerate(chunk):
                     raw_w = item["word"].upper()
                     clean_w = raw_w.strip(".,!?\"'()")
+                    is_power = (clean_w in POWER_WORDS) or bool(re.search(r"\d", clean_w))
 
                     if idx == act_idx:
-                        highlight_c = preset["c_power"] if clean_w in POWER_WORDS else preset["c_active"]
-                        blur_tag = f"\\blur{preset['blur']}" if preset["blur"] > 0 else ""
+                        highlight_c = preset["c_power"] if is_power else preset["c_active"]
+                        pop_scale = 132 if is_power else 124
+                        blur_tag = f"\\blur{preset['blur']}" if preset.get("blur", 0) > 0 else ""
                         part = (
-                            f"{{\\c{highlight_c}{blur_tag}\\fscx92\\fscy92"
-                            f"\\t(0,{pop_ms},1.3,\\fscx120\\fscy120)"
+                            f"{{\\c{highlight_c}\\alpha&H00&{blur_tag}\\fscx92\\fscy92"
+                            f"\\t(0,{pop_ms},1.3,\\fscx{pop_scale}\\fscy{pop_scale})"
                             f"\\t({pop_ms},{settle_ms},0.8,\\fscx100\\fscy100)}}"
                             f"{raw_w}{{\\r}}"
                         )
                     else:
-                        part = f"{{\\c{preset['c_base']}\\fscx100\\fscy100}}{raw_w}{{\\r}}"
+                        dim_alpha = "\\alpha&H28&" if idx < act_idx else "\\alpha&H18&"
+                        part = f"{{\\c{preset['c_base']}{dim_alpha}\\fscx100\\fscy100}}{raw_w}{{\\r}}"
                     line_parts.append(part)
 
                 full_text = " ".join(line_parts)
                 ass_events.append(f"Dialogue: 0,{fmt_time(start_t)},{fmt_time(end_t)},Default,,0,0,0,,{pos_tag}{full_text}")
 
+        # Optional Editorial Callout Badge (Layer 1, upper-third Vox-style stat highlight)
+        callout_txt = str(seg.get("callout") or "").strip().upper()
+        if callout_txt and len(callout_txt) <= 28 and duration >= 2.0:
+            c_start = time_offset + 0.18
+            c_end = min(time_offset + duration - 0.15, time_offset + 2.85)
+            accent_c = _hex_bgr_from_ass(preset.get("c_active", "&H00FFE500&"))
+            if c_end > c_start + 0.6:
+                ass_events.append(
+                    f"Dialogue: 1,{fmt_time(c_start)},{fmt_time(c_end)},Callout,,0,0,0,,"
+                    f"{{\\an5\\move({pos_x},{callout_y + 22},{pos_x},{callout_y},0,220)\\fad(120,160)\\3c{accent_c}}}"
+                    f"  {callout_txt}  "
+                )
+
+        segment_spans.append((time_offset, time_offset + duration))
         time_offset += duration
         print(f"Segment {seg.get('id', i)} duration: {duration:.2f}s, Cumulative offset: {time_offset:.2f}s")
+
+    # Subtle Retention Progress Bar along top edge (Layer 2)
+    total_dur = max(1.0, time_offset)
+    accent_bar_c = _hex_bgr_from_ass(preset.get("c_active", "&H00FFE500&"))
+    steps = 24
+    for s_i in range(steps):
+        t0 = total_dur * (s_i / steps)
+        t1 = total_dur * ((s_i + 1) / steps)
+        bar_w = max(8, int(play_res_x * ((s_i + 1) / steps)))
+        ass_events.append(
+            f"Dialogue: 2,{fmt_time(t0)},{fmt_time(t1)},Bar,,0,0,0,,"
+            f"{{\\an7\\pos(0,0)\\p1\\c{accent_bar_c}\\alpha&H40&}}m 0 0 l {bar_w} 0 {bar_w} 6 0 6{{\\p0}}"
+        )
 
     outline_color = preset.get("outline_color", "&H00100505&")
     shadow_color = preset.get("shadow_color", "&H80000000&")
@@ -226,7 +331,7 @@ def generate_captions(audio_files: List[str], script: Dict[str, Any], format_typ
     shadow_d = preset.get("shadow_d", 3)
 
     ass_header = f"""[Script Info]
-Title: 2026 Kinetic Shorts Typography ({niche.capitalize()})
+Title: 2026 Kinetic Documentary Typography ({niche.capitalize()})
 ScriptType: v4.00+
 PlayResX: {play_res_x}
 PlayResY: {play_res_y}
@@ -235,6 +340,8 @@ ScaledBorderAndShadow: yes
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
 Style: Default,{font_name},{font_size},{preset['c_base']},&H000000FF,{outline_color},{shadow_color},-1,0,0,0,100,100,0,0,1,{outline_w},{shadow_d},5,30,30,0,1
+Style: Callout,{font_name},{callout_fs},&H00FFFFFF&,&H000000FF,{preset['c_active']},&HD8080A10&,-1,0,0,0,100,100,2,0,3,2,0,5,30,30,0,1
+Style: Bar,Arial,12,{preset['c_active']},&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,7,0,0,0,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -246,5 +353,5 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         f.write("\n".join(ass_events))
         f.write("\n")
 
-    print(f"Generated Niche Kinetic ASS captions ({niche}) saved to {ass_path}")
+    print(f"Generated Enhanced Documentary ASS captions ({niche}, zero-RAM alignment) saved to {ass_path}")
     return ass_path

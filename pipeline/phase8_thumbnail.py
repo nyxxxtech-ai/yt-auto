@@ -5,6 +5,9 @@ import requests
 import urllib.parse
 import re
 
+from pipeline.config import get_channel_profile
+
+
 def _extract_punchy_hook(topic: str, title: str) -> tuple[str, str]:
     """Generate or extract a 2-4 word ultra-punchy ALL CAPS hook for high CTR."""
     meta_words = {"THUMBNAIL", "TEXT", "THUMBNAILTEXT", "HOOK", "TITLE", "JSON", "RESPONSE"}
@@ -52,118 +55,176 @@ def _extract_punchy_hook(topic: str, title: str) -> tuple[str, str]:
         mid = len(hook_words) // 2
         return " ".join(hook_words[:mid]), " ".join(hook_words[mid:])
 
+
 def _generate_ai_background(topic: str, niche: str = "general") -> str | None:
     """Generates a high-contrast 16:9 cinematic background image via Pollinations AI (Flux)."""
     niche_styles = {
         "science": "futuristic quantum laboratory glowing energy core particle physics neon blue cyan amber dramatic lighting 8k cinematic",
-        "nature": "deep ocean abyssal bioluminescent glowing alien sea creature abyss dark water ultra detailed 8k cinematic",
-        "history": "ancient battle fortress Roman legion siege warfare cinematic dust volumetric lighting 8k photorealistic",
-        "mystery": "unexplained ancient archaeological megalith dark mysterious atmosphere glowing runes cinematic 8k",
-        "engineering": "colossal megaproject subsea tunnel massive industrial mega excavator hydraulic machinery 8k cinematic",
-        "general": "cinematic 8k high contrast dramatic lighting photorealistic 16:9"
+        "nature": "deep ocean abyssal bioluminescent glowing sea creature dark abyssal water ultra detailed 8k cinematic",
+        "history": "ancient battle fortress siege warfare cinematic dust volumetric lighting 8k photorealistic",
+        "mystery": "unexplained ancient archaeological megalith dark mysterious atmosphere glowing mist cinematic 8k",
+        "engineering": "colossal megaproject subsea tunnel massive industrial hydraulic machinery 8k cinematic",
+        "business": "dramatic megaport container crane shipyard twilight industrial logistics 8k photorealistic",
+        "general": "cinematic 8k high contrast dramatic lighting photorealistic 16:9",
     }
     style = niche_styles.get(niche, niche_styles["general"])
-    prompt = f"{topic}, {style}, 16:9, Unreal Engine 5 render, award winning photography, no text, no words, no letters"
-    
-    encoded = urllib.parse.quote(prompt)
+    prompt = f"{topic}, {style}, 16:9, Unreal Engine 5 render, award winning photography, no text, no words, no letters, no watermark"
+    encoded = urllib.parse.quote(prompt[:240])
     seed = random.randint(1, 999999)
     url = f"https://image.pollinations.ai/prompt/{encoded}?width=1280&height=720&model=flux&nologo=true&seed={seed}"
-    
+
     temp_bg = "output/thumb_bg.jpg"
     os.makedirs("output", exist_ok=True)
     try:
         r = requests.get(url, timeout=25)
-        if r.status_code == 200 and len(r.content) > 10000:
+        if r.status_code == 200 and len(r.content) > 10_000:
             with open(temp_bg, "wb") as f:
                 f.write(r.content)
-            print("[Thumbnail] Generated 16:9 AI background via Pollinations AI (Flux)!")
+            print("[Thumbnail] Generated 16:9 AI background via Pollinations AI (Flux).")
             return temp_bg
     except Exception as e:
         print(f"[Thumbnail] AI background generator error: {e}")
     return None
 
-from pipeline.config import get_channel_profile
 
-def resolve_installed_font(candidates: list[str], default_font: str = "DejaVu Sans Bold") -> str:
-    """Finds the best available font from candidates on this system."""
-    try:
-        out = subprocess.check_output(["fc-list", ":", "family"], text=True, stderr=subprocess.DEVNULL)
-        installed = {f.strip().lower() for line in out.splitlines() for f in line.split(",")}
-        for c in candidates:
-            if c.strip().lower() in installed:
-                return c.strip()
-    except Exception:
-        pass
-    return candidates[0] if candidates else default_font
+def _resolve_font_path(candidates: list[str]) -> str | None:
+    """Resolve direct TTF path via fc-match for clean Pillow text rendering."""
+    for name in candidates:
+        try:
+            p = subprocess.check_output(
+                ["fc-match", "-f", "%{file}\n", name], text=True, stderr=subprocess.DEVNULL
+            ).strip()
+            if p and os.path.exists(p):
+                return p
+        except Exception:
+            continue
+    return None
+
 
 def generate_thumbnail(final_video_path: str, thumbnail_text: str, topic_prompt: str = "", channel: str = "general") -> str:
-    print(f"[Thumbnail] Generating viral thumbnail for topic='{topic_prompt}' | title='{thumbnail_text}' | channel='{channel}'...")
+    """Compose a high-CTR 1280x720 poster thumbnail with radial dark contrast falloff and neon badge."""
+    print(f"[Thumbnail] Generating poster thumbnail for topic='{topic_prompt}' | channel='{channel}'...")
     os.makedirs("output", exist_ok=True)
     thumbnail_path = "output/thumbnail.jpg"
 
     profile = get_channel_profile(channel)
-    thumb_font = resolve_installed_font([profile.get("thumb_font", "Bebas Neue"), "Montserrat", "DejaVu Sans Bold"])
     color1 = profile.get("thumb_color1", "#FFFFFF")
     color2 = profile.get("thumb_color2", "#FFE500")
-    badge_text = profile.get("badge_text", "FACTS")
+    badge_text = re.sub(r"[^\w\s&\-!/$]", "", str(profile.get("badge_text", "FACTS"))).strip() or "FACTS"
     badge_border = profile.get("badge_border", "#FFE500")
     badge_bg = profile.get("badge_bg", "#0d1117")
 
-    # 1. Generate punchy 2-4 word hook (Line 1 + Line 2)
     line1, line2 = _extract_punchy_hook(topic_prompt, thumbnail_text)
-    print(f"[Thumbnail] Punchy Hook: Line 1: '{line1}' | Line 2: '{line2}' | Badge: '{badge_text}'")
+    print(f"[Thumbnail] Hook: '{line1}' / '{line2}' | Badge: '{badge_text}'")
 
-    # 2. Generate 16:9 background
     bg_file = _generate_ai_background(topic_prompt or thumbnail_text, niche=channel)
     if not bg_file or not os.path.exists(bg_file):
-        # Fallback: extract best frame from video
         bg_file = "output/hook_frame.jpg"
-        print("[Thumbnail] Extracting video frame for thumbnail background...")
         try:
             subprocess.run(
-                ["ffmpeg", "-y", "-i", final_video_path, "-vf", "thumbnail=n=300,scale=1280:720:force_original_aspect_ratio=increase,crop=1280:720", "-frames:v", "1", "-q:v", "2", bg_file],
+                ["ffmpeg", "-y", "-threads", "2", "-i", final_video_path,
+                 "-vf", "thumbnail=n=120,scale=1280:720:force_original_aspect_ratio=increase,crop=1280:720",
+                 "-frames:v", "1", "-q:v", "2", bg_file],
                 check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
             )
         except Exception:
-            cmd_black = ["ffmpeg", "-y", "-f", "lavfi", "-i", "color=c=0x0d1117:s=1280x720:d=1", "-vframes", "1", bg_file]
-            subprocess.run(cmd_black, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            bg_file = None
 
-    # 3. Dynamic Font Size Calculation
-    max_len = max(len(line1), len(line2))
-    fontsize = 135 if max_len <= 8 else 115 if max_len <= 12 else 95
-
-    filter_parts = [
-        "crop=in_w:in_h-48:0:0,scale=1280:720:force_original_aspect_ratio=increase,crop=1280:720",
-        "drawbox=x=0:y=0:w=iw:h=ih:color=black@0.22:t=fill",
-        f"drawtext=text='{badge_text}':font='{thumb_font}':fontsize=32:fontcolor='{badge_border}':box=1:boxcolor='{badge_bg}@0.90':boxborderw=12:borderw=2:bordercolor='{badge_border}':x=60:y=50"
-    ]
-
-    if line2:
-        y1 = f"(h/2)-{int(fontsize*0.95)}"
-        y2 = f"(h/2)+{int(fontsize*0.15)}"
-        filter_parts.append(
-            f"drawtext=text='{line1}':font='{thumb_font}':fontsize={fontsize}:"
-            f"fontcolor='{color1}':borderw=10:bordercolor=black:shadowcolor=black@0.95:shadowx=8:shadowy=8:x=(w-text_w)/2:y={y1}"
-        )
-        filter_parts.append(
-            f"drawtext=text='{line2}':font='{thumb_font}':fontsize={fontsize}:"
-            f"fontcolor='{color2}':borderw=10:bordercolor=black:shadowcolor=black@0.95:shadowx=8:shadowy=8:x=(w-text_w)/2:y={y2}"
-        )
-    else:
-        filter_parts.append(
-            f"drawtext=text='{line1}':font='{thumb_font}':fontsize={fontsize+20}:"
-            f"fontcolor='{color2}':borderw=10:bordercolor=black:shadowcolor=black@0.95:shadowx=8:shadowy=8:x=(w-text_w)/2:y=(h-text_h)/2"
-        )
-
-    vf = ",".join(filter_parts)
-    cmd = ["ffmpeg", "-y", "-i", bg_file, "-vf", vf, "-q:v", "2", thumbnail_path]
     try:
-        subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    except subprocess.CalledProcessError:
-        print(f"[Thumbnail] {thumb_font} font fallback to DejaVu Sans Bold...")
-        vf_fb = vf.replace(f"font='{thumb_font}'", "font='DejaVu Sans Bold'")
-        cmd_fb = ["ffmpeg", "-y", "-i", bg_file, "-vf", vf_fb, "-q:v", "2", thumbnail_path]
-        subprocess.run(cmd_fb, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        from PIL import Image, ImageDraw, ImageFont, ImageFilter, ImageEnhance
+        W, H = 1280, 720
 
-    print(f"[Thumbnail] Viral thumbnail successfully generated: {thumbnail_path} ({os.path.getsize(thumbnail_path)} bytes)")
-    return thumbnail_path
+        if bg_file and os.path.exists(bg_file):
+            base = Image.open(bg_file).convert("RGB")
+            bw, bh = base.size
+            scale = max(W / bw, H / bh)
+            base = base.resize((int(bw * scale), int(bh * scale)), Image.Resampling.LANCZOS)
+            left = (base.width - W) // 2
+            top = (base.height - H) // 2
+            base = base.crop((left, top, left + W, top + H))
+        else:
+            base = Image.new("RGB", (W, H), (12, 16, 26))
+
+        base = ImageEnhance.Contrast(base).enhance(1.14)
+        base = ImageEnhance.Color(base).enhance(1.12).convert("RGBA")
+
+        # Smooth edge darkening gradient for unmistakable poster typography contrast
+        grad = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+        gd = ImageDraw.Draw(grad)
+        for y in range(H):
+            t = y / float(H)
+            # Darker top edge + center focus scrim + bottom contrast fade
+            alpha = int(min(210, 65 + (145 * max(0.0, (t - 0.35) / 0.65))))
+            gd.line([(0, y), (W, y)], fill=(5, 8, 16, alpha))
+        comp = Image.alpha_composite(base, grad)
+
+        font_path = _resolve_font_path([profile.get("thumb_font", "Bebas Neue"), "Montserrat Black", "Rajdhani", "DejaVuSans-Bold"])
+
+        def _load_font(sz: int):
+            if font_path:
+                try:
+                    return ImageFont.truetype(font_path, sz)
+                except Exception:
+                    pass
+            return ImageFont.load_default()
+
+        draw = ImageDraw.Draw(comp)
+        # Top-left accent badge pill
+        badge_font = _load_font(28)
+        bbox_b = draw.textbbox((0, 0), badge_text, font=badge_font)
+        bw_txt, bh_txt = bbox_b[2] - bbox_b[0], bbox_b[3] - bbox_b[1]
+        px, py = 54, 46
+        draw.rounded_rectangle(
+            [px, py, px + bw_txt + 36, py + bh_txt + 22],
+            radius=10, fill=badge_bg + "E8", outline=badge_border, width=3
+        )
+        draw.text((px + 18, py + 8), badge_text, font=badge_font, fill=badge_border)
+
+        # Auto-fit 1 or 2 lines inside 86% width (1100px)
+        max_tw = int(W * 0.86)
+        longest = line1 if len(line1) >= len(line2) else line2
+        fs = 148
+        while fs > 64:
+            f_try = _load_font(fs)
+            bb = draw.textbbox((0, 0), longest, font=f_try)
+            if (bb[2] - bb[0]) <= max_tw:
+                break
+            fs -= 6
+        title_font = _load_font(fs)
+
+        # Blurred shadow layer + bold stroked main display text
+        shadow_layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+        sd = ImageDraw.Draw(shadow_layer)
+
+        def _draw_centered(y_center: int, txt: str, fill_hex: str):
+            bb = draw.textbbox((0, 0), txt, font=title_font)
+            tw, th = bb[2] - bb[0], bb[3] - bb[1]
+            x = (W - tw) // 2
+            y = y_center - th // 2
+            sd.text((x + 6, y + 10), txt, font=title_font, fill=(0, 0, 0, 235), stroke_width=14, stroke_fill=(0, 0, 0, 240))
+            return x, y
+
+        coords = []
+        if line2:
+            coords.append((_draw_centered(int(H * 0.56), line1, color1), line1, color1))
+            coords.append((_draw_centered(int(H * 0.76), line2, color2), line2, color2))
+        else:
+            coords.append((_draw_centered(int(H * 0.65), line1, color2), line1, color2))
+
+        shadow_layer = shadow_layer.filter(ImageFilter.GaussianBlur(radius=9))
+        comp = Image.alpha_composite(comp, shadow_layer)
+        td = ImageDraw.Draw(comp)
+        for (tx, ty), txt, fill_c in coords:
+            td.text((tx, ty), txt, font=title_font, fill=fill_c, stroke_width=8, stroke_fill="#06080E")
+
+        # Subtle glowing bottom accent bar
+        td.rectangle([0, H - 8, W, H], fill=badge_border)
+
+        comp.convert("RGB").save(thumbnail_path, "JPEG", quality=93)
+        print(f"[Thumbnail] Poster thumbnail generated: {thumbnail_path} ({os.path.getsize(thumbnail_path)} bytes)")
+        return thumbnail_path
+    except Exception as pil_err:
+        print(f"[Thumbnail] Pillow compositor fallback ({pil_err}); rendering via FFmpeg...")
+        cmd_fb = ["ffmpeg", "-y", "-f", "lavfi", "-i", "color=c=0x0d1117:s=1280x720:d=1", "-vframes", "1", thumbnail_path]
+        subprocess.run(cmd_fb, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return thumbnail_path

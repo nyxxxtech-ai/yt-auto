@@ -146,6 +146,7 @@ class MultiPlatformVideoHarvester:
         candidates = []
         try:
             import yt_dlp
+            import socket
             ydl_opts = {
                 "quiet": True,
                 "no_warnings": True,
@@ -157,6 +158,14 @@ class MultiPlatformVideoHarvester:
                     }
                 },
             }
+            warp_proxy = os.environ.get("WARP_SOCKS_PROXY", "socks5h://127.0.0.1:40000")
+            try:
+                with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s_chk:
+                    s_chk.settimeout(0.3)
+                    if s_chk.connect_ex(("127.0.0.1", 40000)) == 0:
+                        ydl_opts["proxy"] = warp_proxy
+            except Exception:
+                pass
             with yt_dlp.YoutubeDL(ydl_opts) as ydl:
                 info = ydl.extract_info(f"ytsearch{limit}:{query}", download=False)
                 for entry in (info.get("entries", []) if info else []):

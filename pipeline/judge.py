@@ -414,8 +414,13 @@ Return JSON ONLY:
                     "contents": [{"parts": [{"text": prompt}, {"inlineData": {"mimeType": "image/jpeg", "data": b64}}]}],
                     "generationConfig": {"temperature": 0.1, "responseMimeType": "application/json"}
                 }
-                url = f"{self.base_url}/models/{GEMINI_FLASH}:generateContent?key={{key}}"
-                resp = _post_with_rotation(url, payload, timeout=25)
+                resp = None
+                for seg_model in list(dict.fromkeys([GEMINI_FLASH, GEMINI_FLASH_BACKUP, "gemini-3.5-flash-lite"])):
+                    url = f"{self.base_url}/models/{seg_model}:generateContent?key={{key}}"
+                    cand_resp = _post_with_rotation(url, payload, timeout=25)
+                    if cand_resp and cand_resp.status_code == 200:
+                        resp = cand_resp
+                        break
 
                 if resp and resp.status_code == 200:
                     cand = resp.json().get("candidates", [{}])[0]
@@ -461,6 +466,13 @@ Return JSON ONLY:
             reason = f"Forensic Review PASSED: All {num_segs} segments verified authentic (Average Score: {final_score}/100)."
 
         print(f"[Judge AI] Forensic Audit Result: Status={final_status}, Score={final_score}/100, Failed Segments={failed_segments}")
+        for idx_clean in range(num_segs):
+            tmp_jpg = f"output/judge_seg_{idx_clean}.jpg"
+            if os.path.exists(tmp_jpg):
+                try:
+                    os.remove(tmp_jpg)
+                except Exception:
+                    pass
         return {
             "score": final_score,
             "status": final_status,
@@ -651,11 +663,12 @@ Output strictly valid JSON with this exact schema:
 """
             
             # 4. Generate Review Content (Production Flash models only)
-            models_to_try = [
+            models_to_try = list(dict.fromkeys([
                 GEMINI_FLASH,
                 GEMINI_FLASH_BACKUP,
                 GEMINI_PRO,
-            ]
+                "gemini-3.5-flash-lite",
+            ]))
             response = None
             model_success = False
             last_model_err = None

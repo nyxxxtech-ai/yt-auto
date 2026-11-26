@@ -179,6 +179,7 @@ Return ONLY a raw JSON array of 5 objects. No markdown, no preamble.
 Each object must have exactly these fields:
 - "topic": specific, punchy curiosity subject naming the real anomaly or object (15-25 words max)
 - "short_hook": opening question or bold statement, 8 words or less, creates an irresistible curiosity gap
+- "surprise_metric": one verified jaw-dropping number/scale anchor if available (e.g. "99.8% AIR", "-273.15°C", "100x STEEL") or short 2-word metric
 - "hook_type": one of "curiosity_gap", "contrarian", "time_pressure", "self_identification", "narrative_pull"
 - "for_format": "short", "long", or "both"
 - "subcluster": "{current_subcluster}"
@@ -188,7 +189,13 @@ Each object must have exactly these fields:
     client = GeminiClient()
     topics_list = []
     try:
-        response_text = client.generate_text(prompt, use_grounding=False, temperature=0.75)
+        # Real Google Search grounding works natively on gemini-2.5-flash when is_trending=True
+        response_text = client.generate_text(
+            prompt,
+            use_grounding=is_trending,
+            temperature=0.75,
+            model=("gemini-2.5-flash" if is_trending else None),
+        )
         parsed = _robust_json_loads(response_text)
         if isinstance(parsed, list) and parsed:
             topics_list = parsed

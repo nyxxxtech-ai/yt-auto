@@ -263,40 +263,63 @@ def generate_audio(script: dict) -> list[str]:
                     wf.writeframes(audio_bytes)
             print(f"[TTS] Segment {seg_id} generated via Gemini TTS ({gemini_voice}).")
     else:
-        # Pass 2: High-Quality Edge-TTS Neural Voice for ENTIRE video
-        rate_pct = int(round((cadence_speed - 1.0) * 100))
-        rate_str = f"+{rate_pct}%" if rate_pct >= 0 else f"{rate_pct}%"
-        print(f"[TTS] Synthesizing ALL {len(segments)} segments with Edge-TTS ({edge_voice} @ {rate_str}) for 100% uniform voice consistency...")
-        edge_success = True
+        # Pass 2: Local Kokoro CPU Neural TTS (if installed) before dead Edge-TTS / fallback gTTS
+        kokoro_success = False
         try:
-            import asyncio
-            import edge_tts
-
+            from kokoro import KPipeline
+            import soundfile as sf
+            print(f"[TTS] Synthesizing ALL {len(segments)} segments via local Kokoro CPU ({kokoro_voice})...")
+            kpipe = KPipeline(lang_code='a')
             for seg in segments:
                 seg_id = seg["id"]
                 out_path = f"output/tts_segment_{seg_id}.wav"
-                temp_mp3 = f"output/temp_tts_{seg_id}.mp3"
-                text = seg["narration"]
+                chunks = [audio for _, _, audio in kpipe(seg["narration"], voice=kokoro_voice, speed=1.0)]
+                if not chunks:
+                    raise RuntimeError("Empty Kokoro audio output")
+                import numpy as np
+                combined = np.concatenate(chunks)
+                sf.write(out_path, combined, 24000)
+                print(f"[TTS] Segment {seg_id} generated via Kokoro ({kokoro_voice}).")
+            kokoro_success = True
+        except Exception as e_kokoro:
+            print(f"[TTS] Kokoro fallback unavailable ({e_kokoro}). Trying Edge-TTS...")
 
-                async def _run_edge(t=text, p=temp_mp3, ev=edge_voice, rs=rate_str):
-                    comm = edge_tts.Communicate(t, voice=ev, rate=rs, pitch="+0Hz")
-                    await comm.save(p)
+        # Pass 3: High-Quality Edge-TTS Neural Voice for ENTIRE video
+        edge_success = False
+        if not kokoro_success:
+            rate_pct = int(round((cadence_speed - 1.0) * 100))
+            rate_str = f"+{rate_pct}%" if rate_pct >= 0 else f"{rate_pct}%"
+            print(f"[TTS] Synthesizing ALL {len(segments)} segments with Edge-TTS ({edge_voice} @ {rate_str}) for 100% uniform voice consistency...")
+            edge_success = True
+            try:
+                import asyncio
+                import edge_tts
 
-                asyncio.run(_run_edge())
+                for seg in segments:
+                    seg_id = seg["id"]
+                    out_path = f"output/tts_segment_{seg_id}.wav"
+                    temp_mp3 = f"output/temp_tts_{seg_id}.mp3"
+                    text = seg["narration"]
 
-                subprocess.run(
-                    ["ffmpeg", "-y", "-i", temp_mp3, "-ac", "1", "-ar", "24000", out_path],
-                    capture_output=True, check=True
-                )
-                if os.path.exists(temp_mp3):
-                    os.remove(temp_mp3)
-                print(f"[TTS] Segment {seg_id} generated via Edge-TTS ({edge_voice}).")
-        except Exception as e_edge:
-            print(f"[TTS] Edge-TTS full fallback failed: {e_edge}. Falling back to gTTS for all segments.")
-            edge_success = False
+                    async def _run_edge(t=text, p=temp_mp3, ev=edge_voice, rs=rate_str):
+                        comm = edge_tts.Communicate(t, voice=ev, rate=rs, pitch="+0Hz")
+                        await comm.save(p)
 
-        if not edge_success:
-            # Pass 3: Fallback to gTTS for ENTIRE video
+                    asyncio.run(_run_edge())
+
+                    subprocess.run(
+                        ["ffmpeg", "-y", "-threads", "2", "-i", temp_mp3, "-ac", "1", "-ar", "24000", out_path],
+                        capture_output=True, check=True
+                    )
+                    if os.path.exists(temp_mp3):
+                        os.remove(temp_mp3)
+                    print(f"[TTS] Segment {seg_id} generated via Edge-TTS ({edge_voice}).")
+            except Exception as e_edge:
+                print(f"[TTS] Edge-TTS full fallback failed: {e_edge}. Falling back to gTTS for all segments.")
+                edge_success = False
+
+        if not kokoro_success and not edge_success:
+            # Pass 4: Fallback to gTTS for ENTIRE video
             try:
                 from gtts import gTTS
                 for seg in segments:
@@ -306,7 +329,7 @@ def generate_audio(script: dict) -> list[str]:
                     tts = gTTS(text=seg["narration"], lang=fallback_lang)
                     tts.save(temp_mp3)
                     subprocess.run(
-                        ["ffmpeg", "-y", "-i", temp_mp3, "-ac", "1", "-ar", "24000", out_path],
+                        ["ffmpeg", "-y", "-threads", "2", "-i", temp_mp3, "-ac", "1", "-ar", "24000", out_path],
                         capture_output=True, check=True
                     )
                     if os.path.exists(temp_mp3):
@@ -315,7 +338,7 @@ def generate_audio(script: dict) -> list[str]:
             except Exception as g_err:
                 print(f"[TTS] gTTS full fallback failed: {g_err}")
 
-    # Pass 4: Apply precise Cadence Speed scaling (atempo) and padding
+    # Pass 5: Trim dead silence gaps, apply Broadcast Vocal EQ/Compression, Cadence Speed & crisp 0.05s breath pad
     import shutil
     for idx_seg, seg in enumerate(segments):
         seg_id = seg["id"]
@@ -330,31 +353,30 @@ def generate_audio(script: dict) -> list[str]:
                 capture_output=True, check=True
             )
 
-        # Apply exact cadence speed profile if not 1.0x (e.g. 1.02x science, 0.98x nature, 0.96x history, 1.04x engineering)
-        if abs(cadence_speed - 1.0) > 0.005 and os.path.exists(out_path):
+        if os.path.exists(out_path) and os.path.getsize(out_path) > 2000:
             try:
-                speed_path = f"output/temp_speed_{seg_id}.wav"
+                mastered_path = f"output/temp_master_{seg_id}.wav"
+                af_parts = [
+                    "silenceremove=start_periods=1:start_duration=0.02:start_threshold=-42dB",
+                    "areverse",
+                    "silenceremove=start_periods=1:start_duration=0.02:start_threshold=-42dB",
+                    "areverse",
+                    "highpass=f=85",
+                    "equalizer=f=180:width_type=h:width=110:g=2.0",
+                    "equalizer=f=3800:width_type=h:width=1600:g=2.2",
+                    "acompressor=threshold=-17dB:ratio=2.5:attack=10:release=120",
+                ]
+                if abs(cadence_speed - 1.0) > 0.005:
+                    af_parts.append(f"atempo={cadence_speed:.3f}")
+                af_parts.append("apad=pad_dur=0.05")
                 subprocess.run(
-                    ["ffmpeg", "-y", "-i", out_path, "-filter:a", f"atempo={cadence_speed:.3f}", speed_path],
+                    ["ffmpeg", "-y", "-threads", "2", "-i", out_path, "-af", ",".join(af_parts), "-ac", "1", "-ar", "24000", mastered_path],
                     capture_output=True, check=True
                 )
-                if os.path.exists(speed_path) and os.path.getsize(speed_path) > 1000:
-                    shutil.move(speed_path, out_path)
-            except Exception as spd_err:
-                print(f"[TTS] Warning: Cadence scaling failed for segment {seg_id}: {spd_err}")
-
-        # Add slight trailing silence (0.10s) to prevent hard cuts at segment end
-        if os.path.exists(out_path):
-            try:
-                padded_path = f"output/temp_pad_{seg_id}.wav"
-                subprocess.run(
-                    ["ffmpeg", "-y", "-i", out_path, "-af", "apad=pad_dur=0.10", padded_path],
-                    capture_output=True, check=True
-                )
-                if os.path.exists(padded_path):
-                    shutil.move(padded_path, out_path)
-            except Exception:
-                pass
+                if os.path.exists(mastered_path) and os.path.getsize(mastered_path) > 1500:
+                    shutil.move(mastered_path, out_path)
+            except Exception as m_err:
+                print(f"[TTS] Warning: Voice mastering fallback for segment {seg_id}: {m_err}")
 
         audio_files.append(out_path)
 

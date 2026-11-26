@@ -175,7 +175,9 @@ You MUST return your response ONLY as a raw JSON object with no markdown syntax.
       "id": 1,
       "narration": "STAGE 1 - THE STAKES: 8 to 12 words. Immediate high-stakes declarative opening in present tense. Named entity + hazard/peril. NO rhetorical questions.",
       "broll_query": "primary entity (2-3 words, NO buzzwords)",
-      "broll_queries": ["exact entity (2-3 words)", "action shot (2-3 words)"],
+      "broll_queries": ["exact entity closeup (2-3 words)", "opposing angle/action shot (2-3 words)"],
+      "callout": "optional crisp 2-4 word stat/number overlay (e.g. '99.8% AIR', max 2 per video, else empty '')",
+      "sfx_cue": "sub_boom",
       "duration_target": 6
     }},
     {{
@@ -183,6 +185,8 @@ You MUST return your response ONLY as a raw JSON object with no markdown syntax.
       "narration": "STAGE 2 - THE BIG QUESTION: 14 to 18 words. Sets up the baffling paradox, metric, or physical obstacle locking the viewer's curiosity.",
       "broll_query": "physical context entity (2-3 words, NO buzzwords)",
       "broll_queries": ["context query (2-3 words)", "mechanism query (2-3 words)"],
+      "callout": "optional 2-4 word stat/metric or empty ''",
+      "sfx_cue": "stat_snap",
       "duration_target": 6
     }},
     {{
@@ -190,6 +194,8 @@ You MUST return your response ONLY as a raw JSON object with no markdown syntax.
       "narration": "STAGE 3 - THE HEADFAKE (PREDICTION ERROR): 14 to 18 words. Mandatory subversion: contrasts against what the viewer assumes or reveals why the obvious solution fails.",
       "broll_query": "subversion/twist entity (2-3 words, NO buzzwords)",
       "broll_queries": ["twist query (2-3 words)", "apparatus query (2-3 words)"],
+      "callout": "",
+      "sfx_cue": "twist_glitch",
       "duration_target": 6
     }},
     {{
@@ -197,6 +203,8 @@ You MUST return your response ONLY as a raw JSON object with no markdown syntax.
       "narration": "STAGE 4 - THE BREAKTHROUGH PAYOFF: 14 to 18 words. Delivers the complete, satisfying, verified scientific/historical answer.",
       "broll_query": "breakthrough entity (2-3 words, NO buzzwords)",
       "broll_queries": ["breakthrough query (2-3 words)", "action query (2-3 words)"],
+      "callout": "optional breakthrough metric (2-4 words) or empty ''",
+      "sfx_cue": "chime",
       "duration_target": 6
     }},
     {{
@@ -204,6 +212,8 @@ You MUST return your response ONLY as a raw JSON object with no markdown syntax.
       "narration": "STAGE 5 - THE REHOOK & INFINITE LOOP: 10 to 14 words. Complete sentence ending with a period. Redeals tension and seamlessly bridges back to Segment 1. NO link in bio, NO subscribe.",
       "broll_query": "closing evidence entity (2-3 words, NO buzzwords)",
       "broll_queries": ["closing query (2-3 words)", "loop query (2-3 words)"],
+      "callout": "",
+      "sfx_cue": "whoosh",
       "duration_target": 6
     }}
   ],
@@ -298,9 +308,11 @@ You MUST return your response ONLY as a raw JSON object with no markdown syntax.
       "narration": "Opening hook sentence delivering high intrigue...",
       "broll_query": "{topic['topic']} space stars universe",
       "broll_queries": ["{topic['topic']} space stars universe", "galaxy nebula deep space", "cosmos starfield timelapse", "astronomical observatory night sky"],
-      "duration_target": 10
+      "callout": "optional 2-4 word stat/date callout (max 5 across whole video) or ''",
+      "sfx_cue": "sub_boom",
+      "duration_target": 24
     }}
-    // ... total 25-35 concise, fast-paced segments (8 to 12 seconds each for cinematic pacing, avoiding static holds)
+    // ... total 16 to 22 tightly paced segments (20 to 28 seconds narration each; each segment splits visually across multiple broll_queries)
   ],
   "thumbnail_text": "3 to 5 bold words max for the thumbnail image",
   "loop_callout": false
@@ -314,7 +326,7 @@ You MUST return your response ONLY as a raw JSON object with no markdown syntax.
     is_fallback_script = False
     for attempt in range(max_attempts):
         try:
-            script_text = client.generate_text(prompt, use_grounding=False, temperature=0.8, model=GEMINI_FLASH)
+            script_text = client.generate_text(prompt, use_grounding=False, temperature=0.8, model=GEMINI_PRO)
             script = _robust_json_loads(script_text)
             if isinstance(script, list):
                 script = {"segments": script}

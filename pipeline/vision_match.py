@@ -7,7 +7,7 @@ from pipeline.config import GEMINI_FLASH, GEMINI_API_BASE
 try:
     from pipeline.config import GEMINI_FLASH_BACKUP
 except ImportError:
-    GEMINI_FLASH_BACKUP = "gemini-3.1-flash-lite"
+    GEMINI_FLASH_BACKUP = "gemini-3-flash-preview"
 
 def _shrink(img_bytes: bytes, max_dim: int = 768) -> bytes:
     img = Image.open(io.BytesIO(img_bytes)).convert("RGB")
@@ -192,12 +192,10 @@ def vision_rank_broll(
     }
 
     models_to_try = [
-        "gemini-3.5-flash-lite",
-        "gemini-3.1-flash-lite",
-        "gemini-3.6-flash",
         GEMINI_FLASH,
         GEMINI_FLASH_BACKUP,
-        "gemini-3.7-flash",
+        "gemini-3.5-flash-lite",
+        "gemini-3.8-flash",
     ]
 
     resp = None
@@ -369,12 +367,10 @@ def verify_video_frames(
     }
 
     models_to_try = [
-        "gemini-3.5-flash-lite",
-        "gemini-3.1-flash-lite",
-        "gemini-3.6-flash",
         GEMINI_FLASH,
         GEMINI_FLASH_BACKUP,
-        "gemini-3.7-flash",
+        "gemini-3.5-flash-lite",
+        "gemini-3.8-flash",
     ]
 
     resp = None

@@ -284,19 +284,20 @@ def create_sfx_track(
     sample_rate: int = 44100,
     whoosh_volume: float = 0.30,
     topic: str = "",
+    callout_times: list[float] | None = None,
+    sfx_cues: list[tuple[float, str]] | None = None,
 ) -> str:
     """
     Build a single WAV track that contains:
-    - A dramatic boom/hit at t=0
-    - A transition whoosh at each clip boundary
-    - A pop/ding sound during Segment 1 fact reveal
-    - A record scratch/glitch during Segment 2 plot twist
-    - A success chime at the start of the final CTA segment
+    - Sub-bass impact at t=0
+    - Pre-cut aerodynamic transition whoosh (-0.14s) across each clip/xfade boundary
+    - Crisp stat_snap SFX synced to Editorial Callout Badge entrances
+    - Narrative twist_glitch / success chime cues aligned to script beats
     """
     os.makedirs("output", exist_ok=True)
 
     total_samples = int(total_duration * sample_rate)
-    track         = np.zeros(total_samples, dtype=np.float64)
+    track = np.zeros(total_samples, dtype=np.float64)
 
     from pipeline.config import get_channel_profile
     channel_niche = os.environ.get("CHANNEL_NICHE", "science").lower()
@@ -342,20 +343,24 @@ def create_sfx_track(
         except Exception:
             pass
     if chime_sig is None:
-        chime_sig = _synth_snap(sample_rate) # fallback to snap
+        chime_sig = _synth_snap(sample_rate)
 
-    # Place opening impact/boom at t=0
-    end_imp = min(total_samples, len(boom_sig))
-    if end_imp > 0:
-        track[0:end_imp] += (boom_sig[:end_imp].astype(np.float64) / 32767) * 0.70
+    def _mix_sig(sig: np.ndarray, start_sec: float, gain: float):
+        start = max(0, int(start_sec * sample_rate))
+        end = min(total_samples, start + len(sig))
+        length = end - start
+        if length > 0:
+            track[start:end] += (sig[:length].astype(np.float64) / 32767.0) * gain
 
-    # Calculate segment start/end times
+    # Place opening sub-bass impact/boom at t=0
+    _mix_sig(boom_sig, 0.0, 0.72)
+
     segment_times = [0.0] + clip_boundary_times + [total_duration]
 
     def _niche_whoosh():
         if foley_type == "digital_tech":
             return _synth_digital_whoosh(sample_rate)
-        elif foley_type == "organic_nature":
+        elif foley_type in ("organic_nature", "nature_wildlife"):
             return _synth_nature_whoosh(sample_rate)
         elif foley_type == "historical_warfare":
             return _synth_blade_whoosh(sample_rate)
@@ -365,7 +370,7 @@ def create_sfx_track(
             return _synth_hydraulic_whoosh(sample_rate)
         return _synth_whoosh(sample_rate)
 
-    # Whooshes at clip boundaries
+    # Pre-cut whooshes at visual cut boundaries (peaks across 0.16s xfade)
     whoosh_pool = []
     cache_dir = "cache_sfx"
     whoosh_filenames = ["sfx_59537.wav", "sfx_575239.wav", "sfx_221361.wav", "sfx_584176.wav", "sfx_392697.wav", "sfx_423930.wav"]
@@ -378,10 +383,10 @@ def create_sfx_track(
                 pass
     if not whoosh_pool and topic:
         topic_words = [w for w in topic.lower().split() if len(w) > 4]
-        queries = ["whoosh", "swoosh", "transition swoosh", "cinematic transition", "digital transition"]
+        queries = ["whoosh", "swoosh", "transition swoosh"]
         if topic_words:
             queries = [f"{topic_words[0]} whoosh"] + queries
-        for q in queries[:3]:
+        for q in queries[:2]:
             path = _fetch_freesound_sfx(q, max_duration=1.5)
             if path:
                 try:
@@ -389,51 +394,41 @@ def create_sfx_track(
                 except Exception:
                     pass
 
-    for t_sec in clip_boundary_times:
-        if whoosh_pool:
-            w_sig = random.choice(whoosh_pool)
-        else:
-            w_sig = _niche_whoosh()
+    for idx_b, t_sec in enumerate(clip_boundary_times):
+        w_sig = random.choice(whoosh_pool) if whoosh_pool else _niche_whoosh()
+        # Slightly softer micro-whoosh on mid-segment sub-cuts vs main segment transitions
+        gain = whoosh_volume if idx_b % 2 == 0 else whoosh_volume * 0.72
+        _mix_sig(w_sig, t_sec - 0.14, gain)
 
-        start = max(0, int((t_sec - 0.12) * sample_rate))
-        end   = min(total_samples, start + len(w_sig))
-        length = end - start
-        if length > 0:
-            track[start:end] += (w_sig[:length].astype(np.float64) / 32767) * whoosh_volume
+    # Tactile snap exactly synced to Editorial Callout Badge appearances
+    if callout_times:
+        for ct in callout_times:
+            _mix_sig(pop_sig, ct, 0.42)
+    elif len(segment_times) >= 3:
+        _mix_sig(pop_sig, (segment_times[1] + segment_times[2]) / 2.0, 0.35)
 
-    # Place context-appropriate meme/trendy SFX:
-    # 1. Pop/Ding during Segment 1 mid-point
-    if len(segment_times) >= 3:
-        seg1_mid = (segment_times[1] + segment_times[2]) / 2.0
-        start = max(0, int(seg1_mid * sample_rate))
-        end = min(total_samples, start + len(pop_sig))
-        if end - start > 0:
-            track[start:end] += (pop_sig[:end-start].astype(np.float64) / 32767) * 0.35
+    # Narrative beat cues (glitch twist & revelation chime)
+    if sfx_cues:
+        for t_cue, cue_name in sfx_cues:
+            if cue_name == "twist_glitch" and t_cue > 0.5:
+                _mix_sig(scratch_sig, t_cue, 0.32)
+            elif cue_name == "chime" and t_cue > 0.5:
+                _mix_sig(chime_sig, t_cue, 0.40)
+            elif cue_name == "sub_boom" and t_cue > 1.0:
+                _mix_sig(boom_sig, t_cue, 0.48)
+    else:
+        if len(segment_times) >= 4:
+            _mix_sig(scratch_sig, segment_times[2], 0.30)
+        if len(segment_times) >= 3:
+            _mix_sig(chime_sig, segment_times[-2], 0.40)
 
-    # 2. Record scratch / glitch at Segment 2 start
-    if len(segment_times) >= 4:
-        seg2_start = segment_times[2]
-        start = max(0, int(seg2_start * sample_rate))
-        end = min(total_samples, start + len(scratch_sig))
-        if end - start > 0:
-            track[start:end] += (scratch_sig[:end-start].astype(np.float64) / 32767) * 0.30
-
-    # 3. Success chime at start of final CTA segment
-    if len(segment_times) >= 3:
-        cta_start = segment_times[-2]
-        start = max(0, int(cta_start * sample_rate))
-        end = min(total_samples, start + len(chime_sig))
-        if end - start > 0:
-            track[start:end] += (chime_sig[:end-start].astype(np.float64) / 32767) * 0.40
-
-    # Clip to int16
     track_int16 = np.clip(track * 32767, -32768, 32767).astype(np.int16)
-    out_path    = "output/sfx_track.wav"
+    out_path = "output/sfx_track.wav"
     with wave.open(out_path, "wb") as wf:
         wf.setnchannels(1)
         wf.setsampwidth(2)
         wf.setframerate(sample_rate)
         wf.writeframes(track_int16.tobytes())
-    print(f"[SFX] Custom SFX track created with booms, pops, scratches, and chimes.")
+    print("[SFX] Pre-cut Foley, callout snaps & narrative cues track created.")
     return out_path
 

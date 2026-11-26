@@ -359,7 +359,9 @@ def main():
                 
                 # Delete existing failed broll files to ensure a fresh clip is sourced
                 for f_old in [
-                    f"output/broll_{idx}.mp4", f"output/broll_{idx}.jpg", f"output/broll_{idx}_normalized.mp4",
+                    f"output/broll_{idx}.mp4", f"output/broll_{idx}_b.mp4",
+                    f"output/broll_{idx}_a_norm.mp4", f"output/broll_{idx}_b_norm.mp4",
+                    f"output/broll_{idx}.jpg", f"output/broll_{idx}_normalized.mp4",
                     f"output/broll_{idx}_credit.json", f"output/broll_{idx}_winner.json", f"output/broll_{idx}_temp.mp4"
                 ]:
                     if os.path.exists(f_old):
@@ -572,6 +574,8 @@ def main():
                         shutil.rmtree(path)
                 except Exception as e:
                     print(f"Warning: Could not remove temporary file {f}: {e}")
+        import gc
+        gc.collect()
 
         print(f"\n✅ Generation complete. Video: {final_video}")
         print("Artifact ready. Trigger the Publish workflow in GitHub mobile app to upload.")

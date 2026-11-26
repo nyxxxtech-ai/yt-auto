@@ -435,9 +435,8 @@ class GeminiClient:
         max_tokens: int = 8192,
         model: str = None
     ) -> str:
-        # Default to Flash for everything. Only script generation passes model=GEMINI_PRO.
-        model_name = model or GEMINI_FLASH
-        url = f"{GEMINI_API_BASE}/models/{model_name}:generateContent?key={{key}}"
+        # Prioritize empirically proven active free-tier models; grounding requires gemini-2.5-flash.
+        model_name = "gemini-2.5-flash" if use_grounding else (model or GEMINI_FLASH)
         gen_config: dict = {
             "temperature": temperature,
             "maxOutputTokens": max_tokens,
@@ -450,11 +449,15 @@ class GeminiClient:
         }
         if use_grounding:
             payload["tools"] = [{"google_search": {}}]
+            models_to_try = ["gemini-2.5-flash", "gemini-3-flash-preview", GEMINI_FLASH]
+        else:
+            models_to_try = [model_name]
+            for m in ["gemini-3-flash-preview", "gemini-2.5-flash", "gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-3.1-flash-lite"]:
+                if m and m not in models_to_try:
+                    models_to_try.append(m)
 
-        models_to_try = [model_name]
-        for m in ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.6-flash", GEMINI_FLASH, GEMINI_FLASH_BACKUP, "gemini-3.7-flash", "gemini-3.5-flash"]:
-            if m and m not in models_to_try:
-                models_to_try.append(m)
+        # Deduplicate preserving order
+        models_to_try = list(dict.fromkeys(models_to_try))
 
         for m in models_to_try:
             try:
@@ -463,13 +466,15 @@ class GeminiClient:
                 text = resp.json()["candidates"][0]["content"]["parts"][0]["text"].strip()
                 return _clean_json_output(text)
             except Exception as e:
-                # If grounding failed due to free-tier restrictions, strip tools and retry model directly
+                # If grounding failed due to quota/tool mismatch, strip tools and retry model directly
                 if payload.get("tools"):
                     print(f"[GeminiClient] Search grounding failed on {m} ({e}). Retrying model without tools...")
-                    payload.pop("tools", None)
-                    payload["generationConfig"]["responseMimeType"] = "application/json"
+                    fallback_payload = {
+                        "contents": payload["contents"],
+                        "generationConfig": {**payload["generationConfig"], "responseMimeType": "application/json"},
+                    }
                     try:
-                        resp = self._post(url, payload)
+                        resp = self._post(url, fallback_payload)
                         text = resp.json()["candidates"][0]["content"]["parts"][0]["text"].strip()
                         return _clean_json_output(text)
                     except Exception as e2:
@@ -477,6 +482,52 @@ class GeminiClient:
                 print(f"[GeminiClient] Model {m} failed: {e}. Trying fallback model...")
                 continue
         raise RuntimeError("All Gemini models exhausted across all key slots.")
+
+    def transcribe_word_timestamps(self, audio_path: str, expected_text: str = "") -> list[dict]:
+        """Extract word-level start/end timestamps via Gemini 2.5 Flash audio (zero local RAM)."""
+        if not os.path.exists(audio_path) or os.path.getsize(audio_path) < 1000:
+            return []
+        try:
+            with open(audio_path, "rb") as af:
+                b64_wav = base64.b64encode(af.read()).decode("ascii")
+            hint = f"\nExpected spoken transcript:\n{expected_text}" if expected_text else ""
+            prompt = (
+                "Transcribe ONLY the spoken words in this audio with exact word-level start and end timestamps in seconds.\n"
+                "Return ONLY a raw JSON array of objects: [{\"word\": \"...\", \"start\": 0.00, \"end\": 0.28}]."
+                + hint
+            )
+            payload = {
+                "contents": [{
+                    "parts": [
+                        {"inlineData": {"mimeType": "audio/wav", "data": b64_wav}},
+                        {"text": prompt},
+                    ]
+                }],
+                "generationConfig": {"temperature": 0.0, "responseMimeType": "application/json", "maxOutputTokens": 4096},
+            }
+            for model in ["gemini-2.5-flash", "gemini-3-flash-preview"]:
+                try:
+                    url = f"{GEMINI_API_BASE}/models/{model}:generateContent?key={{key}}"
+                    resp = self._post(url, payload, timeout=30, quick=True)
+                    raw = resp.json()["candidates"][0]["content"]["parts"][0]["text"]
+                    parsed = _robust_json_loads(raw)
+                    if isinstance(parsed, list) and parsed:
+                        clean_words = []
+                        for item in parsed:
+                            if isinstance(item, dict) and item.get("word") is not None:
+                                w_txt = str(item["word"]).strip()
+                                st = float(item.get("start", 0.0))
+                                en = float(item.get("end", st + 0.15))
+                                if w_txt:
+                                    clean_words.append({"text": w_txt, "start": max(0.0, st), "end": max(st + 0.05, en)})
+                        if clean_words:
+                            return clean_words
+                except Exception as inner_e:
+                    print(f"[GeminiClient] Audio timestamps failed on {model}: {inner_e}")
+                    continue
+        except Exception as exc:
+            print(f"[GeminiClient] Cloud audio alignment unavailable: {exc}")
+        return []
 
     # ── Image generation (Pollinations – no key needed) ──────────────────────
 
@@ -570,20 +621,24 @@ class GeminiClient:
                 "KEY TECHNIQUE: On absurd or ironic facts, let a trace of amused disbelief color your voice — as if even you can't believe this is real."
             ),
         }
-        # Validate vocal_tone — if it's not a recognized key, fall back to default
-        if vocal_tone and vocal_tone not in tone_prompts:
-            print(f"[TTS] Unknown vocal_tone '{vocal_tone}', using default.")
-            vocal_tone = None
+        # Validate vocal_tone — if unknown, use dynamic authoritative documentary style
+        tone_key = vocal_tone if (vocal_tone and vocal_tone in tone_prompts) else "bold_authority"
+        tone_block = tone_prompts[tone_key]
+        plan_note = f"Arc note: {voiceover_plan}\n" if voiceover_plan else ""
+        beat_note = f"Beat {segment_num} of {total_segments}. " if (segment_num and total_segments) else ""
+
+        # Structured [Audio Profile]/[Director's Notes]/[Transcript] keeps Gemini 3.8 TTS expressive without reading directions aloud
         full_prompt = (
-            "You are a top-tier viral documentary narrator speaking directly to an engaged viewer.\n"
-            "DELIVERY & VOCAL CONSISTENCY:\n"
-            "- Speak in a clear, natural, confident, and energetic conversational tone.\n"
-            "- Maintain ONE consistent human voice character, pitch register, volume, and microphone presence throughout.\n"
-            "- Do NOT whisper. Do NOT shout. Do NOT drop into vocal fry or dramatically shift vocal registers between sentences.\n"
-            "- Speak ONLY the exact narration text below. No intros, no ad-libs, no filler.\n\n"
-            f"Narration text to speak:\n{text}"
+            f"[Audio Profile]\n"
+            f"{tone_block}\n\n"
+            f"[Director's Notes]\n"
+            f"{beat_note}{plan_note}"
+            f"Keep vocal pitch grounded, crisp, and energetic. Never shout or drop into heavy vocal fry. "
+            f"Read ONLY the exact transcript text below.\n\n"
+            f"[Transcript]\n"
+            f"{text}"
         )
-        
+
         payload = {
             "contents": [{"role": "user", "parts": [
                 {"text": full_prompt}
@@ -595,19 +650,28 @@ class GeminiClient:
                 },
             },
         }
-        try:
-            resp = self._post(url, payload, quick=True)
-        except Exception as exc:
-            raise TTSError(str(exc)) from exc
-        try:
-            data = resp.json()
-            if "promptFeedback" in data and "blockReason" in data["promptFeedback"]:
-                reason = data["promptFeedback"]["blockReason"]
-                raise TTSError(f"Safety block: {reason}")
-            
-            inline = data["candidates"][0]["content"]["parts"][0]["inlineData"]
-            return base64.b64decode(inline["data"]), inline["mimeType"]
-        except Exception as exc:
-            if "Safety block:" in str(exc):
-                raise exc
-            raise TTSError(f"TTS response parse error: {exc}") from exc
+
+        tts_models = []
+        for m in [GEMINI_TTS_MODEL, "gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts", "gemini-3.1-flash-tts-preview", "gemini-2.5-flash-preview-tts"]:
+            if m and m not in tts_models:
+                tts_models.append(m)
+
+        last_exc = None
+        for tts_m in tts_models:
+            try:
+                url = f"{GEMINI_API_BASE}/models/{tts_m}:generateContent?key={{key}}"
+                resp = self._post(url, payload, quick=True)
+                data = resp.json()
+                if "promptFeedback" in data and "blockReason" in data["promptFeedback"]:
+                    reason = data["promptFeedback"]["blockReason"]
+                    raise TTSError(f"Safety block: {reason}")
+                inline = data["candidates"][0]["content"]["parts"][0]["inlineData"]
+                return base64.b64decode(inline["data"]), inline["mimeType"]
+            except Exception as exc:
+                last_exc = exc
+                if "Safety block:" in str(exc):
+                    raise exc
+                print(f"[TTS] Model {tts_m} failed ({exc}). Trying next TTS model...")
+                continue
+
+        raise TTSError(f"All Gemini TTS models failed: {last_exc}") from last_exc
