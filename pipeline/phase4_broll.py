@@ -409,7 +409,15 @@ def _pexels_candidates(query: str, orientation: str, n: int = 8) -> list[dict]:
             image_url = video.get("image")
             video_files = [f for f in video.get("video_files", []) if f.get("link")]
             if image_url and video_files:
-                video_files.sort(key=lambda f: f.get("width", 0), reverse=True)
+                # Prefer crisp Full HD (1080p) matching output canvas; avoid huge 4K downloads unless only option
+                target_w = 1080 if orientation == "portrait" else 1920
+                hd_1080 = [f for f in video_files if 1080 <= f.get("width", 0) <= 2160]
+                if hd_1080:
+                    hd_1080.sort(key=lambda f: abs(f.get("width", 0) - target_w))
+                    chosen_vf = hd_1080[0]
+                else:
+                    video_files.sort(key=lambda f: f.get("width", 0), reverse=True)
+                    chosen_vf = video_files[0]
                 v_page_url = video.get("url", "")
                 slug = v_page_url.rstrip("/").split("/")[-1]
                 slug_clean = re.sub(r'-\d+$', '', slug).replace("-", " ")
@@ -422,7 +430,9 @@ def _pexels_candidates(query: str, orientation: str, n: int = 8) -> list[dict]:
                         tags_list.append(t)
 
                 candidates.append({
-                    "video_url": video_files[0]["link"],
+                    "video_url": chosen_vf["link"],
+                    "width": chosen_vf.get("width"),
+                    "height": chosen_vf.get("height"),
                     "thumb_url": image_url,
                     "title": slug_clean,
                     "tags": tags_list,
@@ -577,24 +587,40 @@ def _pixabay_candidates(query: str, n: int = 4) -> list[dict]:
         candidates = []
         for item in hits:
             videos_data = item.get("videos", {})
-            video_url = None
+            sized = [
+                (s, videos_data.get(s, {}))
+                for s in ("medium", "large", "small", "tiny")
+                if videos_data.get(s, {}).get("url")
+            ]
+            chosen_v = None
+            for _, vobj in sized:
+                vw = int(vobj.get("width") or 0)
+                vh = int(vobj.get("height") or 0)
+                if (vw >= 1080 or vh >= 1080) and vw <= 2160 and vh <= 2160:
+                    chosen_v = vobj
+                    break
+            if not chosen_v and sized:
+                chosen_v = sized[0][1]
+            video_url = chosen_v.get("url") if chosen_v else None
+            vid_w = chosen_v.get("width") if chosen_v else None
+            vid_h = chosen_v.get("height") if chosen_v else None
             thumb = None
-            for size in ["large", "medium", "small", "tiny"]:
-                vobj = videos_data.get(size, {})
-                if not video_url and vobj.get("url"):
-                    video_url = vobj.get("url")
-                if not thumb and vobj.get("thumbnail"):
-                    thumb = vobj.get("thumbnail")
-            
+            for s_name in ("large", "medium", "small", "tiny"):
+                t_cand = videos_data.get(s_name, {}).get("thumbnail")
+                if t_cand:
+                    thumb = t_cand
+                    break
             if not thumb:
                 thumb = item.get("userImageURL") or "https://pixabay.com/favicon.ico"
-                
+
             if video_url:
                 tags_str = item.get("tags", "")
                 page_url = item.get("pageURL", "")
                 slug = page_url.rstrip("/").split("/")[-1].replace("-", " ")
                 candidates.append({
                     "video_url": video_url,
+                    "width": vid_w,
+                    "height": vid_h,
                     "thumb_url": thumb,
                     "title": slug or tags_str or clean_q,
                     "tags": [t.strip() for t in tags_str.split(",") if t.strip()],
@@ -1599,14 +1625,18 @@ def _download_video_robust(
                 except Exception: pass
 
             proxy_args = []
-            warp_proxy = os.environ.get("WARP_SOCKS_PROXY", "socks5h://127.0.0.1:40000")
             try:
                 import socket
-                s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-                s.settimeout(0.5)
-                if s.connect_ex(("127.0.0.1", 40000)) == 0:
-                    proxy_args = ["--proxy", warp_proxy]
-                s.close()
+                proxy_candidates = [
+                    (8118, os.environ.get("WARP_HTTP_PROXY", "http://127.0.0.1:8118")),
+                    (40000, os.environ.get("WARP_SOCKS_PROXY", "socks5h://127.0.0.1:40000")),
+                ]
+                for p_port, p_url in proxy_candidates:
+                    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+                        s.settimeout(0.4)
+                        if s.connect_ex(("127.0.0.1", p_port)) == 0:
+                            proxy_args = ["--proxy", p_url]
+                            break
             except Exception:
                 pass
 
@@ -1773,29 +1803,79 @@ def _download_video_robust(
                     print(f"[B-roll] YouTube download exception ({client_str}): {e_yt}")
             return False
 
-        # 3. Direct HTTP/HTTPS Video stream (NASA, Archive.org, DVIDS, Wikimedia)
-        print(f"[B-roll] Downloading direct media stream for segment {segment_index}: {url[:80]}...")
+        # 3. Direct HTTP/HTTPS Video stream (NASA, Archive.org, DVIDS, Wikimedia, Pexels, Pixabay)
+        print(f"[B-roll] Slicing direct media stream for segment {segment_index}: {url[:80]}...")
         stream_ua = WIKIMEDIA_USER_AGENT if "wikimedia.org" in url else "yt-auto/2.0 (educational-video-pipeline)"
+
+        def _accept_stream_slice(slice_p: str, at_t: float) -> bool:
+            if not os.path.exists(slice_p) or os.path.getsize(slice_p) <= 10_000:
+                return False
+            try:
+                probe_res = subprocess.check_output([
+                    "ffprobe", "-v", "error", "-select_streams", "v:0",
+                    "-show_entries", "stream=width,height", "-of", "csv=s=x:p=0", slice_p,
+                ], timeout=8).decode().strip()
+                if "x" in probe_res:
+                    pw, ph = map(int, probe_res.split("x")[:2])
+                    if pw < 720 and ph < 720:
+                        print(f"[B-roll] REJECTED low-res clip ({pw}x{ph} < 720p) for seg {segment_index}.")
+                        return False
+            except Exception:
+                pass
+            if query or narration:
+                passed_win, reason_win = _deep_inspect_video_frames(slice_p, query=query, narration=narration, topic=topic)
+                if not passed_win:
+                    print(f"[B-roll] Direct stream slice at t={at_t:.1f}s rejected: {reason_win}. Trying next slice...")
+                    return False
+            return True
+
+        # Fast-path: HTTP Range seek directly via FFmpeg (downloads ~2-4MB instead of 45MB!)
+        range_downloaded = False
+        for seek_t in [10.0, 2.0]:
+            cmd_rng = [
+                "ffmpeg", "-y", "-threads", "2", "-analyzeduration", "500000", "-probesize", "500000",
+                "-user_agent", stream_ua,
+                "-ss", f"{seek_t:.1f}", "-i", url,
+                "-t", str(slice_dur),
+                "-c:v", "libx264", "-preset", "ultrafast", "-crf", "16",
+                "-pix_fmt", "yuv420p", "-threads", "2", "-an", "-avoid_negative_ts", "make_zero",
+                out_path,
+            ]
+            try:
+                res_rng = subprocess.run(cmd_rng, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=22)
+                if res_rng.returncode == 0 and os.path.exists(out_path) and os.path.getsize(out_path) > 10_000:
+                    range_downloaded = True
+                    if _accept_stream_slice(out_path, seek_t):
+                        return True
+                    try: os.remove(out_path)
+                    except Exception: pass
+            except Exception:
+                pass
+
+        if range_downloaded:
+            return False
+
+        # Fallback: chunked HTTP download (when remote host forbids HTTP Range seek)
         try:
-            r = requests.get(url, stream=True, timeout=35, headers={"User-Agent": stream_ua})
+            r = requests.get(url, stream=True, timeout=30, headers={"User-Agent": stream_ua})
             r.raise_for_status()
         except requests.HTTPError as he:
             if he.response is not None and he.response.status_code == 429:
                 warp_proxy = os.environ.get("WARP_SOCKS_PROXY", "socks5h://127.0.0.1:40000")
                 print(f"[B-roll] Direct stream returned 429. Retrying via WARP proxy ({warp_proxy})...")
-                r = requests.get(url, stream=True, timeout=35, headers={"User-Agent": stream_ua}, proxies={"http": warp_proxy, "https": warp_proxy})
+                r = requests.get(url, stream=True, timeout=30, headers={"User-Agent": stream_ua}, proxies={"http": warp_proxy, "https": warp_proxy})
                 r.raise_for_status()
             else:
                 raise he
 
         content_type = r.headers.get("Content-Type", "").lower()
         if "html" in content_type or "text" in content_type:
-            print(f"[B-roll] URL returned HTML/text, not a video stream. Rejecting.")
+            print("[B-roll] URL returned HTML/text, not a video stream. Rejecting.")
             return False
 
         cl = r.headers.get("Content-Length")
-        if cl and cl.isdigit() and int(cl) > 55 * 1024 * 1024:
-            print(f"[B-roll] Content-Length {cl} exceeds 55MB. Rejecting to prevent runner timeout.")
+        if cl and cl.isdigit() and int(cl) > 38 * 1024 * 1024:
+            print(f"[B-roll] Content-Length {cl} exceeds 38MB cap. Rejecting to prevent runner timeout.")
             return False
 
         parsed = urllib.parse.urlparse(url)
@@ -1805,77 +1885,50 @@ def _download_video_robust(
 
         temp_ext = ".webm" if is_webm else ".gif" if is_gif else ".mp4"
         temp_file = f"output/temp_dl_{segment_index}{temp_ext}"
-        max_bytes = 45 * 1024 * 1024
+        max_bytes = 28 * 1024 * 1024
         downloaded = 0
-        with open(temp_file, "wb") as f:
-            for chunk in r.iter_content(chunk_size=32768):
-                if chunk:
-                    f.write(chunk)
-                    downloaded += len(chunk)
-                    if downloaded > max_bytes:
-                        print(f"[B-roll] Direct download reached {downloaded} bytes (>45MB). Truncating stream.")
-                        break
+        try:
+            with open(temp_file, "wb") as f:
+                for chunk in r.iter_content(chunk_size=32768):
+                    if chunk:
+                        f.write(chunk)
+                        downloaded += len(chunk)
+                        if downloaded > max_bytes:
+                            print(f"[B-roll] Direct download reached {downloaded} bytes (>28MB). Truncating stream.")
+                            break
 
-        if os.path.exists(temp_file) and os.path.getsize(temp_file) > 10_000:
-            actual_dur = _get_video_duration(temp_file)
-            if actual_dur >= 60.0:
-                candidate_starts = [max(15.0, actual_dur * 0.25), max(25.0, actual_dur * 0.50), max(35.0, actual_dur * 0.75)]
-            elif actual_dur >= 20.0:
-                candidate_starts = [max(5.0, actual_dur * 0.15), max(10.0, actual_dur * 0.50)]
-            elif actual_dur >= 6.0:
-                candidate_starts = [min(1.5, actual_dur * 0.15), max(3.0, actual_dur * 0.40)]
-            else:
-                candidate_starts = [0.0]
+            if os.path.exists(temp_file) and os.path.getsize(temp_file) > 10_000:
+                actual_dur = _get_video_duration(temp_file)
+                if actual_dur >= 60.0:
+                    candidate_starts = [max(15.0, actual_dur * 0.25), max(25.0, actual_dur * 0.50)]
+                elif actual_dur >= 20.0:
+                    candidate_starts = [max(5.0, actual_dur * 0.15), max(10.0, actual_dur * 0.50)]
+                elif actual_dur >= 6.0:
+                    candidate_starts = [min(1.5, actual_dur * 0.15), max(3.0, actual_dur * 0.40)]
+                else:
+                    candidate_starts = [0.0]
 
-            for stream_start in candidate_starts:
-                cmd = [
-                    "ffmpeg", "-y",
-                    "-ss", f"{stream_start:.3f}",
-                    "-i", temp_file,
-                    "-t", str(slice_dur),
-                    "-c:v", "libx264", "-preset", "ultrafast", "-crf", "20",
-                    "-pix_fmt", "yuv420p", "-an",
-                    "-avoid_negative_ts", "make_zero",
-                    out_path
-                ]
-                res = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=45)
-                if res.returncode == 0 and os.path.exists(out_path) and os.path.getsize(out_path) > 10_000:
-                    if query or narration:
-                        passed_win, reason_win = _deep_inspect_video_frames(out_path, query=query, narration=narration, topic=topic)
-                        if not passed_win:
-                            print(f"[B-roll] Direct stream slice at t={stream_start:.1f}s rejected: {reason_win}. Trying next slice...")
-                            try: os.remove(out_path)
-                            except Exception: pass
-                            continue
-                    break
-
+                for stream_start in candidate_starts:
+                    cmd = [
+                        "ffmpeg", "-y", "-threads", "2", "-analyzeduration", "500000", "-probesize", "500000",
+                        "-ss", f"{stream_start:.3f}",
+                        "-i", temp_file,
+                        "-t", str(slice_dur),
+                        "-c:v", "libx264", "-preset", "ultrafast", "-crf", "16",
+                        "-pix_fmt", "yuv420p", "-threads", "2", "-an",
+                        "-avoid_negative_ts", "make_zero",
+                        out_path
+                    ]
+                    res = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
+                    if res.returncode == 0 and _accept_stream_slice(out_path, stream_start):
+                        return True
+                    try: os.remove(out_path)
+                    except Exception: pass
+            return False
+        finally:
             if os.path.exists(temp_file):
                 try: os.remove(temp_file)
                 except Exception: pass
-            if not os.path.exists(out_path) or os.path.getsize(out_path) < 10_000:
-                return False
-
-            # Probe resolution to reject low-res < 720p
-            try:
-                probe_cmd = [
-                    "ffprobe", "-v", "error",
-                    "-select_streams", "v:0",
-                    "-show_entries", "stream=width,height",
-                    "-of", "csv=s=x:p=0",
-                    out_path
-                ]
-                probe_res = subprocess.check_output(probe_cmd).decode().strip()
-                if "x" in probe_res:
-                    pw, ph = map(int, probe_res.split("x")[:2])
-                    if pw < 720 and ph < 720:
-                        print(f"[B-roll] REJECTED low-res/grainy clip ({pw}x{ph} < 720p) for segment {segment_index}.")
-                        try: os.remove(out_path)
-                        except Exception: pass
-                        return False
-            except Exception:
-                pass
-            return True
-        return False
     except Exception as e:
         print(f"[B-roll] Robust download failed for {url}: {e}")
         return False
@@ -1904,9 +1957,9 @@ def _image_to_ken_burns_video(
     start_offset: float = 0.0,
 ):
     """
-    Converts a static image or video clip to a normalized low-RAM video.
-    Pre-scales images to max 2x target resolution before zoompan (prevents 8000px OOM on 1GB VM)
-    and uses smooth cosine S-curve easing.
+    Converts a static image or video clip to a high-sharpness normalized video.
+    Prescales images to 1.6x target canvas before cosine zoompan and uses visually lossless
+    intermediate -crf 15 -preset superfast so Step 7 produces crisp 1080p masters faster.
     """
     ext = os.path.splitext(img_path)[1].lower()
     is_video = ext in [".mp4", ".webm", ".ogv", ".mov", ".avi"] or "video" in img_path.lower() or img_path.endswith("_video")
@@ -1921,7 +1974,7 @@ def _image_to_ken_burns_video(
             "-stream_loop", "-1", "-i", img_path,
             "-vf", f"scale=trunc({w}/2)*2:trunc({h}/2)*2:force_original_aspect_ratio=increase,crop={w}:{h},setsar=1",
             "-t", f"{duration:.3f}", "-r", "30",
-            "-c:v", "libx264", "-preset", "fast", "-crf", "20", "-pix_fmt", "yuv420p",
+            "-c:v", "libx264", "-preset", "superfast", "-crf", "16", "-pix_fmt", "yuv420p",
             "-threads", "2", "-an", out_path,
         ])
         res = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -1939,7 +1992,8 @@ def _image_to_ken_burns_video(
 
     fps    = 30
     frames = max(1, int(duration * fps))
-    pre_w, pre_h = w * 2, h * 2
+    pre_w = (int(w * 1.6) // 2) * 2
+    pre_h = (int(h * 1.6) // 2) * 2
     prescale = f"scale=trunc({pre_w}/2)*2:trunc({pre_h}/2)*2:force_original_aspect_ratio=increase,crop={pre_w}:{pre_h}"
     ease = f"0.5*(1-cos(PI*on/{frames}))"
 
@@ -1955,7 +2009,7 @@ def _image_to_ken_burns_video(
         "ffmpeg", "-y", *lowram_in, "-loop", "1", "-i", img_path,
         "-vf", f"{vf},setsar=1",
         "-t", f"{duration:.3f}", "-r", str(fps),
-        "-c:v", "libx264", "-preset", "fast", "-crf", "18", "-pix_fmt", "yuv420p",
+        "-c:v", "libx264", "-preset", "superfast", "-crf", "15", "-pix_fmt", "yuv420p",
         "-threads", "2", "-an", out_path,
     ]
     try:
@@ -1971,7 +2025,7 @@ def _image_to_ken_burns_video(
         "ffmpeg", "-y", *lowram_in, "-loop", "1", "-i", img_path,
         "-vf", f"scale=trunc({w}/2)*2:trunc({h}/2)*2:force_original_aspect_ratio=increase,crop={w}:{h},setsar=1",
         "-t", f"{duration:.3f}", "-r", str(fps),
-        "-c:v", "libx264", "-preset", "fast", "-crf", "18", "-pix_fmt", "yuv420p",
+        "-c:v", "libx264", "-preset", "superfast", "-crf", "15", "-pix_fmt", "yuv420p",
         "-threads", "2", "-an", out_path,
     ]
     try:
@@ -2023,14 +2077,12 @@ def _pollinations_image(query: str, img_path: str, w: int = 1080, h: int = 1920)
 
 def _pil_placeholder(query: str, w: int, h: int, img_path: str):
     """
-    Generates a clean, text-free procedural cinematic dark visual plate.
+    Generates a clean, text-free procedural cinematic deep-slate backdrop safely above blackdetect floor.
     Strictly eliminates text-only slides: NEVER draws letters, titles, or words.
-    Creates an atmospheric dark radial vignette with subtle geometric reticle accents.
     """
-    from PIL import Image, ImageDraw
+    from PIL import Image
     import numpy as np
 
-    # 1. Dark atmospheric radial gradient (deep charcoal to dark slate)
     arr = np.zeros((h, w, 3), dtype=np.uint8)
     cy, cx = h / 2.0, w / 2.0
     max_dist = max(1.0, float(np.sqrt(cx**2 + cy**2)))
@@ -2039,25 +2091,24 @@ def _pil_placeholder(query: str, w: int, h: int, img_path: str):
     dist_from_center = np.sqrt((x_coords - cx)**2 + (y_coords - cy)**2)
     norm_dist = np.clip(dist_from_center / max_dist, 0.0, 1.0)
 
-    # Core: [16, 20, 28] -> Edge: [4, 6, 10]
-    arr[:, :, 0] = (16 - norm_dist * 12).astype(np.uint8)
-    arr[:, :, 1] = (20 - norm_dist * 14).astype(np.uint8)
-    arr[:, :, 2] = (28 - norm_dist * 18).astype(np.uint8)
+    # Kept cleanly above FFmpeg blackdetect pix_th=0.10 (>26 luma everywhere)
+    arr[:, :, 0] = (36 - norm_dist * 10).astype(np.uint8)
+    arr[:, :, 1] = (46 - norm_dist * 12).astype(np.uint8)
+    arr[:, :, 2] = (64 - norm_dist * 16).astype(np.uint8)
 
     img = Image.fromarray(arr)
-    draw = ImageDraw.Draw(img)
-
-    # Clean text-free, reticle-free atmospheric photographic backdrop
-    img.save(img_path, "JPEG", quality=90)
+    img.save(img_path, "JPEG", quality=92)
 
 
 def _make_clean_fallback(query: str) -> str:
     stop_words = {
-        "failure", "failed", "failed", "breaking", "broken", "broke",
+        "failure", "failed", "breaking", "broken", "broke",
         "damaged", "damage", "collapsed", "collapse", "slipping", "slipped",
         "slip", "during", "mechanism", "problems", "problem", "defect",
         "defective", "faulty", "error", "issue", "issues", "accident",
         "disaster", "ruined", "destroy", "destroyed", "destroying",
+        "this", "that", "these", "those", "bizarre", "weird", "crazy",
+        "actually", "never", "always", "really", "very",
         "a", "an", "the", "in", "on", "at", "to", "for", "with", "by", "of"
     }
     words = query.lower().split()
@@ -3019,16 +3070,16 @@ def _fetch_broll_core(query: str, format_type: str, segment_index: int, duration
     sources = CHANNEL_SOURCE_PRIORITY.get(channel, CHANNEL_SOURCE_PRIORITY["general"])
     tasks = []
     for source in sources:
-        for q in queries_to_try[:6]:
+        for q in (queries_to_try[:3] if source == "youtube" else queries_to_try[:5]):
             tasks.append((source, q))
 
     seen_gathering = set()
     source_counts = {src: 0 for src in sources}
 
-    # Guarantee minimum 25s gathering timeout and refresh deadline so downstream download/inspection has budget
-    deadline = max(deadline, time.monotonic() + 120)
+    # Guarantee minimum 25s gathering timeout while honoring BROLL_SEGMENT_BUDGET_SECONDS
+    deadline = max(deadline, time.monotonic() + min(budget_seconds, 90))
     remaining_budget = max(25.0, deadline - time.monotonic())
-    timeout = max(25, min(45, int(remaining_budget * 0.5)))
+    timeout = max(20, min(40, int(remaining_budget * 0.45)))
 
     print(f"[B-roll] Segment {segment_index}: starting parallel candidate gathering with timeout={timeout}s for sources: {sources}...")
 
@@ -3631,7 +3682,7 @@ def _fetch_broll_core(query: str, format_type: str, segment_index: int, duration
             candidate_img = img_fn(q, used_urls=used_urls) if 'used_urls' in img_fn.__code__.co_varnames else img_fn(q)
         except Exception:
             candidate_img = img_fn(q)
-        if candidate_img and (used_urls is None or candidate_img not in used_urls):
+        if candidate_img and candidate_img not in _REJECTED_WIKI_IMAGE_URLS and (used_urls is None or candidate_img not in used_urls):
             try:
                 r = requests.get(candidate_img, timeout=25, headers={"User-Agent": "yt-auto-bot/2.0 (https://github.com/mahesajeth-wq/yt-auto; contact@mahesajeth.com)"})
                 if r.status_code == 200 and len(r.content) > 10_000:
@@ -3641,6 +3692,7 @@ def _fetch_broll_core(query: str, format_type: str, segment_index: int, duration
                         if narration:
                             is_v, v_reason = _verify_image_file_with_vision(img_path, narration=narration, query=query, topic=topic)
                             if not is_v:
+                                _REJECTED_WIKI_IMAGE_URLS.add(candidate_img)
                                 print(f"[B-roll] Archival image candidate ({candidate_img[:60]}...) rejected by vision check: {v_reason}")
                                 if os.path.exists(img_path):
                                     try: os.remove(img_path)
@@ -3654,6 +3706,8 @@ def _fetch_broll_core(query: str, format_type: str, segment_index: int, duration
                             try: os.remove(stale_credit_f)
                             except Exception: pass
                         return out_path
+                    else:
+                        _REJECTED_WIKI_IMAGE_URLS.add(candidate_img)
             except Exception as e:
                 print(f"[B-roll] Image candidate ({candidate_img[:60]}...) failed: {e}")
 

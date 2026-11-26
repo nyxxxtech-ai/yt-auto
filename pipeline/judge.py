@@ -88,9 +88,9 @@ def upload_file_to_gemini(filepath: str, api_key: str) -> dict:
             print(f"[JudgeAI] Video size ({file_size / (1024*1024):.1f} MB) exceeds 18MB. Encoding lightweight review proxy...")
             import subprocess
             subprocess.run([
-                "ffmpeg", "-y", "-i", filepath,
+                "ffmpeg", "-y", "-threads", "2", "-i", filepath,
                 "-vf", "scale=-2:720", "-c:v", "libx264", "-crf", "28", "-preset", "ultrafast",
-                "-c:a", "aac", "-b:a", "64k", temp_proxy
+                "-c:a", "aac", "-b:a", "64k", "-threads", "2", temp_proxy
             ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=45)
             if os.path.exists(temp_proxy) and os.path.getsize(temp_proxy) > 1000:
                 upload_path = temp_proxy

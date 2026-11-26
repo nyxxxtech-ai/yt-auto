@@ -457,7 +457,7 @@ class GeminiClient:
         }
         if use_grounding:
             payload["tools"] = [{"google_search": {}}]
-            models_to_try = ["gemini-2.5-flash", "gemini-3-flash-preview", GEMINI_FLASH]
+            models_to_try = ["gemini-2.5-flash"]
         else:
             models_to_try = [model_name]
             for m in ["gemini-3-flash-preview", "gemini-3.5-flash-lite", "gemini-2.5-flash", "gemini-3.8-flash"]:
@@ -511,7 +511,7 @@ class GeminiClient:
                         {"text": prompt},
                     ]
                 }],
-                "generationConfig": {"temperature": 0.0, "responseMimeType": "application/json", "maxOutputTokens": 4096},
+                "generationConfig": {"temperature": 0.0, "responseMimeType": "application/json", "maxOutputTokens": 8192},
             }
             for model in ["gemini-3-flash-preview", "gemini-2.5-flash"]:
                 try:

@@ -25,12 +25,13 @@ def _heuristic_frame_check(frames: list[bytes], topic: str = "", narration: str 
     - Rejects low-contrast murky frames (e.g. empty dark vegetation/bushes) when wildlife is described
     """
     try:
+        import re as _re
         import numpy as np
         combined_text = f"{topic} {narration} {query}".lower()
-        is_wildlife = any(k in combined_text for k in [
-            "rat", "rodent", "beetle", "ant", "snake", "worm", "shark", "squid", "spider", "bird", "fish",
-            "animal", "mammal", "predator", "insect", "frog", "elephant", "hyena", "creature", "organism"
-        ])
+        is_wildlife = bool(_re.search(
+            r"\b(?:rat|rodent|beetle|ant|ants|snake|worm|shark|squid|spider|bird|fish|animal|mammal|predator|insect|frog|elephant|hyena|creature|organism)\b",
+            combined_text,
+        ))
 
         for idx, f_bytes in enumerate(frames):
             im = Image.open(io.BytesIO(f_bytes)).convert("L")

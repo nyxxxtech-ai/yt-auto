@@ -173,40 +173,44 @@ def _build_motion_vf(
     color_curves: str,
     vignette_angle: float,
     drawtext_chain: str = "",
+    is_preframed: bool = False,
 ) -> str:
-    """Builds uniform low-halo grading + motion crop filter for one sub-clip."""
-    scale_mul = 1.30 if (h > w) else 1.15
-    up_shift = 110 if (h > w) else 0
+    """Builds high-clarity grading + motion crop filter (skips redundant upscale on 1080p preframed stills)."""
+    grain_filter = ",noise=alls=3:allf=t" if chan_niche in ("history", "mystery") else ""
+    grade_tail = f"{color_curves},cas=0.35{grain_filter},vignette=angle={vignette_angle},fps=30,setsar=1,format=yuv420p{drawtext_chain}"
+    if is_preframed:
+        return f"scale=trunc({w}/2)*2:trunc({h}/2)*2:force_original_aspect_ratio=increase,crop={w}:{h},{grade_tail}"
+
+    scale_mul = 1.22 if (h > w) else 1.12
+    up_shift = 80 if (h > w) else 0
     mid = duration / 2.0
     motion_table = {
         0: (
-            f"max(0, min(in_w-out_w, (in_w-out_w)/2 + (t-{mid:.3f})*22))",
-            f"max(0, min(in_h-out_h, (in_h-out_h)/2 - {up_shift} + (t-{mid:.3f})*20))",
+            f"max(0, min(in_w-out_w, (in_w-out_w)/2 + (t-{mid:.3f})*20))",
+            f"max(0, min(in_h-out_h, (in_h-out_h)/2 - {up_shift} + (t-{mid:.3f})*18))",
         ),
         1: (
             "(in_w-out_w)/2",
-            f"max(0, min(in_h-out_h, (in_h-out_h)/2 - {up_shift} + (t-{mid:.3f})*22))",
+            f"max(0, min(in_h-out_h, (in_h-out_h)/2 - {up_shift} + (t-{mid:.3f})*20))",
         ),
         2: (
             "(in_w-out_w)/2",
             f"max(0, min(in_h-out_h, (in_h-out_h)/2 - {up_shift} - (t-{mid:.3f})*16))",
         ),
         3: (
-            f"max(0, min(in_w-out_w, (in_w-out_w)/2 + (t-{mid:.3f})*24))",
+            f"max(0, min(in_w-out_w, (in_w-out_w)/2 + (t-{mid:.3f})*22))",
             f"max(0, min(in_h-out_h, (in_h-out_h)/2 - {up_shift}))",
         ),
         4: (
-            f"max(0, min(in_w-out_w, (in_w-out_w)/2 - (t-{mid:.3f})*24))",
+            f"max(0, min(in_w-out_w, (in_w-out_w)/2 - (t-{mid:.3f})*22))",
             f"max(0, min(in_h-out_h, (in_h-out_h)/2 - {up_shift}))",
         ),
     }
     x_expr, y_expr = motion_table[motion_idx % 5]
-    grain_filter = ",noise=alls=3:allf=t" if chan_niche in ("history", "mystery") else ""
     return (
         f"scale=trunc({w}*{scale_mul}/2)*2:trunc({h}*{scale_mul}/2)*2:force_original_aspect_ratio=increase,"
         f"crop={w}:{h}:'{x_expr}':'{y_expr}',"
-        f"{color_curves},cas=0.30{grain_filter},vignette=angle={vignette_angle},"
-        f"fps=30,setsar=1,format=yuv420p{drawtext_chain}"
+        f"{grade_tail}"
     )
 
 
@@ -221,6 +225,21 @@ def _concat_clips_copy(clip_paths: list[str], out_path: str) -> None:
     )
 
 
+def _build_xfade_chain(batch: list[dict], td: float, out_label: str = "v_batch") -> str:
+    """Builds clean multi-input xfade filter graph from inputs 0..len(batch)-1."""
+    fc_parts = []
+    out_dur = batch[0]["render_dur"]
+    prev_lbl = "0:v"
+    for r in range(1, len(batch)):
+        offset = max(0.05, round(out_dur - td, 3))
+        tr = _XFADE_TRANSITIONS[(r - 1) % len(_XFADE_TRANSITIONS)]
+        nxt_lbl = f"xf{r}" if r < len(batch) - 1 else out_label
+        fc_parts.append(f"[{prev_lbl}][{r}:v]xfade=transition={tr}:duration={td:.2f}:offset={offset:.3f}[{nxt_lbl}]")
+        prev_lbl = nxt_lbl
+        out_dur = round(out_dur + batch[r]["render_dur"] - td, 3)
+    return ";".join(fc_parts)
+
+
 def _stitch_batch_xfade(batch: list[dict], batch_out: str, td: float = 0.16) -> str:
     """Applies chunked xfade transitions (td=0.16s centered at cum_dur - td/2) for <=6 clips."""
     if len(batch) == 1 or td <= 0.0:
@@ -231,23 +250,12 @@ def _stitch_batch_xfade(batch: list[dict], batch_out: str, td: float = 0.16) -> 
     for sp in batch:
         cmd.extend(["-threads", "2", "-analyzeduration", "500000", "-probesize", "500000", "-i", sp["norm_path"]])
 
-    fc_parts = []
-    out_dur = batch[0]["render_dur"]
-    prev_lbl = "0:v"
-    for r in range(1, len(batch)):
-        offset = max(0.05, round(out_dur - td, 3))
-        tr = _XFADE_TRANSITIONS[(r - 1) % len(_XFADE_TRANSITIONS)]
-        out_lbl = f"xf{r}" if r < len(batch) - 1 else "v_batch_raw"
-        fc_parts.append(f"[{prev_lbl}][{r}:v]xfade=transition={tr}:duration={td:.2f}:offset={offset:.3f}[{out_lbl}]")
-        prev_lbl = out_lbl
-        out_dur = round(out_dur + batch[r]["render_dur"] - td, 3)
-
-    fc_parts.append("[v_batch_raw]format=yuv420p[v_batch]")
+    fc_str = _build_xfade_chain(batch, td, out_label="v_batch_raw") + ";[v_batch_raw]format=yuv420p[v_batch]"
     cmd.extend([
-        "-filter_complex", ";".join(fc_parts),
+        "-filter_complex", fc_str,
         "-map", "[v_batch]",
         "-r", "30", "-video_track_timescale", "30000",
-        "-c:v", "libx264", "-preset", "faster", "-crf", "18", "-pix_fmt", "yuv420p",
+        "-c:v", "libx264", "-preset", "superfast", "-crf", "15", "-pix_fmt", "yuv420p",
         "-threads", "2", "-an", batch_out,
     ])
     try:
@@ -265,7 +273,7 @@ def _stitch_batch_xfade(batch: list[dict], batch_out: str, td: float = 0.16) -> 
             "-ss", f"{sp['pad_left']:.3f}", "-i", sp["norm_path"],
             "-t", f"{sp['logical_dur']:.3f}",
             "-r", "30", "-video_track_timescale", "30000",
-            "-c:v", "libx264", "-preset", "faster", "-pix_fmt", "yuv420p", "-threads", "2", "-an", trim_p,
+            "-c:v", "libx264", "-preset", "superfast", "-crf", "15", "-pix_fmt", "yuv420p", "-threads", "2", "-an", trim_p,
         ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         trimmed.append(trim_p)
     _concat_clips_copy(trimmed, batch_out)
@@ -353,15 +361,18 @@ def assemble_video(broll_files: list[str], tts_files: list[str], captions_ass: s
             clip_specs.append({
                 "seg_idx": i, "sub": "a", "src": broll_path, "logical_dur": dur_a,
                 "ss_offset": ss_offset, "motion": motion_a, "drawtext": drawtext_chain,
+                "preframed": bool(is_synthetic_still and os.path.abspath(broll_path) == os.path.abspath(f"output/broll_{i}.mp4")),
             })
             clip_specs.append({
                 "seg_idx": i, "sub": "b", "src": b_shot_path, "logical_dur": dur_b,
                 "ss_offset": 0.0, "motion": (motion_a + 2) % 5, "drawtext": "",
+                "preframed": False,
             })
         else:
             clip_specs.append({
-                "seg_idx": i, "sub": "norm", "src": broll_path, "logical_dur": duration,
+                "seg_idx": i, "sub": "0", "src": broll_path, "logical_dur": duration,
                 "ss_offset": ss_offset, "motion": motion_a, "drawtext": drawtext_chain,
+                "preframed": bool(is_synthetic_still and os.path.abspath(broll_path) == os.path.abspath(f"output/broll_{i}.mp4")),
             })
 
     batch_size = 6
@@ -381,8 +392,11 @@ def assemble_video(broll_files: list[str], tts_files: list[str], captions_ass: s
             broll_path = sp["src"]
             render_dur = sp["render_dur"]
             ss_eff = max(0.0, sp["ss_offset"] - sp["pad_left"]) if sp["ss_offset"] > 0.2 else sp["ss_offset"]
-            vf_chain = _build_motion_vf(w, h, render_dur, sp["motion"], chan_niche, color_curves, vignette_angle, sp["drawtext"])
-            print(f"Normalizing segment {i} ({sp['sub']}) to {render_dur:.3f}s (logical={sp['logical_dur']:.3f}s, offset={ss_eff:.3f}s)...")
+            vf_chain = _build_motion_vf(
+                w, h, render_dur, sp["motion"], chan_niche, color_curves, vignette_angle,
+                sp["drawtext"], is_preframed=sp.get("preframed", False),
+            )
+            print(f"Normalizing segment {i} ({sp['sub']}) to {render_dur:.3f}s (logical={sp['logical_dur']:.3f}s, offset={ss_eff:.3f}s, preframed={sp.get('preframed', False)})...")
 
             lowram_in = ["-threads", "2", "-analyzeduration", "500000", "-probesize", "500000"]
             cmd = [
@@ -392,7 +406,7 @@ def assemble_video(broll_files: list[str], tts_files: list[str], captions_ass: s
                 "-t", f"{render_dur:.3f}",
                 "-vf", vf_chain,
                 "-r", "30", "-video_track_timescale", "30000",
-                "-c:v", "libx264", "-preset", "faster", "-pix_fmt", "yuv420p", "-threads", "2", "-an", sp["norm_path"],
+                "-c:v", "libx264", "-preset", "superfast", "-crf", "15", "-pix_fmt", "yuv420p", "-threads", "2", "-an", sp["norm_path"],
             ]
             try:
                 subprocess.run(cmd, check=True, capture_output=True)
@@ -406,7 +420,7 @@ def assemble_video(broll_files: list[str], tts_files: list[str], captions_ass: s
                     "-t", f"{render_dur:.3f}",
                     "-vf", f"scale=trunc({w}/2)*2:trunc({h}/2)*2:force_original_aspect_ratio=increase,crop={w}:{h},fps=30,setsar=1,format=yuv420p",
                     "-r", "30", "-video_track_timescale", "30000",
-                    "-c:v", "libx264", "-preset", "faster", "-pix_fmt", "yuv420p", "-threads", "2", "-an", sp["norm_path"],
+                    "-c:v", "libx264", "-preset", "superfast", "-crf", "15", "-pix_fmt", "yuv420p", "-threads", "2", "-an", sp["norm_path"],
                 ]
                 subprocess.run(safe_cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
@@ -427,7 +441,7 @@ def assemble_video(broll_files: list[str], tts_files: list[str], captions_ass: s
                         "-t", f"{render_dur:.3f}",
                         "-vf", vf_chain,
                         "-r", "30", "-video_track_timescale", "30000",
-                        "-c:v", "libx264", "-preset", "faster", "-pix_fmt", "yuv420p", "-threads", "2", "-an", sp["norm_path"],
+                        "-c:v", "libx264", "-preset", "superfast", "-crf", "15", "-pix_fmt", "yuv420p", "-threads", "2", "-an", sp["norm_path"],
                     ]
                     subprocess.run(cmd_shift, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                     res_shift_chk = subprocess.run(cmd_chk, stderr=subprocess.PIPE, stdout=subprocess.DEVNULL, text=True, errors="ignore")
@@ -454,21 +468,7 @@ def assemble_video(broll_files: list[str], tts_files: list[str], captions_ass: s
         except Exception as fc_err:
             print(f"[Assemble] Warning: Could not save footage_credits.json: {fc_err}")
 
-    # Step 2: Stitch B-roll via chunked xfade (batches <= 6) and fast concat
-    print(f"Step 2: Stitching {len(clip_specs)} sub-shots across {len(batches)} batch(es) with chunked xfade...")
-    batch_outputs = []
-    for b_idx, batch in enumerate(batches):
-        batch_out = f"output/assembled_batch_{b_idx}.mp4"
-        _stitch_batch_xfade(batch, batch_out, td=td)
-        batch_outputs.append(batch_out)
-
-    assembled_video_path = "output/assembled_video.mp4"
-    if len(batch_outputs) == 1:
-        shutil.copy(batch_outputs[0], assembled_video_path)
-    else:
-        _concat_clips_copy(batch_outputs, assembled_video_path)
-
-    # Step 3: Concatenate TTS audio segments
+    # Step 3 (prepare audio + SFX before fused or multi-batch composite)
     print("Step 3: Concatenating TTS audio segments...")
     audio_list_path = "output/audio_list.txt"
     with open(audio_list_path, "w") as f:
@@ -481,7 +481,6 @@ def assemble_video(broll_files: list[str], tts_files: list[str], captions_ass: s
         check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     )
 
-    # Step 3b: Create SFX track (boundary whooshes + callouts + scripted cues)
     print("Step 3b: Generating SFX track…")
     total_tts_duration = sum(durations)
     boundary_times = seg_starts[1:]
@@ -503,10 +502,7 @@ def assemble_video(broll_files: list[str], tts_files: list[str], captions_ass: s
         sfx_cues=sfx_cues,
     )
 
-    # Step 4: Final composite render (subtitles + BGM vocal clarity EQ pocket + sidechain ducking)
-    print("Step 4: Final single-pass composite render (captions + vocal EQ pocket + audio ducking)...")
     final_output_path = f"output/final_{format_type}.mp4"
-
     duck = chan_profile.get("ducking", {
         "attack": 25, "release": 250, "ratio": 3.5, "threshold": 0.08, "music_vol": 0.20, "sfx_vol": 0.65
     })
@@ -517,41 +513,73 @@ def assemble_video(broll_files: list[str], tts_files: list[str], captions_ass: s
     genre = meta.get("genre", "Science & Technology")
     comment = meta.get("comment", "Autonomous Shorts Fleet")
     vid_title = script.get("title", script.get("topic", "Autonomous Short"))
-
     escaped_ass = captions_ass.replace("\\", "/").replace(":", "\\:").replace("'", "\\'")
-
-    filter_complex = (
-        f"[0:v]ass='{escaped_ass}'[v_final];"
-        f"[1:a]highpass=f=85,volume=1.8,asplit=2[tts1][tts2];"
-        f"[2:a]volume={duck['music_vol']},firequalizer=gain_entry='entry(250,0);entry(1000,-4);entry(3000,-5);entry(5000,0)',aloop=loop=-1:size=2147483647[music_loop];"
-        f"[3:a]volume={duck['sfx_vol']}[sfx];"
-        f"[music_loop][tts1]sidechaincompress=threshold={duck['threshold']}:ratio={duck['ratio']}:attack={duck['attack']}:release={duck['release']}[music_ducked];"
-        f"[tts2][music_ducked][sfx]amix=inputs=3:duration=first:normalize=0,loudnorm=I=-14:TP=-1.0:LRA=9[audio_final]"
-    )
-
     lowram_in = ["-analyzeduration", "500000", "-probesize", "500000"]
-    cmd = [
-        "ffmpeg", "-y", "-threads", "2",
-        *lowram_in, "-i", assembled_video_path,
-        *lowram_in, "-i", tts_combined_path,
-        *lowram_in, "-i", music_path,
-        *lowram_in, "-i", sfx_track_path,
-        "-filter_complex", filter_complex,
-        "-map", "[v_final]",
-        "-map", "[audio_final]",
-        "-c:v", "libx264", "-preset", "faster", "-crf", "18", "-pix_fmt", "yuv420p", "-threads", "2",
-        "-c:a", "aac", "-b:a", "192k", "-ar", "48000",
-        "-metadata", f"title={vid_title}",
-        "-metadata", f"artist={artist}",
-        "-metadata", f"album_artist={artist}",
-        "-metadata", f"genre={genre}",
-        "-metadata", f"comment={comment}",
-        "-metadata", f"copyright=© 2026 {artist}. All Rights Reserved.",
-        "-metadata", f"encoded_by={artist} Autonomous Media Pipeline v2.6",
-        "-shortest", "-movflags", "+faststart",
-        final_output_path,
-    ]
-    subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
+    def _audio_fc(tts_idx: int, mus_idx: int, sfx_idx: int) -> str:
+        return (
+            f"[{tts_idx}:a]highpass=f=85,volume=1.8,asplit=2[tts1][tts2];"
+            f"[{mus_idx}:a]volume={duck['music_vol']},firequalizer=gain_entry='entry(250,0);entry(1000,-4);entry(3000,-5);entry(5000,0)',aloop=loop=-1:size=2147483647[music_loop];"
+            f"[{sfx_idx}:a]volume={duck['sfx_vol']}[sfx];"
+            f"[music_loop][tts1]sidechaincompress=threshold={duck['threshold']}:ratio={duck['ratio']}:attack={duck['attack']}:release={duck['release']}[music_ducked];"
+            f"[tts2][music_ducked][sfx]amix=inputs=3:duration=first:normalize=0,loudnorm=I=-14:TP=-1.0:LRA=9[audio_final]"
+        )
+
+    def _run_final_render(video_inputs: list[str], video_fc: str) -> None:
+        m = len(video_inputs)
+        cmd_fin = ["ffmpeg", "-y", "-threads", "2"]
+        for vp in video_inputs:
+            cmd_fin.extend([*lowram_in, "-i", vp])
+        cmd_fin.extend([
+            *lowram_in, "-i", tts_combined_path,
+            *lowram_in, "-i", music_path,
+            *lowram_in, "-i", sfx_track_path,
+            "-filter_complex", f"{video_fc};{_audio_fc(m, m + 1, m + 2)}",
+            "-map", "[v_final]",
+            "-map", "[audio_final]",
+            "-c:v", "libx264", "-preset", "faster", "-crf", "18", "-pix_fmt", "yuv420p", "-threads", "2",
+            "-c:a", "aac", "-b:a", "192k", "-ar", "48000",
+            "-metadata", f"title={vid_title}",
+            "-metadata", f"artist={artist}",
+            "-metadata", f"album_artist={artist}",
+            "-metadata", f"genre={genre}",
+            "-metadata", f"comment={comment}",
+            "-metadata", f"copyright=© 2026 {artist}. All Rights Reserved.",
+            "-metadata", f"encoded_by={artist} Autonomous Media Pipeline v2.6",
+            "-shortest", "-movflags", "+faststart",
+            final_output_path,
+        ])
+        subprocess.run(cmd_fin, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    if len(batches) == 1:
+        batch = batches[0]
+        print(f"Step 2+4: Fused single-pass render ({len(batch)} clip(s) + xfade + captions + audio mix)...")
+        try:
+            v_inputs = [sp["norm_path"] for sp in batch]
+            if len(batch) > 1:
+                v_fc = _build_xfade_chain(batch, td, out_label="v_xf") + f";[v_xf]ass='{escaped_ass}',format=yuv420p[v_final]"
+            else:
+                v_fc = f"[0:v]ass='{escaped_ass}',format=yuv420p[v_final]"
+            _run_final_render(v_inputs, v_fc)
+            print(f"Assembly completed. Final video: {final_output_path}")
+            return final_output_path
+        except Exception as fused_err:
+            print(f"[Assemble] Fused pass note ({fused_err}); falling back to two-step assembly...")
+
+    print(f"Step 2: Stitching {len(clip_specs)} sub-shots across {len(batches)} batch(es) with chunked xfade...")
+    batch_outputs = []
+    for b_idx, batch in enumerate(batches):
+        batch_out = f"output/assembled_batch_{b_idx}.mp4"
+        _stitch_batch_xfade(batch, batch_out, td=td)
+        batch_outputs.append(batch_out)
+
+    assembled_video_path = "output/assembled_video.mp4"
+    if len(batch_outputs) == 1:
+        shutil.copy(batch_outputs[0], assembled_video_path)
+    else:
+        _concat_clips_copy(batch_outputs, assembled_video_path)
+
+    print("Step 4: Final single-pass composite render (captions + vocal EQ pocket + audio ducking)...")
+    _run_final_render([assembled_video_path], f"[0:v]ass='{escaped_ass}'[v_final]")
     print(f"Assembly completed. Final video: {final_output_path}")
     return final_output_path
