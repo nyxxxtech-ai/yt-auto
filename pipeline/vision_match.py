@@ -195,6 +195,8 @@ def vision_rank_broll(
     models_to_try = list(dict.fromkeys([
         GEMINI_FLASH,
         GEMINI_FLASH_BACKUP,
+        "gemini-3.1-flash-lite",
+        "gemini-flash-lite-latest",
         "gemini-2.5-flash",
         "gemini-3.8-flash",
     ]))
@@ -370,6 +372,8 @@ def verify_video_frames(
     models_to_try = list(dict.fromkeys([
         GEMINI_FLASH,
         GEMINI_FLASH_BACKUP,
+        "gemini-3.1-flash-lite",
+        "gemini-flash-lite-latest",
         "gemini-2.5-flash",
         "gemini-3.8-flash",
     ]))

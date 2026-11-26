@@ -254,9 +254,10 @@ def main():
         attempt = 1
         judge_start_time = time.time()
         
+        runtime_guard_s = int(os.environ.get("JUDGE_RUNTIME_GUARD_SECONDS", "3300"))
         while attempt <= max_attempts:
-            if time.time() - pipeline_start_time > 3300:
-                print(f"\n[Judge AI] Total pipeline runtime approaching 55m limit. Halting review loop to avoid workflow cancellation.")
+            if time.time() - pipeline_start_time > runtime_guard_s:
+                print(f"\n[Judge AI] Total pipeline runtime approaching {runtime_guard_s // 60}m limit. Halting review loop to avoid workflow cancellation.")
                 ok, health_reason = _video_health_ok(final_video)
                 review_result = {
                     "score": 85 if ok else 50,

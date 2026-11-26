@@ -77,7 +77,7 @@ def _get_next_daily_reset_time() -> float:
 
 
 class _KeyPool:
-    """Smart Gemini API key pool with cooldowns and git-persisted state."""
+    """Smart Gemini API key pool with per-(model, key) cooldowns and persisted state."""
 
     def __init__(self, keys: list[str]):
         if not keys:
@@ -88,6 +88,7 @@ class _KeyPool:
         self._cooldowns = [0.0] * len(keys)
         self._failures = [0] * len(keys)
         self._statuses = ["active"] * len(keys)  # "active", "daily_exhausted", "disabled"
+        self._model_cooldowns: dict[tuple[str, int], float] = {}
         self._idx = 0
         self._load_state()
 
@@ -99,19 +100,30 @@ class _KeyPool:
                     state = json.load(f)
                 now = time.time()
                 for idx_str, info in state.items():
+                    if idx_str == "_model_cooldowns" and isinstance(info, dict):
+                        for mk, cd in info.items():
+                            if "||" in mk:
+                                m_name, k_str = mk.rsplit("||", 1)
+                                if k_str.isdigit() and float(cd) > now:
+                                    k_i = int(k_str)
+                                    if 0 <= k_i < len(self._keys):
+                                        self._model_cooldowns[(m_name, k_i)] = float(cd)
+                        continue
+                    if not str(idx_str).isdigit():
+                        continue
                     idx = int(idx_str)
                     if 0 <= idx < len(self._keys):
                         status = info.get("status", "active")
                         cd_until = float(info.get("cooldown_until", 0.0))
-                        
-                        # Auto-recover daily_exhausted keys on new runs so transient/stale locks never block execution
+
+                        # Auto-recover daily_exhausted keys on new runs so stale locks never block execution
                         if status == "daily_exhausted":
                             status = "active"
                             cd_until = 0.0
-                            
+
                         self._statuses[idx] = status
                         self._failures[idx] = info.get("failures", 0) if status == "disabled" else 0
-                        
+
                         if cd_until > now and status == "disabled":
                             self._cooldowns[idx] = cd_until
                         else:
@@ -121,64 +133,112 @@ class _KeyPool:
 
     def _save_state(self):
         import json
-        state = {}
+        now = time.time()
+        state: dict = {}
         for idx in range(len(self._keys)):
             state[str(idx)] = {
                 "cooldown_until": self._cooldowns[idx],
                 "failures": self._failures[idx],
                 "status": self._statuses[idx]
             }
+        active_mc = {
+            f"{m}||{i}": cd
+            for (m, i), cd in self._model_cooldowns.items()
+            if cd > now
+        }
+        if active_mc:
+            state["_model_cooldowns"] = active_mc
         try:
             with open(STATE_FILE, "w") as f:
                 json.dump(state, f, indent=2)
         except Exception as e:
             print(f"Warning: Failed to save key pool state: {e}")
 
-    def get_available_key(self) -> str | None:
+    def get_available_key(self, model: str = "", quick: bool = False) -> str | None:
         now = time.time()
         for i in range(len(self._keys)):
             candidate_idx = (self._idx + i) % len(self._keys)
-            if self._statuses[candidate_idx] != "disabled" and now >= self._cooldowns[candidate_idx]:
+            if (
+                self._statuses[candidate_idx] != "disabled"
+                and now >= self._cooldowns[candidate_idx]
+                and (not model or now >= self._model_cooldowns.get((model, candidate_idx), 0.0))
+            ):
                 self._idx = candidate_idx
                 return self._keys[candidate_idx]
-        
-        # If all non-disabled keys are temporarily on cooldown, reset active and non-disabled keys so fallback models can execute
-        for i in range(len(self._keys)):
-            if self._statuses[i] != "disabled":
-                self._cooldowns[i] = 0.0
-                self._failures[i] = 0
-                self._idx = i
-                return self._keys[i]
-        return None
 
-    def mark_failed(self, key: str, status_code: int = 429, transient: bool = True):
+        # All eligible keys are on cooldown; wait once only for transient RPM cooldowns (never daily/404s)
+        best_idx = None
+        best_cd = float("inf")
+        for i in range(len(self._keys)):
+            candidate_idx = (self._idx + i) % len(self._keys)
+            if self._statuses[candidate_idx] == "disabled":
+                continue
+            if model and now < self._model_cooldowns.get((model, candidate_idx), 0.0):
+                continue
+            if self._statuses[candidate_idx] == "daily_exhausted" and now < self._cooldowns[candidate_idx]:
+                continue
+            if self._cooldowns[candidate_idx] < best_cd:
+                best_cd = self._cooldowns[candidate_idx]
+                best_idx = candidate_idx
+
+        if best_idx is None:
+            return None
+
+        wait_s = max(0.0, best_cd - now)
+        if quick and wait_s > 2.0:
+            return None
+        if wait_s > 0.0:
+            time.sleep(min(wait_s, 10.0))
+        self._cooldowns[best_idx] = 0.0
+        self._idx = best_idx
+        return self._keys[best_idx]
+
+    def mark_model_unavailable(self, key: str, model: str, seconds: float = 3600.0):
+        if key not in self._keys or not model:
+            return
+        idx = self._keys.index(key)
+        self._model_cooldowns[(model, idx)] = time.time() + seconds
+        self._idx = (idx + 1) % len(self._keys)
+        self._save_state()
+
+    def mark_failed(
+        self,
+        key: str,
+        status_code: int = 429,
+        transient: bool = True,
+        model: str = "",
+        per_model_daily: bool = False,
+    ):
         if key not in self._keys:
             return
         idx = self._keys.index(key)
-        
+
         now = time.time()
         if status_code in (400, 403):
-            # Permanent credential or project denied error. Block for 10 years.
             self._failures[idx] = max(4, self._failures[idx] + 1)
             self._statuses[idx] = "disabled"
             cooldown_duration = 315360000.0  # 10 years
             self._cooldowns[idx] = now + cooldown_duration
+        elif per_model_daily and model:
+            reset_time = _get_next_daily_reset_time()
+            self._model_cooldowns[(model, idx)] = reset_time
+            self._statuses[idx] = "active"
+            cooldown_duration = max(60.0, reset_time - now)
         elif not transient:
-            # Daily quota exhausted on this key
             self._failures[idx] += 1
             self._statuses[idx] = "daily_exhausted"
             reset_time = _get_next_daily_reset_time()
             cooldown_duration = max(60.0, reset_time - now)
             self._cooldowns[idx] = reset_time
         else:
-            # 429 rate limit (RPM) or 5xx server error is temporary
             self._failures[idx] += 1
             self._statuses[idx] = "active"
             cooldown_duration = 15.0 if status_code == 429 else 5.0
             self._cooldowns[idx] = now + cooldown_duration
 
         slot = idx + 1
-        print(f"[KeyPool] Key slot {slot}/{len(self._keys)} marked cooldown (status {status_code}, status_label={self._statuses[idx]}, wait={cooldown_duration:.0f}s)")
+        label = f"per_model:{model}" if (per_model_daily and model) else self._statuses[idx]
+        print(f"[KeyPool] Key slot {slot}/{len(self._keys)} marked cooldown (status {status_code}, status_label={label}, wait={cooldown_duration:.0f}s)")
         self._idx = (idx + 1) % len(self._keys)
         self._save_state()
 
@@ -260,17 +320,23 @@ def _is_daily_quota_exhausted(resp: requests.Response) -> bool:
 
 _is_daily_exhaustion = _is_daily_quota_exhausted
 
+def _extract_model_name(url_template: str) -> str:
+    m = _re.search(r"/models/([^:/?]+)", url_template)
+    return m.group(1) if m else ""
+
+
 def _post_with_rotation(
     url_template: str, payload: dict, timeout: int = 120, quick: bool = False
 ) -> requests.Response:
     """
-    POST using the shared key pool with backoffs and git-persisted cooldowns.
+    POST using the shared key pool with per-(model, key) exhaustion tracking.
     """
+    model_name = _extract_model_name(url_template)
     max_attempts = len(_shared_pool)
     server_error_count = 0
     notfound_count = 0
     for attempt in range(max_attempts):
-        key = _shared_pool.get_available_key()
+        key = _shared_pool.get_available_key(model_name, quick=quick)
         if not key:
             all_disabled = all(s == "disabled" for s in _shared_pool._statuses)
             if all_disabled:
@@ -278,21 +344,12 @@ def _post_with_rotation(
                     "Gemini: all keys permanently disabled (HTTP 403/invalid credentials). "
                     "Pipeline cannot proceed."
                 )
-            # Active keys may have short transient cooldowns. Reset active cooldowns and retry.
-            for i in range(len(_shared_pool._keys)):
-                if _shared_pool._statuses[i] == "active":
-                    _shared_pool._cooldowns[i] = 0.0
-            key = _shared_pool.get_available_key()
-            if not key:
-                time.sleep(2)
-                continue
+            raise RuntimeError(f"Gemini: all keys exhausted for model {model_name or 'unknown'}.")
 
         url = url_template.format(key=key)
         slot = _shared_pool._keys.index(key) + 1
-        
-        # Try up to 3 times with the same key for transient issues
-        same_key_attempts = 3
-        
+
+        same_key_attempts = 2 if quick else 3
         for k_attempt in range(same_key_attempts):
             try:
                 resp = requests.post(
@@ -302,9 +359,8 @@ def _post_with_rotation(
                 if resp.status_code == 200:
                     _shared_pool.mark_success(key)
                     return resp
-                    
+
                 if resp.status_code == 429:
-                    # Log the actual quota violation for debugging
                     _is_per_model = False
                     try:
                         _err = resp.json().get("error", {})
@@ -321,18 +377,21 @@ def _post_with_rotation(
                         print(f"[GeminiClient] 429 on slot {slot}: raw={resp.text[:200]}")
 
                     is_daily = _is_daily_exhaustion(resp)
-                    # If quota is strictly per-model, keep transient=True so the key remains available for fallback models
+                    per_model_daily = bool(is_daily and _is_per_model and model_name)
                     transient_fail = True if _is_per_model else (not is_daily)
                     print(f"[GeminiClient] 429 on slot {slot} for model (daily_exhausted={is_daily}, per_model={_is_per_model}). Rotating key...")
-                    _shared_pool.mark_failed(key, 429, transient=transient_fail)
-                    break  # Break inner loop to rotate key
-                            
+                    _shared_pool.mark_failed(
+                        key, 429, transient=transient_fail,
+                        model=model_name, per_model_daily=per_model_daily,
+                    )
+                    break
+
                 elif resp.status_code in (500, 502, 503, 504):
                     server_error_count += 1
                     err_hint = resp.text[:120].replace('\n', ' ')
                     if server_error_count >= 2:
                         print(f"[GeminiClient] Server error {resp.status_code} repeated ({err_hint}). Fast-failing over to next model...")
-                        _shared_pool.mark_failed(key, resp.status_code, transient=True)
+                        _shared_pool.mark_failed(key, resp.status_code, transient=True, model=model_name)
                         raise RuntimeError(f"Server {resp.status_code} persistent on model ({err_hint})")
                     if k_attempt < same_key_attempts - 1:
                         wait_s = (k_attempt + 1) * 2
@@ -341,27 +400,24 @@ def _post_with_rotation(
                         continue
                     else:
                         print(f"[GeminiClient] {resp.status_code} persisted on key slot {slot}. Rotating…")
-                        _shared_pool.mark_failed(key, resp.status_code, transient=True)
+                        _shared_pool.mark_failed(key, resp.status_code, transient=True, model=model_name)
                         break
-                        
+
                 elif resp.status_code in (400, 403):
-                    # Check if it is a credential error vs safety block
                     err_msg = ""
                     try:
                         err_msg = resp.json().get("error", {}).get("message", "")
                     except Exception:
                         err_msg = resp.text
-                        
+
                     is_cred_err = any(word in err_msg.lower() for word in [
                         "valid", "key", "blocked", "unauthorized", "api_key",
                         "denied", "access", "permission", "disabled", "project"
                     ])
                     if is_cred_err or resp.status_code == 403:
-                        # ALL 403s are treated as permanent — either credential issue
-                        # or project-level block. Don't spin on a dead key.
                         print(f"[GeminiClient] Credential/access error {resp.status_code} on key slot {slot}: {err_msg}. Disabling key permanently…")
                         _shared_pool.mark_failed(key, resp.status_code, transient=False)
-                        _shared_pool._idx += 1
+                        _shared_pool._idx = (_shared_pool._keys.index(key) + 1) % len(_shared_pool._keys)
                         break
                     else:
                         print(f"[GeminiClient] HTTP {resp.status_code} client error on key slot {slot}: {err_msg}")
@@ -369,13 +425,15 @@ def _post_with_rotation(
                 elif resp.status_code == 404:
                     notfound_count += 1
                     print(f"[GeminiClient] Model not enabled on key slot {slot} (404). Rotating key without sleep...")
-                    _shared_pool._idx += 1
+                    if model_name:
+                        _shared_pool.mark_model_unavailable(key, model_name, 3600.0)
+                    _shared_pool._idx = (_shared_pool._keys.index(key) + 1) % len(_shared_pool._keys)
                     if notfound_count >= 3:
                         raise RuntimeError(f"Model returned 404 across {notfound_count} key slots; failing over to next model")
                     break
                 else:
                     resp.raise_for_status()
-                    
+
             except requests.exceptions.RequestException as exc:
                 if k_attempt < same_key_attempts - 1:
                     wait_s = (k_attempt + 1) * 2
@@ -384,11 +442,10 @@ def _post_with_rotation(
                     continue
                 else:
                     print(f"[GeminiClient] Network error persisted on key slot {slot}. Rotating…")
-                    _shared_pool.mark_failed(key, 0, transient=True)
-                    _shared_pool._idx += 1
+                    _shared_pool.mark_failed(key, 0, transient=True, model=model_name)
                     break
-                    
-    raise RuntimeError("Gemini: all keys exhausted. Try again later.")
+
+    raise RuntimeError(f"Gemini: all keys exhausted for model {model_name or 'unknown'}.")
 
 
 class GeminiClient:
@@ -460,7 +517,14 @@ class GeminiClient:
             models_to_try = ["gemini-2.5-flash"]
         else:
             models_to_try = [model_name]
-            for m in ["gemini-3-flash-preview", "gemini-3.5-flash-lite", "gemini-2.5-flash", "gemini-3.8-flash"]:
+            for m in [
+                "gemini-3-flash-preview",
+                "gemini-3.5-flash-lite",
+                "gemini-3.1-flash-lite",
+                "gemini-flash-lite-latest",
+                "gemini-2.5-flash",
+                "gemini-3.8-flash",
+            ]:
                 if m and m not in models_to_try:
                     models_to_try.append(m)
 
@@ -513,7 +577,7 @@ class GeminiClient:
                 }],
                 "generationConfig": {"temperature": 0.0, "responseMimeType": "application/json", "maxOutputTokens": 8192},
             }
-            for model in ["gemini-3-flash-preview", "gemini-2.5-flash"]:
+            for model in ["gemini-3-flash-preview", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-2.5-flash"]:
                 try:
                     url = f"{GEMINI_API_BASE}/models/{model}:generateContent?key={{key}}"
                     resp = self._post(url, payload, timeout=30, quick=True)

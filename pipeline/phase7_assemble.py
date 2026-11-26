@@ -164,6 +164,26 @@ def _harvest_emergency_visual(seg_query: str, seg_narration: str, out_path: str,
 _XFADE_TRANSITIONS = ("fade", "smoothleft", "smoothright", "fade")
 
 
+def _to_yuv_grade(color_curves: str) -> str:
+    """Convert channel color_curves to pure-YUV eq expression (eliminates yuv<->rgb colorbalance overhead)."""
+    if "colorbalance=" not in color_curves:
+        return color_curves
+    eq_part, _, cb_part = color_curves.partition(",colorbalance=")
+    vals = {}
+    for item in cb_part.split(":"):
+        if "=" in item:
+            k, v = item.split("=", 1)
+            try:
+                vals[k.strip()] = float(v.strip())
+            except ValueError:
+                pass
+    r_shift = vals.get("rs", 0.0) + 0.5 * vals.get("rh", 0.0)
+    g_shift = vals.get("gs", 0.0) + 0.5 * vals.get("gh", 0.0)
+    b_shift = vals.get("bs", 0.0) + 0.5 * vals.get("bm", 0.0) + 0.5 * vals.get("bh", 0.0)
+    clamp = lambda x: max(0.92, min(1.08, round(1.0 + x * 0.6, 3)))
+    return f"{eq_part}:gamma_r={clamp(r_shift)}:gamma_g={clamp(g_shift)}:gamma_b={clamp(b_shift)}"
+
+
 def _build_motion_vf(
     w: int,
     h: int,
@@ -175,9 +195,10 @@ def _build_motion_vf(
     drawtext_chain: str = "",
     is_preframed: bool = False,
 ) -> str:
-    """Builds high-clarity grading + motion crop filter (skips redundant upscale on 1080p preframed stills)."""
+    """Builds pure-YUV high-clarity grading + motion crop filter (avoids RGB conversion thrashing)."""
     grain_filter = ",noise=alls=3:allf=t" if chan_niche in ("history", "mystery") else ""
-    grade_tail = f"{color_curves},cas=0.35{grain_filter},vignette=angle={vignette_angle},fps=30,setsar=1,format=yuv420p{drawtext_chain}"
+    yuv_grade = _to_yuv_grade(color_curves)
+    grade_tail = f"{yuv_grade},unsharp=3:3:0.38:3:3:0.0{grain_filter},fps=30,setsar=1,format=yuv420p{drawtext_chain}"
     if is_preframed:
         return f"scale=trunc({w}/2)*2:trunc({h}/2)*2:force_original_aspect_ratio=increase,crop={w}:{h},{grade_tail}"
 
@@ -255,7 +276,7 @@ def _stitch_batch_xfade(batch: list[dict], batch_out: str, td: float = 0.16) -> 
         "-filter_complex", fc_str,
         "-map", "[v_batch]",
         "-r", "30", "-video_track_timescale", "30000",
-        "-c:v", "libx264", "-preset", "superfast", "-crf", "15", "-pix_fmt", "yuv420p",
+        "-c:v", "libx264", "-preset", "superfast", "-crf", "17", "-pix_fmt", "yuv420p",
         "-threads", "2", "-an", batch_out,
     ])
     try:
@@ -273,7 +294,7 @@ def _stitch_batch_xfade(batch: list[dict], batch_out: str, td: float = 0.16) -> 
             "-ss", f"{sp['pad_left']:.3f}", "-i", sp["norm_path"],
             "-t", f"{sp['logical_dur']:.3f}",
             "-r", "30", "-video_track_timescale", "30000",
-            "-c:v", "libx264", "-preset", "superfast", "-crf", "15", "-pix_fmt", "yuv420p", "-threads", "2", "-an", trim_p,
+            "-c:v", "libx264", "-preset", "superfast", "-crf", "17", "-pix_fmt", "yuv420p", "-threads", "2", "-an", trim_p,
         ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         trimmed.append(trim_p)
     _concat_clips_copy(trimmed, batch_out)
@@ -406,7 +427,7 @@ def assemble_video(broll_files: list[str], tts_files: list[str], captions_ass: s
                 "-t", f"{render_dur:.3f}",
                 "-vf", vf_chain,
                 "-r", "30", "-video_track_timescale", "30000",
-                "-c:v", "libx264", "-preset", "superfast", "-crf", "15", "-pix_fmt", "yuv420p", "-threads", "2", "-an", sp["norm_path"],
+                "-c:v", "libx264", "-preset", "superfast", "-crf", "17", "-pix_fmt", "yuv420p", "-threads", "2", "-an", sp["norm_path"],
             ]
             try:
                 subprocess.run(cmd, check=True, capture_output=True)
@@ -420,7 +441,7 @@ def assemble_video(broll_files: list[str], tts_files: list[str], captions_ass: s
                     "-t", f"{render_dur:.3f}",
                     "-vf", f"scale=trunc({w}/2)*2:trunc({h}/2)*2:force_original_aspect_ratio=increase,crop={w}:{h},fps=30,setsar=1,format=yuv420p",
                     "-r", "30", "-video_track_timescale", "30000",
-                    "-c:v", "libx264", "-preset", "superfast", "-crf", "15", "-pix_fmt", "yuv420p", "-threads", "2", "-an", sp["norm_path"],
+                    "-c:v", "libx264", "-preset", "superfast", "-crf", "17", "-pix_fmt", "yuv420p", "-threads", "2", "-an", sp["norm_path"],
                 ]
                 subprocess.run(safe_cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
@@ -441,7 +462,7 @@ def assemble_video(broll_files: list[str], tts_files: list[str], captions_ass: s
                         "-t", f"{render_dur:.3f}",
                         "-vf", vf_chain,
                         "-r", "30", "-video_track_timescale", "30000",
-                        "-c:v", "libx264", "-preset", "superfast", "-crf", "15", "-pix_fmt", "yuv420p", "-threads", "2", "-an", sp["norm_path"],
+                        "-c:v", "libx264", "-preset", "superfast", "-crf", "17", "-pix_fmt", "yuv420p", "-threads", "2", "-an", sp["norm_path"],
                     ]
                     subprocess.run(cmd_shift, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                     res_shift_chk = subprocess.run(cmd_chk, stderr=subprocess.PIPE, stdout=subprocess.DEVNULL, text=True, errors="ignore")

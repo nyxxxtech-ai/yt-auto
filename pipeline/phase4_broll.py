@@ -596,9 +596,14 @@ def _pixabay_candidates(query: str, n: int = 4) -> list[dict]:
             for _, vobj in sized:
                 vw = int(vobj.get("width") or 0)
                 vh = int(vobj.get("height") or 0)
-                if (vw >= 1080 or vh >= 1080) and vw <= 2160 and vh <= 2160:
+                if 1080 <= max(vw, vh) <= 2160 and (vw >= 1080 or vh >= 1080):
                     chosen_v = vobj
                     break
+            if not chosen_v:
+                for _, vobj in sized:
+                    if max(int(vobj.get("width") or 0), int(vobj.get("height") or 0)) >= 1280:
+                        chosen_v = vobj
+                        break
             if not chosen_v and sized:
                 chosen_v = sized[0][1]
             video_url = chosen_v.get("url") if chosen_v else None
@@ -1831,18 +1836,36 @@ def _download_video_robust(
 
         # Fast-path: HTTP Range seek directly via FFmpeg (downloads ~2-4MB instead of 45MB!)
         range_downloaded = False
-        for seek_t in [10.0, 2.0]:
+        is_mp4_stream = ".mp4" in urllib.parse.urlparse(url).path.lower()
+        for seek_t in [3.0, 0.5]:
+            cmd_rng_copy = [
+                "ffmpeg", "-y", "-threads", "2", "-analyzeduration", "500000", "-probesize", "500000",
+                "-user_agent", stream_ua,
+                "-ss", f"{seek_t:.1f}", "-i", url,
+                "-t", str(slice_dur),
+                "-c:v", "copy", "-an", "-avoid_negative_ts", "make_zero",
+                out_path,
+            ]
             cmd_rng = [
                 "ffmpeg", "-y", "-threads", "2", "-analyzeduration", "500000", "-probesize", "500000",
                 "-user_agent", stream_ua,
                 "-ss", f"{seek_t:.1f}", "-i", url,
                 "-t", str(slice_dur),
-                "-c:v", "libx264", "-preset", "ultrafast", "-crf", "16",
+                "-c:v", "libx264", "-preset", "ultrafast", "-crf", "17",
                 "-pix_fmt", "yuv420p", "-threads", "2", "-an", "-avoid_negative_ts", "make_zero",
                 out_path,
             ]
             try:
-                res_rng = subprocess.run(cmd_rng, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=22)
+                if is_mp4_stream:
+                    res_cp = subprocess.run(cmd_rng_copy, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20)
+                    if res_cp.returncode == 0 and os.path.exists(out_path) and os.path.getsize(out_path) > 10_000 and _get_video_duration_fast(out_path) >= 3.0:
+                        range_downloaded = True
+                        if _accept_stream_slice(out_path, seek_t):
+                            return True
+                        try: os.remove(out_path)
+                        except Exception: pass
+                        continue
+                res_rng = subprocess.run(cmd_rng, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=45)
                 if res_rng.returncode == 0 and os.path.exists(out_path) and os.path.getsize(out_path) > 10_000:
                     range_downloaded = True
                     if _accept_stream_slice(out_path, seek_t):
@@ -1909,17 +1932,31 @@ def _download_video_robust(
                     candidate_starts = [0.0]
 
                 for stream_start in candidate_starts:
+                    if temp_ext == ".mp4":
+                        cmd_copy = [
+                            "ffmpeg", "-y", "-threads", "2", "-analyzeduration", "500000", "-probesize", "500000",
+                            "-ss", f"{stream_start:.3f}",
+                            "-i", temp_file,
+                            "-t", str(slice_dur),
+                            "-c:v", "copy", "-an", "-avoid_negative_ts", "make_zero",
+                            out_path
+                        ]
+                        res_cp = subprocess.run(cmd_copy, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
+                        if res_cp.returncode == 0 and _get_video_duration_fast(out_path) >= 3.0 and _accept_stream_slice(out_path, stream_start):
+                            return True
+                        try: os.remove(out_path)
+                        except Exception: pass
                     cmd = [
                         "ffmpeg", "-y", "-threads", "2", "-analyzeduration", "500000", "-probesize", "500000",
                         "-ss", f"{stream_start:.3f}",
                         "-i", temp_file,
                         "-t", str(slice_dur),
-                        "-c:v", "libx264", "-preset", "ultrafast", "-crf", "16",
+                        "-c:v", "libx264", "-preset", "ultrafast", "-crf", "17",
                         "-pix_fmt", "yuv420p", "-threads", "2", "-an",
                         "-avoid_negative_ts", "make_zero",
                         out_path
                     ]
-                    res = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
+                    res = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=75)
                     if res.returncode == 0 and _accept_stream_slice(out_path, stream_start):
                         return True
                     try: os.remove(out_path)
@@ -2009,7 +2046,7 @@ def _image_to_ken_burns_video(
         "ffmpeg", "-y", *lowram_in, "-loop", "1", "-i", img_path,
         "-vf", f"{vf},setsar=1",
         "-t", f"{duration:.3f}", "-r", str(fps),
-        "-c:v", "libx264", "-preset", "superfast", "-crf", "15", "-pix_fmt", "yuv420p",
+        "-c:v", "libx264", "-preset", "superfast", "-crf", "17", "-pix_fmt", "yuv420p",
         "-threads", "2", "-an", out_path,
     ]
     try:
@@ -2025,7 +2062,7 @@ def _image_to_ken_burns_video(
         "ffmpeg", "-y", *lowram_in, "-loop", "1", "-i", img_path,
         "-vf", f"scale=trunc({w}/2)*2:trunc({h}/2)*2:force_original_aspect_ratio=increase,crop={w}:{h},setsar=1",
         "-t", f"{duration:.3f}", "-r", str(fps),
-        "-c:v", "libx264", "-preset", "superfast", "-crf", "15", "-pix_fmt", "yuv420p",
+        "-c:v", "libx264", "-preset", "superfast", "-crf", "17", "-pix_fmt", "yuv420p",
         "-threads", "2", "-an", out_path,
     ]
     try:
@@ -3187,11 +3224,13 @@ def _fetch_broll_core(query: str, format_type: str, segment_index: int, duration
             if budget_exceeded():
                 break
             try:
+                t_url = cand["thumb_url"]
+                is_wiki_thumb = ("wikimedia.org" in t_url or "wikipedia.org" in t_url)
                 headers = {
-                    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
+                    "User-Agent": WIKIMEDIA_USER_AGENT if is_wiki_thumb else "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
                     "Accept": "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*"
                 }
-                r_thumb = requests.get(cand["thumb_url"], headers=headers, timeout=15)
+                r_thumb = requests.get(t_url, headers=headers, timeout=15)
                 r_thumb.raise_for_status()
                 from PIL import Image
                 import io

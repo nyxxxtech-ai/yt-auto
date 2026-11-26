@@ -415,7 +415,10 @@ Return JSON ONLY:
                     "generationConfig": {"temperature": 0.1, "responseMimeType": "application/json"}
                 }
                 resp = None
-                for seg_model in list(dict.fromkeys([GEMINI_FLASH, GEMINI_FLASH_BACKUP, "gemini-3.5-flash-lite"])):
+                for seg_model in list(dict.fromkeys([
+                    GEMINI_FLASH, GEMINI_FLASH_BACKUP, "gemini-3.5-flash-lite",
+                    "gemini-3.1-flash-lite", "gemini-flash-lite-latest",
+                ])):
                     url = f"{self.base_url}/models/{seg_model}:generateContent?key={{key}}"
                     cand_resp = _post_with_rotation(url, payload, timeout=25)
                     if cand_resp and cand_resp.status_code == 200:
@@ -668,6 +671,8 @@ Output strictly valid JSON with this exact schema:
                 GEMINI_FLASH_BACKUP,
                 GEMINI_PRO,
                 "gemini-3.5-flash-lite",
+                "gemini-3.1-flash-lite",
+                "gemini-flash-lite-latest",
             ]))
             response = None
             model_success = False
