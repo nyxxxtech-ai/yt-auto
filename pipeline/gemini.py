@@ -268,6 +268,7 @@ def _post_with_rotation(
     """
     max_attempts = len(_shared_pool)
     server_error_count = 0
+    notfound_count = 0
     for attempt in range(max_attempts):
         key = _shared_pool.get_available_key()
         if not key:
@@ -365,6 +366,13 @@ def _post_with_rotation(
                     else:
                         print(f"[GeminiClient] HTTP {resp.status_code} client error on key slot {slot}: {err_msg}")
                         resp.raise_for_status()
+                elif resp.status_code == 404:
+                    notfound_count += 1
+                    print(f"[GeminiClient] Model not enabled on key slot {slot} (404). Rotating key without sleep...")
+                    _shared_pool._idx += 1
+                    if notfound_count >= 3:
+                        raise RuntimeError(f"Model returned 404 across {notfound_count} key slots; failing over to next model")
+                    break
                 else:
                     resp.raise_for_status()
                     
@@ -452,7 +460,7 @@ class GeminiClient:
             models_to_try = ["gemini-2.5-flash", "gemini-3-flash-preview", GEMINI_FLASH]
         else:
             models_to_try = [model_name]
-            for m in ["gemini-3-flash-preview", "gemini-2.5-flash", "gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-3.1-flash-lite"]:
+            for m in ["gemini-3-flash-preview", "gemini-3.5-flash-lite", "gemini-2.5-flash", "gemini-3.8-flash"]:
                 if m and m not in models_to_try:
                     models_to_try.append(m)
 
@@ -484,7 +492,7 @@ class GeminiClient:
         raise RuntimeError("All Gemini models exhausted across all key slots.")
 
     def transcribe_word_timestamps(self, audio_path: str, expected_text: str = "") -> list[dict]:
-        """Extract word-level start/end timestamps via Gemini 2.5 Flash audio (zero local RAM)."""
+        """Extract word-level start/end timestamps via Gemini 3/2.5 Flash audio (zero local RAM)."""
         if not os.path.exists(audio_path) or os.path.getsize(audio_path) < 1000:
             return []
         try:
@@ -505,7 +513,7 @@ class GeminiClient:
                 }],
                 "generationConfig": {"temperature": 0.0, "responseMimeType": "application/json", "maxOutputTokens": 4096},
             }
-            for model in ["gemini-2.5-flash", "gemini-3-flash-preview"]:
+            for model in ["gemini-3-flash-preview", "gemini-2.5-flash"]:
                 try:
                     url = f"{GEMINI_API_BASE}/models/{model}:generateContent?key={{key}}"
                     resp = self._post(url, payload, timeout=30, quick=True)

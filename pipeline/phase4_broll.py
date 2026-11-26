@@ -5,6 +5,8 @@ import re
 import random
 import requests
 
+_REJECTED_WIKI_IMAGE_URLS: set[str] = set()
+
 BANNED_IMAGE_PATTERNS = [
     "diagram", "drawing", "chart", "graph", "formula", "symbol", "icon", "logo", "flag",
     "schematic", "sketch", "map_", "plan_", "table", "plot", "spectrum", "curves",
@@ -153,6 +155,8 @@ def _wikipedia_hd_image(query: str, img_path: str, used_urls: set[str] | None = 
                 return False
             if used_urls is not None and url in used_urls:
                 return False
+            if url in _REJECTED_WIKI_IMAGE_URLS:
+                return False
             url_lower = url.lower()
             title_lower = title.lower()
             if any(p in url_lower or p in title_lower for p in BANNED_IMAGE_PATTERNS):
@@ -166,10 +170,45 @@ def _wikipedia_hd_image(query: str, img_path: str, used_urls: set[str] | None = 
                     return False
             return True
 
+        vision_checks = 0
+
+        def _try_wiki_thumb(thumb: str, title: str, log_prefix: str, ok_msg: str) -> bool:
+            nonlocal vision_checks
+            if not _is_valid_image(thumb, title):
+                return False
+            if narration and vision_checks >= 5:
+                return False
+            r_img = requests.get(thumb, headers=headers, timeout=12)
+            if r_img.status_code != 200 or len(r_img.content) <= 10_000:
+                return False
+            with open(img_path, "wb") as f:
+                f.write(r_img.content)
+            if not _validate_and_normalize_image(img_path):
+                _REJECTED_WIKI_IMAGE_URLS.add(thumb)
+                return False
+            if narration:
+                vision_checks += 1
+                is_v, v_reason = _verify_image_file_with_vision(img_path, narration=narration, query=query, topic=topic)
+                if not is_v:
+                    print(f"[B-roll] {log_prefix} '{title}' rejected by vision check: {v_reason}")
+                    _REJECTED_WIKI_IMAGE_URLS.add(thumb)
+                    if os.path.exists(img_path):
+                        try:
+                            os.remove(img_path)
+                        except Exception:
+                            pass
+                    return False
+            if used_urls is not None:
+                used_urls.add(thumb)
+            print(ok_msg)
+            return True
+
         url_wiki = "https://en.wikipedia.org/w/api.php"
         url_comm = "https://commons.wikimedia.org/w/api.php"
 
         for st in search_terms:
+            if narration and vision_checks >= 5:
+                break
             # 1. Direct Wikipedia title match
             r = requests.get(url_wiki, params={
                 "action": "query", "titles": st, "prop": "pageimages", "format": "json", "pithumbsize": 1920
@@ -180,24 +219,8 @@ def _wikipedia_hd_image(query: str, img_path: str, used_urls: set[str] | None = 
                     if pid != "-1":
                         thumb = pdata.get("thumbnail", {}).get("source")
                         p_title = pdata.get("title", "")
-                        if thumb and _is_valid_image(thumb, p_title):
-                            r_img = requests.get(thumb, headers=headers, timeout=12)
-                            if r_img.status_code == 200 and len(r_img.content) > 10_000:
-                                with open(img_path, "wb") as f:
-                                    f.write(r_img.content)
-                                if _validate_and_normalize_image(img_path):
-                                    if narration:
-                                        is_v, v_reason = _verify_image_file_with_vision(img_path, narration=narration, query=query, topic=topic)
-                                        if not is_v:
-                                            print(f"[B-roll] Wikipedia candidate '{p_title}' rejected by vision check: {v_reason}")
-                                            if os.path.exists(img_path):
-                                                try: os.remove(img_path)
-                                                except Exception: pass
-                                            continue
-                                    if used_urls is not None:
-                                        used_urls.add(thumb)
-                                    print(f"[B-roll] Fetched official Wikipedia HD photo for '{p_title}'.")
-                                    return True
+                        if _try_wiki_thumb(thumb, p_title, "Wikipedia candidate", f"[B-roll] Fetched official Wikipedia HD photo for '{p_title}'."):
+                            return True
 
             # 2. Wikipedia generator search
             r_gen = requests.get(url_wiki, params={
@@ -209,24 +232,8 @@ def _wikipedia_hd_image(query: str, img_path: str, used_urls: set[str] | None = 
                 for pid, pdata in pages.items():
                     thumb = pdata.get("thumbnail", {}).get("source")
                     p_title = pdata.get("title", "")
-                    if thumb and _is_valid_image(thumb, p_title):
-                        r_img = requests.get(thumb, headers=headers, timeout=12)
-                        if r_img.status_code == 200 and len(r_img.content) > 10_000:
-                            with open(img_path, "wb") as f:
-                                f.write(r_img.content)
-                            if _validate_and_normalize_image(img_path):
-                                if narration:
-                                    is_v, v_reason = _verify_image_file_with_vision(img_path, narration=narration, query=query, topic=topic)
-                                    if not is_v:
-                                        print(f"[B-roll] Wikipedia candidate '{p_title}' rejected by vision check: {v_reason}")
-                                        if os.path.exists(img_path):
-                                            try: os.remove(img_path)
-                                            except Exception: pass
-                                        continue
-                                if used_urls is not None:
-                                    used_urls.add(thumb)
-                                print(f"[B-roll] Fetched search-matched Wikipedia HD photo for '{p_title}'.")
-                                return True
+                    if _try_wiki_thumb(thumb, p_title, "Wikipedia candidate", f"[B-roll] Fetched search-matched Wikipedia HD photo for '{p_title}'."):
+                        return True
 
             # 3. Wikimedia Commons photo archive (gsrlimit 15, photos only)
             r_comm = requests.get(url_comm, params={
@@ -243,24 +250,8 @@ def _wikipedia_hd_image(query: str, img_path: str, used_urls: set[str] | None = 
                     ii = ii_list[0]
                     thumb = ii.get("thumburl") or ii.get("url")
                     f_title = pdata.get("title", "")
-                    if thumb and _is_valid_image(thumb, f_title):
-                        r_img = requests.get(thumb, headers=headers, timeout=12)
-                        if r_img.status_code == 200 and len(r_img.content) > 10_000:
-                            with open(img_path, "wb") as f:
-                                f.write(r_img.content)
-                            if _validate_and_normalize_image(img_path):
-                                if narration:
-                                    is_v, v_reason = _verify_image_file_with_vision(img_path, narration=narration, query=query, topic=topic)
-                                    if not is_v:
-                                        print(f"[B-roll] Commons candidate '{f_title}' rejected by vision check: {v_reason}")
-                                        if os.path.exists(img_path):
-                                            try: os.remove(img_path)
-                                            except Exception: pass
-                                        continue
-                                if used_urls is not None:
-                                    used_urls.add(thumb)
-                                print(f"[B-roll] Fetched authentic Commons archive photo for '{f_title}'.")
-                                return True
+                    if _try_wiki_thumb(thumb, f_title, "Commons candidate", f"[B-roll] Fetched authentic Commons archive photo for '{f_title}'."):
+                        return True
     except Exception as e:
         print(f"[B-roll] Authentic HD photo fetch note: {e}")
     if os.path.exists(img_path):
