@@ -76,10 +76,71 @@ def align_words(script_words: List[str], whisper_words: List[Dict[str, Any]]) ->
     return aligned
 
 
-def _syllable_weighted_timing(script_words: List[str], duration: float) -> List[Dict[str, Any]]:
-    """Distribute word durations proportionally by phoneme/character weight."""
-    weights = [max(2, len(re.sub(r"[^a-zA-Z0-9]", "", w))) + (1.5 if w.endswith((".", "!", "?", ",")) else 0.0) for w in script_words]
+def _vad_syllable_timing(audio_path: str, script_words: List[str], duration: float) -> List[Dict[str, Any]]:
+    """
+    Speech-activity-anchored fallback when cloud/local STT is unavailable.
+    Uses a zero-RAM 25ms RMS energy envelope on the WAV waveform so captions
+    track real spoken islands instead of linearly illuminating across silent pauses.
+    """
+    if not script_words:
+        return []
+    weights = [
+        max(2.0, float(len(re.sub(r"[^a-zA-Z0-9]", "", w))))
+        + (1.2 if w.endswith((".", "!", "?", ",")) else 0.0)
+        for w in script_words
+    ]
     total_w = sum(weights) or 1.0
+
+    try:
+        import numpy as np
+        data, sr = sf.read(audio_path, dtype="float32")
+        if data.ndim > 1:
+            data = data.mean(axis=1)
+        win = max(1, int(sr * 0.025))
+        n_win = max(1, len(data) // win)
+        trimmed = data[: n_win * win].reshape(n_win, win)
+        rms = np.sqrt(np.mean(trimmed ** 2, axis=1) + 1e-12)
+        thr = max(0.012, float(np.percentile(rms, 85)) * 0.14)
+        active = rms > thr
+
+        # Merge short gaps < 0.12s (5 windows) so rapid consonants stay continuous
+        active_indices = np.where(active)[0]
+        if len(active_indices) >= 2:
+            segments: List[tuple[int, int]] = []
+            s0 = int(active_indices[0])
+            p0 = s0
+            for idx in active_indices[1:]:
+                if int(idx) - p0 > 5:
+                    segments.append((s0, p0 + 1))
+                    s0 = int(idx)
+                p0 = int(idx)
+            segments.append((s0, p0 + 1))
+
+            # Map fractional cumulative weights proportionally inside total voiced time
+            win_dur = win / float(sr)
+            voiced_spans = [(st * win_dur, min(duration, en * win_dur)) for st, en in segments]
+            voiced_total = sum(max(0.04, en - st) for st, en in voiced_spans)
+            if voiced_total > duration * 0.28:
+                def _voiced_to_wall(v_pos: float) -> float:
+                    acc = 0.0
+                    for st, en in voiced_spans:
+                        span_d = max(0.04, en - st)
+                        if v_pos <= acc + span_d:
+                            return st + (v_pos - acc)
+                        acc += span_d
+                    return voiced_spans[-1][1]
+
+                out = []
+                cum_w = 0.0
+                for word, wt in zip(script_words, weights):
+                    st_t = _voiced_to_wall(voiced_total * (cum_w / total_w))
+                    cum_w += wt
+                    en_t = _voiced_to_wall(voiced_total * (cum_w / total_w))
+                    out.append({"word": word, "start": st_t, "end": max(st_t + 0.07, en_t)})
+                return out
+    except Exception:
+        pass
+
     cur = 0.0
     out = []
     for word, wt in zip(script_words, weights):
@@ -87,6 +148,37 @@ def _syllable_weighted_timing(script_words: List[str], duration: float) -> List[
         out.append({"word": word, "start": cur, "end": cur + wdur})
         cur += wdur
     return out
+
+
+def _groq_whisper_timestamps(audio_path: str) -> List[Dict[str, Any]]:
+    """Optional <0.4s cloud Whisper-v3-Turbo word timestamps via GROQ_API_KEY (0 MB local RAM)."""
+    api_key = os.environ.get("GROQ_API_KEY", "").strip()
+    if not api_key or not os.path.exists(audio_path):
+        return []
+    try:
+        import requests
+        with open(audio_path, "rb") as af:
+            resp = requests.post(
+                "https://api.groq.com/openai/v1/audio/transcriptions",
+                headers={"Authorization": f"Bearer {api_key}"},
+                files={"file": (os.path.basename(audio_path), af, "audio/wav")},
+                data={
+                    "model": "whisper-large-v3-turbo",
+                    "response_format": "verbose_json",
+                    "timestamp_granularities[]": "word",
+                },
+                timeout=15,
+            )
+        if resp.status_code != 200:
+            return []
+        words = resp.json().get("words") or []
+        return [
+            {"text": str(w.get("word", "")).strip(), "start": float(w.get("start", 0)), "end": float(w.get("end", 0))}
+            for w in words
+            if str(w.get("word", "")).strip()
+        ]
+    except Exception:
+        return []
 
 
 def _fit_font_size(chunk_text: str, base_size: int, max_chars: int = 16) -> int:
@@ -117,9 +209,9 @@ def generate_captions(audio_files: List[str], script: Dict[str, Any], format_typ
         play_res_x = 1080
         play_res_y = 1920
         font_size = font_size_short
-        margin_v = preset.get("margin_v", 440)
-        max_chunk_words = 3
-        max_chunk_chars = 16
+        margin_v = max(500, int(preset.get("margin_v", 500)))
+        max_chunk_words = 2
+        max_chunk_chars = 14
         callout_y = 265
         callout_fs = 38
     else:
@@ -198,8 +290,16 @@ def generate_captions(audio_files: List[str], script: Dict[str, Any], format_typ
         script_words = seg["narration"].split()
         aligned_words = []
 
-        # Primary: Cloud Gemini 2.5 Flash audio word timestamps (0 MB local RAM)
-        if gemini_client is not None and script_words:
+        # Primary 1a: Optional Groq Whisper-Large-v3-Turbo (<0.4s millisecond precision)
+        if script_words and os.environ.get("GROQ_API_KEY"):
+            g_words = _groq_whisper_timestamps(audio_path)
+            if len(g_words) >= max(2, int(len(script_words) * 0.45)):
+                cand = align_words(script_words, g_words)
+                if cand and cand[-1]["end"] <= duration + 0.6:
+                    aligned_words = cand
+
+        # Primary 1b: Cloud Gemini Flash Lite audio word timestamps (0 MB local RAM)
+        if not aligned_words and gemini_client is not None and script_words:
             cloud_words = gemini_client.transcribe_word_timestamps(audio_path, seg["narration"])
             if len(cloud_words) >= max(2, int(len(script_words) * 0.45)):
                 cand = align_words(script_words, cloud_words)
@@ -223,9 +323,9 @@ def generate_captions(audio_files: List[str], script: Dict[str, Any], format_typ
                 except Exception as seg_err:
                     print(f"[Captions] Local whisper note seg {i}: {seg_err}")
 
-        # Tertiary: Syllable-weighted timing
+        # Tertiary: Speech-activity VAD envelope + syllable timing (zero silence illumination)
         if not aligned_words and script_words:
-            aligned_words = _syllable_weighted_timing(script_words, duration)
+            aligned_words = _vad_syllable_timing(audio_path, script_words, duration)
 
         # Clamp strictly monotonic within [0, duration]
         last_t = 0.0
@@ -279,50 +379,44 @@ def generate_captions(audio_files: List[str], script: Dict[str, Any], format_typ
 
                     if idx == act_idx:
                         highlight_c = preset["c_power"] if is_power else preset["c_active"]
-                        pop_scale = 132 if is_power else 124
-                        blur_tag = f"\\blur{preset['blur']}" if preset.get("blur", 0) > 0 else ""
+                        pop_scale = 120 if is_power else 113
                         part = (
-                            f"{{\\c{highlight_c}\\alpha&H00&{blur_tag}\\fscx92\\fscy92"
-                            f"\\t(0,{pop_ms},1.3,\\fscx{pop_scale}\\fscy{pop_scale})"
+                            f"{{\\c{highlight_c}\\alpha&H00&\\fscx95\\fscy95"
+                            f"\\t(0,{pop_ms},0.9,\\fscx{pop_scale}\\fscy{pop_scale})"
                             f"\\t({pop_ms},{settle_ms},0.8,\\fscx100\\fscy100)}}"
                             f"{raw_w}{{\\r}}"
                         )
                     else:
-                        dim_alpha = "\\alpha&H28&" if idx < act_idx else "\\alpha&H18&"
+                        dim_alpha = "\\alpha&H22&" if idx < act_idx else "\\alpha&H12&"
                         part = f"{{\\c{preset['c_base']}{dim_alpha}\\fscx100\\fscy100}}{raw_w}{{\\r}}"
                     line_parts.append(part)
 
                 full_text = " ".join(line_parts)
                 ass_events.append(f"Dialogue: 0,{fmt_time(start_t)},{fmt_time(end_t)},Default,,0,0,0,,{pos_tag}{full_text}")
 
-        # Optional Editorial Callout Badge (Layer 1, upper-third Vox-style stat highlight)
-        callout_txt = str(seg.get("callout") or "").strip().upper()
-        if callout_txt and len(callout_txt) <= 28 and duration >= 2.0:
-            c_start = time_offset + 0.18
-            c_end = min(time_offset + duration - 0.15, time_offset + 2.85)
-            accent_c = _hex_bgr_from_ass(preset.get("c_active", "&H00FFE500&"))
-            if c_end > c_start + 0.6:
-                ass_events.append(
-                    f"Dialogue: 1,{fmt_time(c_start)},{fmt_time(c_end)},Callout,,0,0,0,,"
-                    f"{{\\an5\\move({pos_x},{callout_y + 22},{pos_x},{callout_y},0,220)\\fad(120,160)\\3c{accent_c}}}"
-                    f"  {callout_txt}  "
-                )
-
+        # Native Pillow frosted-glass Callout Cards rendered cleanly in Phase 7 overlay pass
         segment_spans.append((time_offset, time_offset + duration))
         time_offset += duration
         print(f"Segment {seg.get('id', i)} duration: {duration:.2f}s, Cumulative offset: {time_offset:.2f}s")
 
-    # Subtle Retention Progress Bar along top edge (Layer 2)
+    # Clean hairline timeline track + glowing accent progress scrubber safely under caption belt (Layer 2)
     total_dur = max(1.0, time_offset)
     accent_bar_c = _hex_bgr_from_ass(preset.get("c_active", "&H00FFE500&"))
-    steps = 24
+    bar_y = (play_res_y - margin_v + 115) if format_type == "short" else (play_res_y - 12)
+    bar_x0 = 150 if format_type == "short" else 0
+    bar_max_w = (play_res_x - 300) if format_type == "short" else play_res_x
+    ass_events.append(
+        f"Dialogue: 1,{fmt_time(0.0)},{fmt_time(total_dur)},Bar,,0,0,0,,"
+        f"{{\\an7\\pos({bar_x0},{bar_y})\\p1\\c&H00FFFFFF&\\alpha&HC8&}}m 0 0 l {bar_max_w} 0 {bar_max_w} 6 0 6{{\\p0}}"
+    )
+    steps = 30
     for s_i in range(steps):
         t0 = total_dur * (s_i / steps)
         t1 = total_dur * ((s_i + 1) / steps)
-        bar_w = max(8, int(play_res_x * ((s_i + 1) / steps)))
+        bar_w = max(8, int(bar_max_w * ((s_i + 1) / steps)))
         ass_events.append(
             f"Dialogue: 2,{fmt_time(t0)},{fmt_time(t1)},Bar,,0,0,0,,"
-            f"{{\\an7\\pos(0,0)\\p1\\c{accent_bar_c}\\alpha&H40&}}m 0 0 l {bar_w} 0 {bar_w} 6 0 6{{\\p0}}"
+            f"{{\\an7\\pos({bar_x0},{bar_y})\\p1\\c{accent_bar_c}\\alpha&H20&}}m 0 0 l {bar_w} 0 {bar_w} 6 0 6{{\\p0}}"
         )
 
     outline_color = preset.get("outline_color", "&H00100505&")

@@ -11,55 +11,50 @@ import wave
 import numpy as np
 
 
-def _synth_whoosh(sample_rate: int = 44100, duration: float = 0.38) -> np.ndarray:
-    """
-    Synthetic whoosh: logarithmic frequency sweep (4kHz→200Hz) + noise, shaped envelope.
-    Sounds like a quick air rush — ideal for clip-to-clip transitions.
-    """
-    t       = np.linspace(0, duration, int(sample_rate * duration))
-    # Frequency sweep from 4000 Hz down to 200 Hz (logarithmic)
-    freq    = np.exp(np.linspace(np.log(4000), np.log(200), len(t)))
-    phase   = np.cumsum(2 * np.pi * freq / sample_rate)
-    sweep   = np.sin(phase)
-    # White noise layer
-    noise   = np.random.randn(len(t)) * 0.35
-    # Combine sweep + noise
-    signal  = sweep * 0.65 + noise * 0.35
-    # Envelope: very fast attack (15ms), slow exponential decay
-    attack  = 1 - np.exp(-t * 200)
-    decay   = np.exp(-t * 9)
-    env     = attack * decay
-    sfx     = signal * env
-    sfx    /= np.max(np.abs(sfx)) + 1e-9
+def _smooth_noise(length: int, taps: int = 12) -> np.ndarray:
+    """Warm band-limited noise (eliminates harsh raw white-noise static hiss)."""
+    raw = np.random.randn(length)
+    kernel = np.hanning(max(3, taps))
+    kernel /= np.sum(kernel)
+    return np.convolve(raw, kernel, mode="same")
+
+
+def _synth_whoosh(sample_rate: int = 44100, duration: float = 0.34) -> np.ndarray:
+    """Warm aerodynamic whoosh (log pitch glide + filtered air rush, zero harsh white noise)."""
+    t = np.linspace(0, duration, int(sample_rate * duration))
+    freq = np.exp(np.linspace(np.log(2200), np.log(140), len(t)))
+    phase = np.cumsum(2 * np.pi * freq / sample_rate)
+    sweep = np.sin(phase)
+    air = _smooth_noise(len(t), taps=18)
+    signal = sweep * 0.45 + air * 0.55
+    env = (1 - np.exp(-t * 140)) * np.exp(-t * 9.5)
+    sfx = signal * env
+    sfx /= np.max(np.abs(sfx)) + 1e-9
     return (sfx * 32767 * 0.65).astype(np.int16)
 
 
-def _synth_digital_whoosh(sample_rate: int = 44100, duration: float = 0.45) -> np.ndarray:
-    """Synthetic sci-fi digital whoosh: sine sweep + vibrato + noise."""
+def _synth_digital_whoosh(sample_rate: int = 44100, duration: float = 0.38) -> np.ndarray:
+    """Clean editorial digital air-wipe whoosh."""
     t = np.linspace(0, duration, int(sample_rate * duration))
-    freq = 1800 - 1400 * (t / duration) + 200 * np.sin(2 * np.pi * 30 * t)
+    freq = np.exp(np.linspace(np.log(1600), np.log(220), len(t)))
     phase = np.cumsum(2 * np.pi * freq / sample_rate)
-    sig = np.sin(phase) * 0.75 + np.random.randn(len(t)) * 0.1
-    env = np.sin(np.pi * (t / duration)) ** 1.8
+    sig = np.sin(phase) * 0.55 + _smooth_noise(len(t), taps=16) * 0.45
+    env = np.sin(np.pi * (t / duration)) ** 1.9
     sfx = sig * env
     sfx /= np.max(np.abs(sfx)) + 1e-9
     return (sfx * 32767 * 0.55).astype(np.int16)
 
 
 def _synth_snap(sample_rate: int = 44100) -> np.ndarray:
-    """
-    Synthetic snap/click: short sharp transient.
-    Sounds like a camera shutter or finger snap.
-    Use when a key image or text pops into frame.
-    """
-    duration = 0.055
-    t        = np.linspace(0, duration, int(sample_rate * duration))
-    noise    = np.random.randn(len(t))
-    # Very fast exponential decay (0 → silence in ~50ms)
-    env      = np.exp(-t * 130)
-    sfx      = noise * env
-    sfx     /= np.max(np.abs(sfx)) + 1e-9
-    return (sfx * 32767 * 0.45).astype(np.int16)
+    """Tactile editorial wooden UI tick / soft damped sub-thump (zero harsh white-noise snap)."""
+    duration = 0.085
+    t = np.linspace(0, duration, int(sample_rate * duration))
+    body_freq = 160 * np.exp(-t * 32) + 58
+    body = np.sin(np.cumsum(2 * np.pi * body_freq / sample_rate)) * np.exp(-t * 38)
+    wood_tick = np.sin(2 * np.pi * 1450 * t) * np.exp(-t * 110) * 0.35
+    sfx = body * 0.78 + wood_tick
+    sfx /= np.max(np.abs(sfx)) + 1e-9
+    return (sfx * 32767 * 0.52).astype(np.int16)
 
 
 def _synth_impact(sample_rate: int = 44100, duration: float = 1.0) -> np.ndarray:
@@ -157,10 +152,17 @@ def _synth_niche_impact(foley_type: str, sample_rate: int = 44100, duration: flo
     return (sfx * 32767 * 0.85).astype(np.int16)
 
 
+_FREESOUND_DISABLED = False
+
+
 def _fetch_freesound_sfx(query: str, max_duration: float = 2.0) -> str | None:
     """
     Search Freesound for a short transition/whoosh sound and download/cache it.
+    Circuit-breaks on 401/403 without printing API tokens in exception logs.
     """
+    global _FREESOUND_DISABLED
+    if _FREESOUND_DISABLED:
+        return None
     import requests
     try:
         from pipeline.config import FREESOUND_API_KEY
@@ -178,17 +180,27 @@ def _fetch_freesound_sfx(query: str, max_duration: float = 2.0) -> str | None:
         "token": FREESOUND_API_KEY,
     }
     try:
-        resp = requests.get(search_url, params=params, timeout=15)
+        resp = requests.get(search_url, params=params, timeout=10)
+        if resp.status_code in (401, 403):
+            _FREESOUND_DISABLED = True
+            print(f"[SFX] Freesound returned HTTP {resp.status_code}; disabling Freesound lookups for this run.")
+            return None
         resp.raise_for_status()
         results = resp.json().get("results", [])
     except Exception as exc:
-        print(f"[SFX] Freesound search failed: {exc}")
+        msg = str(exc).replace(FREESOUND_API_KEY, "***")
+        print(f"[SFX] Freesound search failed: {msg}")
         return None
 
     if not results:
         return None
 
-    pick = random.choice(results)
+    bad_title_tokens = ("swallow", "vocal", "sing", "speech", "talk", "laugh", "psy", "trance", "edm", "song", "music loop")
+    clean_results = [
+        r for r in results
+        if not any(bt in str(r.get("name", "")).lower() for bt in bad_title_tokens)
+    ]
+    pick = random.choice(clean_results or results)
     sound_id = pick.get("id")
     preview_url = pick.get("previews", {}).get("preview-hq-mp3")
     if not preview_url:
@@ -251,10 +263,10 @@ def _fetch_cached_sfx(category: str) -> str | None:
     cache_dir = "cache_sfx"
     category_files = {
         "dramatic_boom": ["sfx_19284.wav", "sfx_19288.wav", "sfx_461943.wav"],
-        "pop_ding": ["sfx_644944.wav", "sfx_644945.wav", "sfx_644946.wav", "sfx_644947.wav"],
+        "pop_ding": ["sfx_644944.wav", "sfx_644945.wav", "sfx_644946.wav", "sfx_644947.wav", "sfx_833404.wav"],
         "record_scratch": ["sfx_633719.wav", "sfx_824189.wav"],
-        "success_chime": ["sfx_706089.wav", "sfx_741580.wav"],
-        "transition_whoosh": ["sfx_59537.wav", "sfx_575239.wav", "sfx_221361.wav", "sfx_584176.wav"]
+        "success_chime": ["sfx_741580.wav"],
+        "transition_whoosh": ["sfx_59537.wav", "sfx_59538.wav", "sfx_59539.wav", "sfx_221361.wav", "sfx_392697.wav", "sfx_423930.wav"]
     }
     candidates = category_files.get(category, [])
     for c_file in candidates:
@@ -299,8 +311,8 @@ def create_sfx_track(
     total_samples = int(total_duration * sample_rate)
     track = np.zeros(total_samples, dtype=np.float64)
 
-    from pipeline.config import get_channel_profile
-    channel_niche = os.environ.get("CHANNEL_NICHE", "science").lower()
+    from pipeline.config import get_channel_profile, CHANNEL_NICHE
+    channel_niche = (os.environ.get("CHANNEL_NICHE") or CHANNEL_NICHE or "science").lower()
     profile = get_channel_profile(channel_niche)
     foley_type = profile.get("foley_type", "digital_tech")
 
@@ -345,15 +357,19 @@ def create_sfx_track(
     if chime_sig is None:
         chime_sig = _synth_snap(sample_rate)
 
-    def _mix_sig(sig: np.ndarray, start_sec: float, gain: float):
+    def _mix_sig(sig: np.ndarray, start_sec: float, gain: float, target_rms: float = 0.16):
         start = max(0, int(start_sec * sample_rate))
         end = min(total_samples, start + len(sig))
         length = end - start
         if length > 0:
-            track[start:end] += (sig[:length].astype(np.float64) / 32767.0) * gain
+            s_float = sig[:length].astype(np.float64) / 32767.0
+            cur_rms = float(np.sqrt(np.mean(s_float ** 2))) + 1e-9
+            norm_mult = min(5.5, target_rms / cur_rms)
+            normalized = np.tanh(s_float * norm_mult)
+            track[start:end] += normalized * gain
 
-    # Place opening sub-bass impact/boom at t=0
-    _mix_sig(boom_sig, 0.0, 0.72)
+    # Place subtle sub-bass impact/boom right at hook onset (t=0.02)
+    _mix_sig(boom_sig, 0.02, 0.58)
 
     segment_times = [0.0] + clip_boundary_times + [total_duration]
 
@@ -370,10 +386,10 @@ def create_sfx_track(
             return _synth_hydraulic_whoosh(sample_rate)
         return _synth_whoosh(sample_rate)
 
-    # Pre-cut whooshes at visual cut boundaries (peaks across 0.16s xfade)
+    # Pre-cut whooshes at visual cut boundaries (peaks across cut, zero unrelated mining/vocal clips)
     whoosh_pool = []
     cache_dir = "cache_sfx"
-    whoosh_filenames = ["sfx_59537.wav", "sfx_575239.wav", "sfx_221361.wav", "sfx_584176.wav", "sfx_392697.wav", "sfx_423930.wav"]
+    whoosh_filenames = ["sfx_59537.wav", "sfx_59538.wav", "sfx_59539.wav", "sfx_221361.wav", "sfx_392697.wav", "sfx_423930.wav"]
     for wf in whoosh_filenames:
         wp = os.path.join(cache_dir, wf)
         if os.path.exists(wp):

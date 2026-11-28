@@ -332,14 +332,19 @@ Return ONLY a strict JSON array of objects with keys: "footage_name", "search_qu
             rl_cands = self.search_redlib_videos(query, niche=niche, n=n - len(all_cands))
             all_cands.extend(rl_cands)
         
-        # 3. Semantic footage discovery queries
-        if len(all_cands) < n:
-            discovered = self.discover_community_footage(query, niche=niche, max_items=n - len(all_cands))
-            for disc in discovered:
+        # 3. Semantic footage discovery queries (skip YouTube lookups once runner blocks yt-dlp)
+        try:
+            from pipeline.phase4_broll import is_youtube_dl_disabled
+            yt_off = is_youtube_dl_disabled()
+        except Exception:
+            yt_off = False
+        if len(all_cands) < n and not yt_off:
+            discovered = self.discover_community_footage(query, niche=niche, max_items=min(2, n - len(all_cands)))
+            for disc in discovered[:2]:
                 sq = disc.get("search_query")
                 if sq:
                     from pipeline.phase4_broll import _youtube_candidates
-                    yt_results = _youtube_candidates(sq, n=2)
+                    yt_results = _youtube_candidates(sq, n=1)
                     for yr in yt_results:
                         if disc.get("attribution_tag") and "r/" in disc.get("attribution_tag"):
                             yr["uploader_handle"] = disc.get("attribution_tag")

@@ -173,48 +173,48 @@ You MUST return your response ONLY as a raw JSON object with no markdown syntax.
     // Provide exactly {segment_count} segments here.
     {{
       "id": 1,
-      "narration": "STAGE 1 - THE STAKES: 8 to 12 words. Immediate high-stakes declarative opening in present tense. Named entity + hazard/peril. NO rhetorical questions.",
-      "broll_query": "primary entity (2-3 words, NO buzzwords)",
-      "broll_queries": ["exact entity closeup (2-3 words)", "opposing angle/action shot (2-3 words)"],
-      "callout": "optional crisp 2-4 word stat/number overlay (e.g. '99.8% AIR', max 2 per video, else empty '')",
+      "narration": "STAGE 1 - IN-MEDIAS-RES SHOCK: 9 to 13 words. Present tense physical anomaly, contradiction, or urgent peril. NO 'How do...', NO 'Did you know...', NO textbook definitions. Transition forward.",
+      "broll_query": "primary real subject closeup (2-3 words)",
+      "broll_queries": ["subject establishing shot (2-3 words)", "extreme closeup mechanism (2-3 words)", "consequence or environment shot (2-3 words)"],
+      "callout": "crisp 2-4 word stat/number stamp (e.g. '99.8% AIR', max 2-3 per video)",
       "sfx_cue": "sub_boom",
-      "duration_target": 6
+      "duration_target": 5
     }},
     {{
       "id": 2,
-      "narration": "STAGE 2 - THE BIG QUESTION: 14 to 18 words. Sets up the baffling paradox, metric, or physical obstacle locking the viewer's curiosity.",
+      "narration": "STAGE 2 - CAUSAL MYSTERY: 10 to 15 words. Flows from beat 1 with 'yet/but/forcing' causal pull + concrete everyday scale comparison (zero PhD jargon).",
       "broll_query": "physical context entity (2-3 words, NO buzzwords)",
-      "broll_queries": ["context query (2-3 words)", "mechanism query (2-3 words)"],
+      "broll_queries": ["context wide shot (2-3 words)", "apparatus or specimen closeup (2-3 words)", "operator or environment shot (2-3 words)"],
       "callout": "optional 2-4 word stat/metric or empty ''",
       "sfx_cue": "stat_snap",
-      "duration_target": 6
+      "duration_target": 5
     }},
     {{
       "id": 3,
-      "narration": "STAGE 3 - THE HEADFAKE (PREDICTION ERROR): 14 to 18 words. Mandatory subversion: contrasts against what the viewer assumes or reveals why the obvious solution fails.",
+      "narration": "STAGE 3 - THE HEADFAKE TWIST: 11 to 15 words. Prediction error: subverts intuition ('You'd expect X, until...') before revealing why standard logic fails.",
       "broll_query": "subversion/twist entity (2-3 words, NO buzzwords)",
-      "broll_queries": ["twist query (2-3 words)", "apparatus query (2-3 words)"],
-      "callout": "",
+      "broll_queries": ["twist entity shot (2-3 words)", "contrasting evidence closeup (2-3 words)", "experimental reaction or motion (2-3 words)"],
+      "callout": "optional crisp 2-3 word twist label or empty ''",
       "sfx_cue": "twist_glitch",
-      "duration_target": 6
+      "duration_target": 5
     }},
     {{
       "id": 4,
-      "narration": "STAGE 4 - THE BREAKTHROUGH PAYOFF: 14 to 18 words. Delivers the complete, satisfying, verified scientific/historical answer.",
+      "narration": "STAGE 4 - THE MECHANISM PAYOFF: 11 to 15 words. Plain visual proof explaining physically WHAT actually happens.",
       "broll_query": "breakthrough entity (2-3 words, NO buzzwords)",
-      "broll_queries": ["breakthrough query (2-3 words)", "action query (2-3 words)"],
+      "broll_queries": ["breakthrough mechanism (2-3 words)", "micro or cutaway proof (2-3 words)", "live demonstration motion (2-3 words)"],
       "callout": "optional breakthrough metric (2-4 words) or empty ''",
       "sfx_cue": "chime",
-      "duration_target": 6
+      "duration_target": 5
     }},
     {{
       "id": {segment_count},
-      "narration": "STAGE 5 - THE REHOOK & INFINITE LOOP: 10 to 14 words. Complete sentence ending with a period. Redeals tension and seamlessly bridges back to Segment 1. NO link in bio, NO subscribe.",
+      "narration": "STAGE 5 - INFINITE LOOP RESOLVE: 9 to 13 words. Complete sentence ending with a period. Resolves cleanly or leads back conceptually WITHOUT copying words or phrases from Segment 1. NO link in bio, NO subscribe.",
       "broll_query": "closing evidence entity (2-3 words, NO buzzwords)",
-      "broll_queries": ["closing query (2-3 words)", "loop query (2-3 words)"],
+      "broll_queries": ["closing payoff shot (2-3 words)", "macro return angle (2-3 words)", "wide aftermath shot (2-3 words)"],
       "callout": "",
       "sfx_cue": "whoosh",
-      "duration_target": 6
+      "duration_target": 5
     }}
   ],
   "thumbnail_text": "3 to 5 bold words max for the thumbnail",
@@ -593,10 +593,9 @@ You MUST return your response ONLY as a raw JSON object with no markdown syntax.
     elif isinstance(raw_segments, dict):
         clean_segments.append(raw_segments)
 
-    # Assign standard segment IDs if missing
+    # Always enforce crisp 1..N sequential segment IDs (never skip like 1,2,3,4,6)
     for idx, seg in enumerate(clean_segments, 1):
-        if "id" not in seg or not isinstance(seg["id"], (int, str)):
-            seg["id"] = idx
+        seg["id"] = idx
     script["segments"] = clean_segments
 
     # --- FACT VERIFICATION ---
@@ -658,7 +657,10 @@ If a claim is unverifiable, speculative, or false, mark `"verified": false`.
 Topic: {topic['topic']}
 Segment details: {json.dumps(seg, indent=2)}
 
-Rewrite the "narration" so that it is 100% scientifically accurate, verifiable, and maintains the exact same tone and target duration.
+Rewrite the "narration" so that it is 100% scientifically accurate AND follows these strict style rules:
+1. 10 to 15 punchy words MAX in plain everyday English (NO academic/textbook jargon like "propagation", "rectifies", "localized curvature", "amplitude").
+2. Keep active, visual language a 12-year-old grasps immediately (e.g. "bounces back", "traps sound inside a maze", "locks it in").
+3. If Segment 1: urgent present-tense statement (NO rhetorical questions). If Segment 5: resolve cleanly without repeating Segment 1 phrasing.
 Return ONLY a raw JSON object for this segment with the updated "narration" and `"verified": true`.
 """
             try:
@@ -712,10 +714,6 @@ Return ONLY a raw JSON object for this segment with the updated "narration" and 
             tokens_i = narr_i.lower().split()
 
             for j in range(i + 1, len(segments)):
-                # Intentionally allow loop echo between Segment 1 and the final segment (the loop bridge)
-                if i == 0 and j == len(segments) - 1 and script.get("loop_callout"):
-                    continue
-
                 narr_j = segments[j].get("narration", "").strip()
                 words_j = [w for w in re.findall(r'\b[a-zA-Z]{4,}\b', narr_j.lower()) if w not in stop_words]
                 tokens_j = narr_j.lower().split()
@@ -754,7 +752,7 @@ Return ONLY a raw JSON object for this segment with the updated "narration" and 
 Segment {i+1} Narration: "{narr_i}"
 Segment {j+1} Narration: "{narr_j}"
 
-Rewrite Segment {j+1} (14-18 words) so it presents a COMPLETELY DIFFERENT, advancing physical mechanism, operational consequence, or historical breakthrough.
+Rewrite Segment {j+1} (10-15 punchy words MAX in plain everyday English, zero academic jargon) so it presents a COMPLETELY DIFFERENT, advancing physical mechanism, operational consequence, or historical breakthrough.
 STRICT RULES:
 1. DO NOT use the words or phrases: {list(overlap)}.
 2. DO NOT start with the clause "{clause_j}".
@@ -832,6 +830,54 @@ Return ONLY raw JSON:
                     break
             clean_bqs.append(q_cand)
         seg["broll_queries"] = clean_bqs or [clean_bq]
+
+    # ── Anti-Slop Short Pacing & Rhetorical Opener Guard (Deterministic) ────
+    if format_type == "short":
+        for idx_s, seg in enumerate(script.get("segments", [])):
+            narr = (seg.get("narration") or "").strip()
+            # Re-normalize sequential IDs in case upstream rewrites altered anything
+            seg["id"] = idx_s + 1
+            # Never leave a flat rhetorical question as Segment 1 or 2 opener
+            if idx_s <= 1 and narr.endswith("?"):
+                narr_stmt = re.sub(r'^(?:How do|Why do|Why does|What if|Can you imagine|Did you know)\s+', '', narr, flags=re.IGNORECASE).rstrip("? ").strip()
+                if narr_stmt:
+                    narr = narr_stmt[0].upper() + narr_stmt[1:] + "."
+            # Enforce crisp Short punchiness: trim runaway >19 word monologues before TTS
+            w_toks = narr.split()
+            if len(w_toks) > 19:
+                if not is_fallback_script:
+                    try:
+                        c_prompt = (
+                            f"Rewrite this narration beat into ONE crisp, punchy spoken sentence of 9 to 15 words "
+                            f"keeping every real number/fact and concrete words (do NOT copy Segment 1):\n\"{narr}\"\n"
+                            f"Return ONLY raw JSON: {{\"narration\": \"...\"}}"
+                        )
+                        c_resp = client.generate_text(c_prompt, use_grounding=False, temperature=0.25, max_tokens=140)
+                        c_obj = _robust_json_loads(c_resp or "")
+                        c_clean = (c_obj.get("narration", "") if isinstance(c_obj, dict) else str(c_resp or "")).strip()
+                        c_clean = re.sub(r'^[\"\'\s]+|[\"\'\s]+$', '', c_clean)
+                        if 6 <= len(c_clean.split()) <= 18:
+                            if not c_clean.endswith((".", "!", "?")):
+                                c_clean += "."
+                            narr = c_clean
+                    except Exception:
+                        pass
+                if len(narr.split()) > 19:
+                    # Trim trailing redundant clause ("... because <echo of seg 1>") cleanly before slicing
+                    split_clause = re.split(r'\s+(?:because|while|meaning that)\s+', narr, maxsplit=1, flags=re.IGNORECASE)[0].strip()
+                    if 6 <= len(split_clause.split()) <= 18:
+                        narr = split_clause.rstrip(",;:") + "."
+                    else:
+                        clauses = [c.strip() for c in re.split(r'[.;—–]\s*', narr) if len(c.split()) >= 5]
+                        if clauses:
+                            narr = clauses[0].rstrip(",;:") + "."
+                        else:
+                            narr = " ".join(w_toks[:15]).rstrip(",;:") + "."
+            seg["narration"] = narr
+            # Keep callout crisp & punchy (max 3-4 words)
+            co = (seg.get("callout") or "").strip()
+            if co:
+                seg["callout"] = " ".join(co.split()[:4]).upper()
 
     # ── Ensure Beacons Link in Description ────────────────────────────────────
     if "description" in script:

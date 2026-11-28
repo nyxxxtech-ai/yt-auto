@@ -12,7 +12,7 @@ def _extract_punchy_hook(topic: str, title: str) -> tuple[str, str]:
     """Generate or extract a 2-4 word ultra-punchy ALL CAPS hook for high CTR."""
     meta_words = {"THUMBNAIL", "TEXT", "THUMBNAILTEXT", "HOOK", "TITLE", "JSON", "RESPONSE"}
     candidate = title.strip() or topic.strip()
-    clean_candidate = re.sub(r'[^A-Za-z0-9\s]', ' ', candidate).strip()
+    clean_candidate = re.sub(r"[^A-Za-z0-9'\s]", " ", candidate).strip()
     cand_words = [w.upper() for w in clean_candidate.split() if w.upper() not in meta_words]
     if 2 <= len(cand_words) <= 4:
         hook_words = cand_words
@@ -30,7 +30,7 @@ def _extract_punchy_hook(topic: str, title: str) -> tuple[str, str]:
             res = client.generate_text(prompt, max_tokens=60).strip()
             data = _robust_json_loads(res)
             hook_str = data.get("hook", "")
-            clean = re.sub(r'[^A-Za-z0-9\s]', ' ', hook_str).strip()
+            clean = re.sub(r"[^A-Za-z0-9'\s]", " ", hook_str).strip()
             words = [w.upper() for w in clean.split() if w.upper() not in meta_words]
             if 2 <= len(words) <= 4:
                 hook_words = words
@@ -42,7 +42,7 @@ def _extract_punchy_hook(topic: str, title: str) -> tuple[str, str]:
             "breakthrough", "logic", "superposition", "fundamental", "discovery", "the", "and", "for", "with",
             "how", "why", "what", "in", "of", "to", "a", "an", "is", "by", "that", "this", "inside", "overturns"
         }
-        raw_words = [w.upper() for w in re.findall(r'[A-Za-z0-9]+', title or topic) if len(w) > 2 and w.lower() not in stop and w.upper() not in meta_words]
+        raw_words = [w.upper() for w in re.findall(r"[A-Za-z0-9']+", title or topic) if len(w.replace("'", "")) > 2 and w.lower() not in stop and w.upper() not in meta_words]
         hook_words = raw_words[:3] if raw_words else ["DISCOVERY", "UNLOCKED"]
 
     if len(hook_words) == 1:
@@ -80,7 +80,20 @@ def _generate_ai_background(topic: str, niche: str = "general") -> str | None:
         if r.status_code == 200 and len(r.content) > 10_000:
             with open(temp_bg, "wb") as f:
                 f.write(r.content)
-            print("[Thumbnail] Generated 16:9 AI background via Pollinations AI (Flux).")
+            # Crop out bottom 10% where Pollinations stamps its logo watermark, then scale cleanly to 1280x720
+            try:
+                from PIL import Image
+                with Image.open(temp_bg) as im:
+                    im = im.convert("RGB")
+                    iw, ih = im.size
+                    cropped = im.crop((0, 0, iw, max(100, int(ih * 0.90))))
+                    scale = max(1280 / cropped.width, 720 / cropped.height)
+                    resized = cropped.resize((int(cropped.width * scale), int(cropped.height * scale)), Image.Resampling.LANCZOS)
+                    left = (resized.width - 1280) // 2
+                    resized.crop((left, 0, left + 1280, 720)).save(temp_bg, "JPEG", quality=94)
+            except Exception:
+                pass
+            print("[Thumbnail] Generated watermark-free 16:9 background via Pollinations + crop.")
             return temp_bg
     except Exception as e:
         print(f"[Thumbnail] AI background generator error: {e}")
@@ -117,18 +130,67 @@ def generate_thumbnail(final_video_path: str, thumbnail_text: str, topic_prompt:
     line1, line2 = _extract_punchy_hook(topic_prompt, thumbnail_text)
     print(f"[Thumbnail] Hook: '{line1}' / '{line2}' | Badge: '{badge_text}'")
 
-    bg_file = _generate_ai_background(topic_prompt or thumbnail_text, niche=channel)
-    if not bg_file or not os.path.exists(bg_file):
-        bg_file = "output/hook_frame.jpg"
+    bg_file = None
+    # Priority 1: Prefer clean overlay-free assembled_video.mp4 so hero frame NEVER clips burnt-in cards/captions
+    hero_source = final_video_path
+    clean_assembled = "output/assembled_video.mp4"
+    using_clean_source = False
+    if os.path.exists(clean_assembled) and os.path.getsize(clean_assembled) > 50_000:
+        hero_source = clean_assembled
+        using_clean_source = True
+    if hero_source and os.path.exists(hero_source):
         try:
-            subprocess.run(
-                ["ffmpeg", "-y", "-threads", "2", "-i", final_video_path,
-                 "-vf", "thumbnail=n=120,scale=1280:720:force_original_aspect_ratio=increase,crop=1280:720",
-                 "-frames:v", "1", "-q:v", "2", bg_file],
-                check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
-            )
-        except Exception:
-            bg_file = None
+            from PIL import Image
+            import numpy as np
+            best_score = -1.0
+            best_frame_p = None
+            dur_probe = 28.0
+            try:
+                dur_probe = float(subprocess.check_output(
+                    ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", hero_source],
+                    text=True, timeout=6
+                ).strip())
+            except Exception:
+                pass
+            for fi, frac in enumerate([0.08, 0.28, 0.52, 0.72, 0.86]):
+                cand_f = f"output/thumb_cand_{fi}.jpg"
+                ts_f = max(0.3, min(dur_probe - 0.4, dur_probe * frac))
+                subprocess.run(
+                    ["ffmpeg", "-y", "-threads", "2", "-ss", f"{ts_f:.2f}", "-i", hero_source,
+                     "-frames:v", "1", "-q:v", "2", cand_f],
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=12
+                )
+                if os.path.exists(cand_f) and os.path.getsize(cand_f) > 10_000:
+                    with Image.open(cand_f) as cim:
+                        # Score center-crop richness inside unobstructed mid zone (below y=360 callouts, above y=1320 captions)
+                        cw, ch = cim.size
+                        y_lo = 0.16 if using_clean_source else 0.24
+                        y_hi = 0.68 if using_clean_source else 0.64
+                        mid_crop = np.array(cim.crop((0, int(ch * y_lo), cw, int(ch * y_hi))).convert("L"), dtype=np.float32)
+                        gx = np.abs(np.diff(mid_crop, axis=1)).mean()
+                        gy = np.abs(np.diff(mid_crop, axis=0)).mean()
+                        std_v = float(mid_crop.std())
+                        mean_v = float(mid_crop.mean())
+                        if mean_v > 28.0 and std_v > 18.0:
+                            sharp = float(gx + gy) * (std_v ** 0.5)
+                            if sharp > best_score:
+                                best_score = sharp
+                                best_frame_p = cand_f
+            if best_frame_p:
+                with Image.open(best_frame_p) as bim:
+                    bim = bim.convert("RGB")
+                    bw, bh = bim.size
+                    crop_h = max(200, int(bw * 9 / 16))
+                    safe_frac = 0.14 if using_clean_source else 0.24
+                    y0 = min(max(0, int(bh * safe_frac)), max(0, bh - crop_h))
+                    bim.crop((0, y0, bw, min(bh, y0 + crop_h))).resize((1280, 720), Image.Resampling.LANCZOS).save("output/hook_frame.jpg", "JPEG", quality=94)
+                bg_file = "output/hook_frame.jpg"
+                print(f"[Thumbnail] Extracted high-contrast video hero frame ({best_frame_p}, score={best_score:.1f}) as thumbnail base.")
+        except Exception as vf_err:
+            print(f"[Thumbnail] Hero frame extraction note: {vf_err}")
+
+    if not bg_file or not os.path.exists(bg_file):
+        bg_file = _generate_ai_background(topic_prompt or thumbnail_text, niche=channel)
 
     try:
         from PIL import Image, ImageDraw, ImageFont, ImageFilter, ImageEnhance

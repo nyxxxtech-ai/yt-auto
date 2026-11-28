@@ -104,7 +104,7 @@ class SemanticEntityExtractor:
     def __init__(self, gemini_api_key: Optional[str] = None, gemini_api_base: Optional[str] = None):
         self.api_key = gemini_api_key or os.environ.get("GEMINI_API_KEY", "")
         self.api_base = gemini_api_base or os.environ.get("GEMINI_API_BASE", "https://generativelanguage.googleapis.com/v1beta")
-        self.model = os.environ.get("GEMINI_FLASH", "gemini-3-flash-preview")
+        self.model = os.environ.get("GEMINI_FLASH_BACKUP", "gemini-3.5-flash-lite")
 
     def extract(self, sentence: str, topic_context: str = "") -> VisualEntityProfile:
         """
@@ -163,10 +163,23 @@ Return ONLY valid JSON matching this schema:
                 "responseMimeType": "application/json"
             }
         }
-        from pipeline.gemini import _post_with_rotation
-        resp = _post_with_rotation(url, payload, timeout=20)
+        from pipeline.gemini import _post_with_rotation, _robust_json_loads
+        resp = None
+        last_e = None
+        for cand_m in list(dict.fromkeys([self.model, "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-flash-lite-latest"])):
+            m_url = f"{self.api_base}/models/{cand_m}:generateContent?key={{key}}"
+            try:
+                cand_r = _post_with_rotation(m_url, payload, timeout=20, quick=True)
+                if cand_r and cand_r.status_code == 200:
+                    resp = cand_r
+                    break
+            except Exception as exc:
+                last_e = exc
+                continue
+        if resp is None:
+            raise RuntimeError(f"EntityExtractor models unavailable: {last_e}")
         raw_text = resp.json()["candidates"][0]["content"]["parts"][0]["text"]
-        parsed = json.loads(raw_text)
+        parsed = _robust_json_loads(raw_text)
 
         return VisualEntityProfile(
             raw_sentence=sentence,
@@ -436,7 +449,7 @@ class FastVisionQualityGate:
     def __init__(self, gemini_api_key: Optional[str] = None, gemini_api_base: Optional[str] = None):
         self.api_key = gemini_api_key or os.environ.get("GEMINI_API_KEY", "")
         self.api_base = gemini_api_base or os.environ.get("GEMINI_API_BASE", "https://generativelanguage.googleapis.com/v1beta")
-        self.model = os.environ.get("GEMINI_FLASH", "gemini-3-flash-preview")
+        self.model = os.environ.get("GEMINI_FLASH_BACKUP", "gemini-3.5-flash-lite")
 
     @staticmethod
     def extract_keyframes(video_path_or_url: str, timestamps: List[float]) -> List[Image.Image]:

@@ -96,8 +96,14 @@ def _ticking_clock(n_samples, tick_interval_samples):
     return track
 
 
+_FREESOUND_MUSIC_DISABLED = False
+
+
 def _fetch_freesound_music(topic: str, duration_seconds: int) -> str | None:
     """Try to download a CC0 ambient track from Freesound. Returns wav path or None."""
+    global _FREESOUND_MUSIC_DISABLED
+    if _FREESOUND_MUSIC_DISABLED:
+        return None
     try:
         import requests
         from pipeline.config import FREESOUND_API_KEY
@@ -125,40 +131,60 @@ def _fetch_freesound_music(topic: str, duration_seconds: int) -> str | None:
     clean_topic = _clean_music_query(topic)
 
     if "wedding" in topic.lower() or "marriage" in topic.lower() or "romantic" in topic.lower():
-        queries = [f"{clean_topic} ambient", "romantic wedding ambient", "indian wedding instrumental"]
+        queries = ["romantic ambient", "piano ambient"]
     elif is_history:
-        queries = [f"{clean_topic} orchestral tension", "cinematic historical music", "medieval tension ambient", "ancient history ambient"]
+        queries = ["cinematic tension", "trailer drums", "orchestral dark"]
     elif is_engineering:
-        queries = [f"{clean_topic} industrial tech", "machinery industrial ambient", "cinematic suspense synth", "ambient tech synth"]
+        queries = ["industrial synth", "tech pulse", "dark bassline"]
     elif is_natural:
-        queries = [f"{clean_topic} nature ambient", "wildlife cinematic music", "calm flute ambient", "earth atmospheric loop"]
+        queries = ["documentary acoustic", "ambient marimba", "nature underscore"]
+    elif is_mystery:
+        queries = ["dark drone", "thriller tension", "suspense pulse"]
     else:
-        queries = [f"{clean_topic} space cinematic", "cinematic suspense synth", "sci-fi tension loop", "ambient space synth"]
+        queries = ["synth pulse", "electronic ambient", "dark bass"]
 
-
+    history_file = "music_history.json"
+    recent_ids = set()
+    if os.path.exists(history_file):
+        try:
+            with open(history_file, "r") as hf:
+                recent_ids = set(json.load(hf)[-5:])
+        except Exception:
+            pass
 
     for query in queries:
         print(f"[Music] Searching Freesound for '{query}' ...")
         params = {
             "query": query,
-            "filter": f'duration:[{duration_seconds} TO {duration_seconds * 4}] license:"Creative Commons 0"',
+            "filter": f'duration:[{max(20, duration_seconds - 5)} TO {max(90, duration_seconds * 6)}] license:"Creative Commons 0"',
             "fields": "id,name,duration,previews",
-            "page_size": 5,
+            "page_size": 10,
             "token": FREESOUND_API_KEY,
         }
         try:
-            resp = requests.get(search_url, params=params, timeout=30)
+            resp = requests.get(search_url, params=params, timeout=15)
+            if resp.status_code in (401, 403):
+                _FREESOUND_MUSIC_DISABLED = True
+                print(f"[Music] Freesound returned HTTP {resp.status_code}; skipping Freesound for this run.")
+                return None
             resp.raise_for_status()
             results = resp.json().get("results", [])
         except Exception as exc:
-            print(f"[Music] Freesound search failed: {exc}")
+            msg = str(exc).replace(FREESOUND_API_KEY, "***")
+            print(f"[Music] Freesound search failed: {msg}")
             continue
 
         if not results:
             print(f"[Music] No Freesound results for '{query}', trying next query...")
             continue
 
-        pick = random.choice(results)
+        bad_words = ("vocal", "sing", "speech", "talking", "christmas", "jingle", "wedding", "comedy", "ringtone")
+        fresh_results = [
+            r for r in results
+            if f"freesound_{r.get('id')}.wav" not in recent_ids
+            and not any(bw in str(r.get("name", "")).lower() for bw in bad_words)
+        ]
+        pick = random.choice(fresh_results or results)
         sound_id = pick.get("id")
         preview_url = pick.get("previews", {}).get("preview-hq-mp3")
         if not preview_url:
@@ -191,8 +217,8 @@ def _fetch_freesound_music(topic: str, duration_seconds: int) -> str | None:
             os.makedirs(cache_dir, exist_ok=True)
             shutil.copy(tmp_wav, cache_path)
             print(f"[Music] Cached Freesound track to {cache_path}")
-            
-            return tmp_wav
+            shutil.rmtree(tmpdir, ignore_errors=True)
+            return cache_path
         except Exception as exc:
             print(f"[Music] Freesound download/convert failed: {exc}")
             continue
@@ -287,12 +313,12 @@ def generate_music(topic: str, duration_seconds: int = 35) -> str:
         print("Background music already exists, skipping generation.")
         return out_path
 
-    # ── Priority 1: High-Quality Studio Fleet Music Library in cache_music/ ──
+    # ── Priority 1: Live Freesound CC0 modern editorial stems (avoids stale 2012 Incompetech stock) ──
     cache_dir = "cache_music"
     os.makedirs(cache_dir, exist_ok=True)
-    niche = os.environ.get("CHANNEL_NICHE", "").lower()
+    from pipeline.config import CHANNEL_NICHE as _CFG_NICHE
+    niche = (os.environ.get("CHANNEL_NICHE") or _CFG_NICHE or "").lower()
     if not niche:
-        # Detect from topic
         top_lower = topic.lower()
         if any(w in top_lower for w in ["space", "science", "quantum", "crystal", "chemistry", "relativity", "ai", "physics", "telescope"]):
             niche = "science"
@@ -307,9 +333,6 @@ def generate_music(topic: str, duration_seconds: int = 35) -> str:
         else:
             niche = "science"
 
-    niche_tracks = NICHE_TRACK_METADATA.get(niche, NICHE_TRACK_METADATA["science"])
-    
-    # Load recent history to prevent playing the exact same track twice in a row
     history_file = "music_history.json"
     recent_history = []
     if os.path.exists(history_file):
@@ -319,79 +342,44 @@ def generate_music(topic: str, duration_seconds: int = 35) -> str:
         except Exception:
             recent_history = []
 
-    # Score each track against topic keywords
-    top_lower = topic.lower()
-    scores = {}
-    for track_file, (dl_url, kws) in niche_tracks.items():
-        score = 0
-        for kw in kws:
-            if kw in top_lower:
-                score += 3
-        # Penalize recently used track
-        if track_file in recent_history[-2:]:
-            score -= 5
-        scores[track_file] = score
-
-    sorted_tracks = sorted(scores.items(), key=lambda x: x[1], reverse=True)
-    best_track_name = sorted_tracks[0][0]
-    best_url = niche_tracks[best_track_name][0]
-    local_track_path = os.path.join(cache_dir, best_track_name)
-
-    print(f"[Music] Topic match for '{niche}': selected '{best_track_name}' (Score: {sorted_tracks[0][1]})")
-
-    # If track doesn't exist locally, auto-download from high-speed CDN and convert to WAV
-    if not (os.path.exists(local_track_path) and os.path.getsize(local_track_path) > 100000):
-        print(f"[Music] Track '{best_track_name}' not cached. Downloading from CDN: {best_url} ...")
-        try:
-            import urllib.request
-            tmp_mp3 = f"/tmp/{best_track_name}.mp3"
-            req = urllib.request.Request(best_url, headers={"User-Agent": "Mozilla/5.0"})
-            with urllib.request.urlopen(req, timeout=30) as resp, open(tmp_mp3, "wb") as f:
-                f.write(resp.read())
-            subprocess.run(
-                ["ffmpeg", "-y", "-i", tmp_mp3, "-ar", "44100", "-ac", "1", local_track_path],
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True
-            )
-            if os.path.exists(tmp_mp3): os.remove(tmp_mp3)
-            print(f"[Music] Successfully downloaded and cached '{best_track_name}' ({os.path.getsize(local_track_path) // 1024} KB)")
-        except Exception as dl_err:
-            print(f"[Music] CDN download failed for '{best_track_name}': {dl_err}. Trying any existing local wav...")
-
-    # If selected track exists, use it
-    if os.path.exists(local_track_path) and os.path.getsize(local_track_path) > 100000:
+    def _finalize_music_bed(src_wav: str, track_id: str) -> str:
         os.makedirs("output", exist_ok=True)
-        shutil.copy(local_track_path, out_path)
-        # Update history
-        recent_history.append(best_track_name)
+        try:
+            subprocess.run(
+                ["ffmpeg", "-y", "-i", src_wav, "-af", "loudnorm=I=-18:TP=-2.0:LRA=7", "-ar", "44100", "-ac", "1", out_path],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True,
+            )
+        except Exception:
+            shutil.copy(src_wav, out_path)
+        recent_history.append(track_id)
         try:
             with open(history_file, "w") as hf:
                 json.dump(recent_history[-10:], hf)
         except Exception:
             pass
-        print(f"[Music] Selected authentic studio production track ({niche}): {best_track_name} -> {out_path}")
         return out_path
 
-    # Secondary fallback: any valid WAV in cache_dir
-    local_wavs = [os.path.join(cache_dir, f) for f in os.listdir(cache_dir) if f.endswith(".wav") and os.path.getsize(os.path.join(cache_dir, f)) > 100000]
-    if local_wavs:
-        chosen = random.choice(local_wavs)
-        print(f"[Music] Using local library fallback: {chosen}")
-        os.makedirs("output", exist_ok=True)
-        shutil.copy(chosen, out_path)
-        return out_path
+    # 1a. Cached fresh Freesound stems (rotating non-repeating tracks)
+    cached_fs = [
+        f for f in os.listdir(cache_dir)
+        if f.startswith("freesound_") and f.endswith(".wav") and os.path.getsize(os.path.join(cache_dir, f)) > 100000
+    ]
+    fresh_fs = [f for f in cached_fs if f not in recent_history[-3:]]
+    if not fresh_fs or random.random() < 0.55:
+        try:
+            fs_wav = _fetch_freesound_music(topic, duration_seconds)
+            if fs_wav and os.path.exists(fs_wav) and os.path.getsize(fs_wav) > 1000:
+                tid = os.path.basename(fs_wav)
+                print(f"[Music] Selected fresh Freesound CC0 stem -> {tid}")
+                return _finalize_music_bed(fs_wav, tid)
+        except Exception as exc:
+            print(f"[Music] Freesound fetch failed ({exc})")
+    if fresh_fs:
+        chosen_fs = random.choice(fresh_fs)
+        print(f"[Music] Selected rotating cached Freesound stem -> {chosen_fs}")
+        return _finalize_music_bed(os.path.join(cache_dir, chosen_fs), chosen_fs)
 
-    # ── Priority 2: Freesound CC0 ambient track search ────────────────────────
-    try:
-        fs_wav = _fetch_freesound_music(topic, duration_seconds)
-        if fs_wav and os.path.exists(fs_wav) and os.path.getsize(fs_wav) > 1000:
-            os.makedirs("output", exist_ok=True)
-            shutil.copy(fs_wav, out_path)
-            print(f"[Music] Using Freesound CC0 track → {out_path}")
-            return out_path
-    except Exception as exc:
-        print(f"[Music] Freesound attempt failed ({exc})")
-
-    # ── Try Internet Archive Audio CC0 second ────────────────────────────────
+    # ── Priority 2: Internet Archive Audio CC0 ────────────────────────────────
     try:
         print(f"[Music] Searching Internet Archive audio for '{topic}'...")
         arch_url = _archive_audio(topic)
@@ -416,12 +404,51 @@ def generate_music(topic: str, duration_seconds: int = 35) -> str:
                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True,
                 )
                 if os.path.exists(tmp_wav) and os.path.getsize(tmp_wav) > 1000:
-                    os.makedirs("output", exist_ok=True)
-                    shutil.copy(tmp_wav, out_path)
-                    print(f"[Music] Using Internet Archive Audio track → {out_path}")
-                    return out_path
+                    print(f"[Music] Using Internet Archive Audio track -> {out_path}")
+                    return _finalize_music_bed(tmp_wav, f"archive_{abs(hash(arch_url)) % 100000}")
     except Exception as exc:
         print(f"[Music] Internet Archive audio fallback failed ({exc})")
+
+    # ── Priority 3: Curated niche fallback library ────────────────────────────
+    niche_tracks = NICHE_TRACK_METADATA.get(niche, NICHE_TRACK_METADATA["science"])
+    top_lower = topic.lower()
+    scores = {}
+    for track_file, (dl_url, kws) in niche_tracks.items():
+        score = sum(3 for kw in kws if kw in top_lower)
+        if track_file in recent_history[-3:]:
+            score -= 6
+        scores[track_file] = score
+
+    sorted_tracks = sorted(scores.items(), key=lambda x: x[1], reverse=True)
+    best_track_name = sorted_tracks[0][0]
+    best_url = niche_tracks[best_track_name][0]
+    local_track_path = os.path.join(cache_dir, best_track_name)
+    print(f"[Music] Fallback niche match for '{niche}': selected '{best_track_name}' (Score: {sorted_tracks[0][1]})")
+
+    if not (os.path.exists(local_track_path) and os.path.getsize(local_track_path) > 100000):
+        try:
+            import urllib.request
+            tmp_mp3 = f"/tmp/{best_track_name}.mp3"
+            req = urllib.request.Request(best_url, headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, timeout=30) as resp, open(tmp_mp3, "wb") as f:
+                f.write(resp.read())
+            subprocess.run(
+                ["ffmpeg", "-y", "-i", tmp_mp3, "-ar", "44100", "-ac", "1", local_track_path],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True
+            )
+            if os.path.exists(tmp_mp3): os.remove(tmp_mp3)
+        except Exception as dl_err:
+            print(f"[Music] CDN download failed for '{best_track_name}': {dl_err}.")
+
+    if os.path.exists(local_track_path) and os.path.getsize(local_track_path) > 100000:
+        print(f"[Music] Selected fallback track ({niche}): {best_track_name} -> {out_path}")
+        return _finalize_music_bed(local_track_path, best_track_name)
+
+    local_wavs = [os.path.join(cache_dir, f) for f in os.listdir(cache_dir) if f.endswith(".wav") and os.path.getsize(os.path.join(cache_dir, f)) > 100000]
+    if local_wavs:
+        chosen = random.choice(local_wavs)
+        print(f"[Music] Using cached wav fallback: {chosen}")
+        return _finalize_music_bed(chosen, os.path.basename(chosen))
 
     # ── Fallback: procedural ambient generation ──────────────────────────────
     print(f"Generating procedural ambient background music ({duration_seconds}s)...")

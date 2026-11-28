@@ -30,13 +30,22 @@ def _clean_json_output(raw: str) -> str:
     return t
 
 def _robust_json_loads(text: str):
-    """Parse JSON with two fallback passes to handle Gemini quirks."""
+    """Parse JSON with three fallback passes (strict=False, raw_decode, control-char escape)."""
     import json as _json
     cleaned = _clean_json_output(text)
     # Pass 1: strict=False allows 0x00-0x1f control chars in string values
     try:
         return _json.loads(cleaned, strict=False)
     except _json.JSONDecodeError:
+        pass
+    # Pass 1b: raw_decode tolerates trailing prose / duplicated JSON objects ("Extra data: line X")
+    try:
+        decoder = _json.JSONDecoder(strict=False)
+        for start_idx, ch in enumerate(cleaned):
+            if ch in "{[":
+                obj, _ = decoder.raw_decode(cleaned[start_idx:])
+                return obj
+    except Exception:
         pass
     # Pass 2: escape any remaining bare control chars inside string values
     fixed = []
@@ -149,8 +158,12 @@ class _KeyPool:
         if active_mc:
             state["_model_cooldowns"] = active_mc
         try:
-            with open(STATE_FILE, "w") as f:
-                json.dump(state, f, indent=2)
+            import tempfile as _tf
+            state_dir = os.path.dirname(os.path.abspath(STATE_FILE)) or "."
+            with _tf.NamedTemporaryFile("w", dir=state_dir, prefix=".gstate_", suffix=".tmp", delete=False) as tf:
+                json.dump(state, tf, indent=2)
+                tmp_path = tf.name
+            os.replace(tmp_path, STATE_FILE)
         except Exception as e:
             print(f"Warning: Failed to save key pool state: {e}")
 
@@ -577,7 +590,7 @@ class GeminiClient:
                 }],
                 "generationConfig": {"temperature": 0.0, "responseMimeType": "application/json", "maxOutputTokens": 8192},
             }
-            for model in ["gemini-3-flash-preview", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-2.5-flash"]:
+            for model in ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-flash-lite-latest", "gemini-2.5-flash", "gemini-3-flash-preview"]:
                 try:
                     url = f"{GEMINI_API_BASE}/models/{model}:generateContent?key={{key}}"
                     resp = self._post(url, payload, timeout=30, quick=True)
@@ -699,20 +712,25 @@ class GeminiClient:
         plan_note = f"Arc note: {voiceover_plan}\n" if voiceover_plan else ""
         beat_note = f"Beat {segment_num} of {total_segments}. " if (segment_num and total_segments) else ""
 
-        # Concise inline direction prevents Gemini 3.8 TTS from reading multi-paragraph brackets aloud
+        # Concise inline direction prevents Gemini 3.8 TTS from inserting theatrical pauses or reading instructions aloud
         short_style = {
-            "dramatic_whisper": "low intimate suspenseful documentary whisper",
-            "suspenseful_mystery": "calm tense investigative documentary narrator",
-            "energetic_storytelling": "crisp high-energy viral science narrator",
-            "deep_curiosity": "warm authoritative awe-inspiring documentary voice",
-            "bold_authority": "sharp confident investigative journalist",
-            "warm_storyteller": "warm engaging conversational documentary host",
-            "dark_revelation": "serious measured urgent investigative narrator",
-            "playful_wit": "bright sharp witty narrator",
-        }.get(vocal_tone or "", "crisp authoritative documentary narrator")
+            "dramatic_whisper": "low intimate gripping documentary narrator, crisp brisk cadence, minimal pauses",
+            "suspenseful_mystery": "tense investigative documentary narrator, crisp forward momentum, no long pauses",
+            "energetic_storytelling": "crisp high-energy viral science narrator, punchy brisk delivery",
+            "deep_curiosity": "warm authoritative awe-inspiring documentary voice, steady brisk flow",
+            "bold_authority": "sharp confident investigative journalist, crisp punchy headlines",
+            "warm_storyteller": "warm engaging documentary host, tight conversational pace",
+            "dark_revelation": "serious measured urgent investigative narrator, tight controlled cadence",
+            "playful_wit": "bright sharp witty narrator, crisp snappy pacing",
+        }.get(vocal_tone or "", "crisp authoritative documentary narrator, tight pacing")
 
         word_count = max(1, len(text.split()))
-        max_expected_s = max(13.5, word_count * 0.80 + 3.0)
+        is_long_form = bool(total_segments and total_segments >= 10)
+        # Tight guard: Shorts (~2.2-3.2 words/s) reject slow 15s AI hallucinations; Longs allow natural breathing room
+        if is_long_form:
+            max_expected_s = max(10.0, word_count * 0.56 + 2.5)
+        else:
+            max_expected_s = min(10.8, max(5.8, word_count * 0.48 + 1.8))
 
         def _estimate_audio_secs(raw_audio: bytes, mime: str) -> float:
             if raw_audio.startswith(b"RIFF") and len(raw_audio) > 44:

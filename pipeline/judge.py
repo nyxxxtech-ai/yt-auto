@@ -83,16 +83,17 @@ def upload_file_to_gemini(filepath: str, api_key: str) -> dict:
     
     upload_path = filepath
     temp_proxy = None
-    if file_size > 18 * 1024 * 1024:
+    if file_size > 35 * 1024 * 1024:
         temp_proxy = filepath.replace(".mp4", "_review_proxy.mp4")
         try:
-            print(f"[JudgeAI] Video size ({file_size / (1024*1024):.1f} MB) exceeds 18MB. Encoding lightweight review proxy...")
+            print(f"[JudgeAI] Video size ({file_size / (1024*1024):.1f} MB) exceeds 35MB. Encoding lightweight review proxy...")
             import subprocess
             subprocess.run([
                 "ffmpeg", "-y", "-threads", "2", "-i", filepath,
-                "-vf", "scale=-2:720", "-c:v", "libx264", "-crf", "28", "-preset", "ultrafast",
+                "-vf", "scale=-2:720", "-c:v", "libx264", "-crf", "28", "-preset", "superfast",
+                "-x264-params", "rc-lookahead=8:ref=1:bframes=0",
                 "-c:a", "aac", "-b:a", "64k", "-threads", "2", temp_proxy
-            ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=45)
+            ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=90)
             if os.path.exists(temp_proxy) and os.path.getsize(temp_proxy) > 1000:
                 upload_path = temp_proxy
                 file_size = os.path.getsize(upload_path)
@@ -253,8 +254,8 @@ class JudgeClient:
                     ss = max(0.5, min(b_dur - 0.5, b_dur * 0.5))
                 except Exception:
                     ss = 1.0
-                cmd = ["ffmpeg", "-y", "-ss", f"{ss:.2f}", "-i", broll_file, "-vf", "scale=-2:720", "-vframes", "1", "-q:v", "2", out_frame]
-                subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
+                cmd = ["ffmpeg", "-y", "-threads", "2", "-ss", f"{ss:.2f}", "-i", broll_file, "-vf", "scale=-2:720", "-vframes", "1", "-q:v", "2", out_frame]
+                subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=25)
                 if os.path.exists(out_frame) and os.path.getsize(out_frame) > 1000:
                     extracted = True
 
@@ -265,8 +266,8 @@ class JudgeClient:
 
             if not extracted:
                 ss = idx * seg_dur + seg_dur * 0.5
-                cmd = ["ffmpeg", "-y", "-ss", f"{ss:.2f}", "-i", video_path, "-vf", "scale=-2:720", "-vframes", "1", "-q:v", "2", out_frame]
-                subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
+                cmd = ["ffmpeg", "-y", "-threads", "2", "-ss", f"{ss:.2f}", "-i", video_path, "-vf", "scale=-2:720", "-vframes", "1", "-q:v", "2", out_frame]
+                subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=25)
                 if os.path.exists(out_frame) and os.path.getsize(out_frame) > 1000:
                     extracted = True
 
@@ -401,6 +402,7 @@ CRITICAL REJECTION RULES (Mark mismatch_detected=true or slop_detected=true if v
 8. TALKING HEADS: Strictly reject vloggers, facecams, or podcast hosts.
 9. BAKED-IN SUBTITLES & WATERMARKS: Strictly reject any source footage that has pre-existing English subtitles, hardcoded caption banners, news channel ticker bars, or creator watermark text burned into the video frame.
 10. SCREENSHOTS & SOFTWARE UI: Strictly reject web browser screenshots, cookie consent popups, website dialog banners, computer desktop windows, Google Maps screengrabs, phone UI screenshots, or software code windows. Visuals must be real, physical, cinematic footage or authentic physical photographs of real-world objects, places, or machinery!
+11. BIOLOGY/POLLEN IN QUANTUM & PIXELATED THUMBNAILS: If Video Title is physics, quantum mechanics, optics, lasers, electronics, or engineering, strictly REJECT botanical pollen-grain/spore SEM micrographs or biological cells; also strictly REJECT heavily pixelated/blurry low-res upscaled photos or over-the-shoulder human backs obscuring the laboratory apparatus.
 
 Return JSON ONLY:
 {{
@@ -417,14 +419,17 @@ Return JSON ONLY:
                 }
                 resp = None
                 for seg_model in list(dict.fromkeys([
-                    GEMINI_FLASH, GEMINI_FLASH_BACKUP, "gemini-3.5-flash-lite",
-                    "gemini-3.1-flash-lite", "gemini-flash-lite-latest",
+                    "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-flash-lite-latest",
+                    GEMINI_FLASH_BACKUP, GEMINI_FLASH,
                 ])):
                     url = f"{self.base_url}/models/{seg_model}:generateContent?key={{key}}"
-                    cand_resp = _post_with_rotation(url, payload, timeout=25)
-                    if cand_resp and cand_resp.status_code == 200:
-                        resp = cand_resp
-                        break
+                    try:
+                        cand_resp = _post_with_rotation(url, payload, timeout=25)
+                        if cand_resp and cand_resp.status_code == 200:
+                            resp = cand_resp
+                            break
+                    except Exception:
+                        continue
 
                 if resp and resp.status_code == 200:
                     cand = resp.json().get("candidates", [{}])[0]
@@ -644,8 +649,8 @@ Please watch the video and evaluate it against these rubrics:
    - If ANY segment exhibits these irrelevant visual substitutions, score MUST be <= 65 and status="REJECTED".
 10. **STRICT BAN ON SCREENSHOTS & SOFTWARE UI (CRITICAL)**:
     - YouTube Shorts must display cinematic real-world footage or physical objects.
-    - STRICTLY REJECT ANY video containing computer desktop screencasts, web browser tabs, cookie consent dialog banners, Google Maps routes, or phone UI screenshots.
-    - If ANY segment displays a software window, browser dialog, or UI screenshot, score MUST be <= 65 and status="REJECTED".
+    - STRICTLY REJECT ANY video containing computer desktop screencasts, web browser tabs, cookie consent dialog banners, Google Maps routes, letterboxed/black-bar slides, >50% blank interior painted walls, generic spinning blue bokeh animations, or biology/pollen micrographs misplaced in physics stories.
+    - If ANY segment displays a software window, browser dialog, blank wall, heavy black bars, or UI screenshot, score MUST be <= 65 and status="REJECTED".
 11. **DOPAMINE ADDICTION LOOP & NARRATIVE TENSION (CRITICAL)**:
     - **High Stakes (Segment 1)**: Must establish immediate consequence, peril, or active physical fact (NO passive lecturing, NO "Did you know?", NO rhetorical questions).
     - **The Headfake / Prediction Error (Middle Segments)**: Must contain an active expectation subversion ("You'd think X, but the reality is Y", or showing where obvious theories failed) to prevent mid-video drop-off.
@@ -668,12 +673,12 @@ Output strictly valid JSON with this exact schema:
             
             # 4. Generate Review Content (Production Flash models only)
             models_to_try = list(dict.fromkeys([
-                GEMINI_FLASH,
-                GEMINI_FLASH_BACKUP,
-                GEMINI_PRO,
                 "gemini-3.5-flash-lite",
                 "gemini-3.1-flash-lite",
                 "gemini-flash-lite-latest",
+                GEMINI_FLASH_BACKUP,
+                GEMINI_FLASH,
+                GEMINI_PRO,
             ]))
             response = None
             model_success = False

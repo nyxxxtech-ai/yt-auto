@@ -208,11 +208,12 @@ def generate_audio(script: dict) -> list[str]:
 
     kokoro_voice = pick_voice(KOKORO_VOICES, "kokoro")
 
-    # Micro-cadence jitter (0.98x - 1.03x) to break static timing signatures
-    cadence_speed = round(random.choice([0.98, 1.00, 1.02, 1.03]), 2)
-    vocal_tone = script.get("vocal_tone") or random.choice(["energetic_storytelling", "suspenseful_mystery", "dark_revelation", "bold_authority"])
-
     segments = script["segments"]
+
+    # Keep natural un-stretched synthesis (no robotic FFmpeg atempo warble); tighten via internal silence removal
+    cadence_speed = 1.00
+    edge_rate_pct = 6 if len(segments) < 10 else 3
+    vocal_tone = script.get("vocal_tone") or random.choice(["energetic_storytelling", "suspenseful_mystery", "dark_revelation", "bold_authority"])
 
     print(f"[TTS] Channel [{channel_niche.upper()}] | Voice: '{gemini_voice}' (Kokoro: '{kokoro_voice}') | Cadence: {cadence_speed:.2f}x | Tone: '{vocal_tone}'")
     audio_files = []
@@ -262,10 +263,12 @@ def generate_audio(script: dict) -> list[str]:
                     wf.setframerate(24000)
                     wf.writeframes(audio_bytes)
             print(f"[TTS] Segment {seg_id} generated via Gemini TTS ({gemini_voice}).")
-            max_seg_s = max(14.0, len(seg.get("narration", "").split()) * 0.85 + 3.0)
+            w_cnt = len(seg.get("narration", "").split())
+            is_long_seg = len(segments) >= 10
+            max_seg_s = max(10.0, w_cnt * 0.56 + 2.5) if is_long_seg else min(10.8, max(5.8, w_cnt * 0.48 + 1.8))
             actual_s = get_wav_duration(out_path)
             if actual_s > max_seg_s:
-                print(f"[TTS] Segment {seg_id} anomalous duration ({actual_s:.1f}s > {max_seg_s:.1f}s). Switching to Edge-TTS for 100% clean narration.")
+                print(f"[TTS] Segment {seg_id} anomalous duration ({actual_s:.1f}s > {max_seg_s:.1f}s for {w_cnt}w). Switching to Edge-TTS/Kokoro for tight pacing.")
                 gemini_success = False
                 break
 
@@ -294,8 +297,7 @@ def generate_audio(script: dict) -> list[str]:
         # Pass 3: High-Quality Edge-TTS Neural Voice for ENTIRE video
         edge_success = False
         if not kokoro_success:
-            rate_pct = int(round((cadence_speed - 1.0) * 100))
-            rate_str = f"+{rate_pct}%" if rate_pct >= 0 else f"{rate_pct}%"
+            rate_str = f"+{edge_rate_pct}%"
             print(f"[TTS] Synthesizing ALL {len(segments)} segments with Edge-TTS ({edge_voice} @ {rate_str}) for 100% uniform voice consistency...")
             edge_success = True
             try:
@@ -364,18 +366,18 @@ def generate_audio(script: dict) -> list[str]:
             try:
                 mastered_path = f"output/temp_master_{seg_id}.wav"
                 af_parts = [
-                    "silenceremove=start_periods=1:start_duration=0.02:start_threshold=-42dB",
+                    "silenceremove=start_periods=1:start_duration=0.015:start_threshold=-38dB",
                     "areverse",
-                    "silenceremove=start_periods=1:start_duration=0.02:start_threshold=-42dB",
+                    "silenceremove=start_periods=1:start_duration=0.015:start_threshold=-38dB",
                     "areverse",
+                    "silenceremove=stop_periods=-1:stop_duration=0.12:stop_threshold=-34dB",
                     "highpass=f=85",
-                    "equalizer=f=180:width_type=h:width=110:g=2.0",
-                    "equalizer=f=3800:width_type=h:width=1600:g=2.2",
-                    "acompressor=threshold=-17dB:ratio=2.5:attack=10:release=120",
+                    "equalizer=f=195:width_type=h:width=110:g=2.0",
+                    "equalizer=f=340:width_type=h:width=160:g=-2.0",
+                    "equalizer=f=3200:width_type=h:width=1500:g=2.8",
+                    "acompressor=threshold=-18dB:ratio=2.2:attack=10:release=140",
+                    "apad=pad_dur=0.03",
                 ]
-                if abs(cadence_speed - 1.0) > 0.005:
-                    af_parts.append(f"atempo={cadence_speed:.3f}")
-                af_parts.append("apad=pad_dur=0.05")
                 subprocess.run(
                     ["ffmpeg", "-y", "-threads", "2", "-i", out_path, "-af", ",".join(af_parts), "-ac", "1", "-ar", "24000", mastered_path],
                     capture_output=True, check=True

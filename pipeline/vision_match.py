@@ -49,9 +49,54 @@ def _heuristic_frame_check(frames: list[bytes], topic: str = "", narration: str 
             if (mean_lum > 205.0 and std_lum < 35.0) or float(np.mean(arr > 225)) > 0.55:
                 return False, f"Heuristic reject: Blank white slide/screen in frame {idx} (mean={mean_lum:.1f}, frac_white={np.mean(arr>225):.2f})"
 
-            # 3. Murky low-contrast dark frame (e.g. empty night-vision vegetation) when focal animal described
+            # 2b. True digital top/bottom letterbox or left/right pillarbox borders (>11% pure flat black border, avoid dark studio scenes)
+            h_f, w_f = arr.shape
+            if h_f >= 120 and w_f >= 120:
+                bh = max(12, int(h_f * 0.11))
+                bw = max(12, int(w_f * 0.11))
+                top_strip, bot_strip = arr[:bh, :], arr[-bh:, :]
+                left_strip, right_strip = arr[:, :bw], arr[:, -bw:]
+                if (float(top_strip.mean()) < 6.5 and float(top_strip.std()) < 2.2) and (
+                    float(bot_strip.mean()) < 6.5 and float(bot_strip.std()) < 2.2
+                ):
+                    return False, f"Heuristic reject: Horizontal letterbox black bars in frame {idx}"
+                if (float(left_strip.mean()) < 6.5 and float(left_strip.std()) < 2.2) and (
+                    float(right_strip.mean()) < 6.5 and float(right_strip.std()) < 2.2
+                ):
+                    return False, f"Heuristic reject: Vertical pillarbox black bars in frame {idx}"
+
+            # 2c. Blank textureless painted wall / flat empty background (>62% dead grid cells)
+            if mean_lum > 48.0 and h_f >= 160 and w_f >= 160:
+                gy = np.abs(np.diff(arr.astype(np.int16), axis=0))[:, :-1]
+                gx = np.abs(np.diff(arr.astype(np.int16), axis=1))[:-1, :]
+                grad = gx + gy
+                gh, gw = grad.shape
+                bh_g, bw_g = gh // 8, gw // 8
+                if bh_g >= 8 and bw_g >= 8:
+                    flat_blocks = 0
+                    total_blocks = 64
+                    for r_i in range(8):
+                        for c_i in range(8):
+                            blk = grad[r_i * bh_g:(r_i + 1) * bh_g, c_i * bw_g:(c_i + 1) * bw_g]
+                            lum_blk = arr[r_i * bh_g:(r_i + 1) * bh_g, c_i * bw_g:(c_i + 1) * bw_g]
+                            if float(blk.mean()) < 5.5 and float(lum_blk.std()) < 8.5:
+                                flat_blocks += 1
+                    if flat_blocks / total_blocks >= 0.62:
+                        return False, f"Heuristic reject: Blank/featureless background wall in frame {idx} ({flat_blocks}/64 flat blocks)"
+
+            # 3. Murky low-contrast dark frame & out-of-focus dark sludge rejection
             p10, p90 = float(np.percentile(arr, 10)), float(np.percentile(arr, 90))
             contrast = p90 - p10
+            if h_f >= 120 and w_f >= 120:
+                c_arr = arr[int(h_f * 0.15):int(h_f * 0.85), int(w_f * 0.15):int(w_f * 0.85)].astype(np.float32)
+                lap = np.abs(
+                    4.0 * c_arr[1:-1, 1:-1] - c_arr[:-2, 1:-1] - c_arr[2:, 1:-1] - c_arr[1:-1, :-2] - c_arr[1:-1, 2:]
+                ).mean()
+                dark_frac = float(np.mean(arr < 36))
+                if dark_frac > 0.66 and float(lap) < 5.0 and mean_lum < 60.0:
+                    return False, f"Heuristic reject: Dark out-of-focus sludge in frame {idx} (dark={dark_frac:.2f}, lap={lap:.2f})"
+                if float(lap) < 2.2:
+                    return False, f"Heuristic reject: Severely blurry/low-detail frame {idx} (lap={lap:.2f})"
             if is_wildlife and contrast < 40.0 and mean_lum < 80.0:
                 return False, f"Heuristic reject: Murky low-contrast empty frame {idx} (contrast={contrast:.1f}) for wildlife topic"
 
@@ -102,26 +147,23 @@ def _parse_vision_json(raw: str) -> dict:
         res["is_valid"] = m_valid.group(1).lower() == "true"
     return res
 
-def vision_rank_broll(
+def vision_rank_broll_detailed(
     thumbnails: list[bytes],
     narration: str,
     query: str,
     topic: str = "",
-) -> tuple[int | None, bool]:
+) -> tuple[int | None, bool | None, list[int]]:
     """
-    Scores candidate B-roll thumbnails against the EXACT narration sentence and video topic.
-    Ranks candidates by semantic fit, not first-provider wins.
-    Returns (best_index, match_found).
-    Strict zero-score rejection on cosplayers, car showrooms, modern dancers, plush toys, crypto screens,
-    and unrelated terrestrial analogies (factories, foundries, sunsets, offices) on space/nature topics.
+    Scores candidate B-roll thumbnails against narration & topic and returns
+    (best_index, match_found, candidate_scores).
     """
     if not thumbnails:
-        return None, False
+        return None, False, []
 
     import os
     if os.environ.get("BYPASS_VISION_MATCH") == "1":
         print("[VisionMatch] Bypassing Vision Match (BYPASS_VISION_MATCH=1). Accepting index 0.")
-        return 0, True
+        return 0, True, [90] + [70] * (len(thumbnails) - 1)
 
     # Build the strict matching prompt with airtight zero-score banlist
     topic_header = f"VIDEO TOPIC: \"{topic}\"\n" if topic else ""
@@ -156,6 +198,7 @@ def vision_rank_broll(
         f"   - ANY candidate showing crypto trading charts, candlestick charts, stock tickers, or day-trading screens when narration is about nature, wildlife, geography, biology, space, or history.\n"
         f"   - ANY candidate showing generic VJ party particle loops, EDM tunnel visualizers, neon DJ background loops, disco/rave graphics, or abstract motion graphics lacking physical real-world relevance.\n"
         f"   - FULL-SCREEN SLIDES & TUTORIALS: Reject pure PowerPoint presentation slides, software tutorials, or pure text documents. NOTE: YouTube candidate thumbnails often feature title text or headlines overlaid on genuine video footage. DO NOT zero-score reject a candidate thumbnail solely because of overlaid title lettering if the underlying visual represents the subject!\n"
+        f"   - BIOLOGY / POLLEN IN PHYSICS & ENGINEERING: If the topic is quantum mechanics, physics, optics, lasers, semiconductors, or engineering (NOT botany, flowers, or microbiology), ZERO-SCORE REJECT electron micrographs (SEM) showing spiky biological pollen grains, plant spores, algae/diatoms, fungal cells, or insects.\n"
         f"   - TALKING HEADS: Reject candidates where a vlogger/podcaster/interview facecam fills the screen talking directly to camera with no documentary B-roll content.\n"
         f"   - ANY candidate showing animated channel intro stingers, opening bumper logos, or 'like & subscribe' graphics.\n"
         f"   - ANY candidate showing generic corporate stock models, smiling office workers, generic handshakes, modern boardroom meetings, or staged actors when discussing science, history, nature, or engineering.\n"
@@ -218,55 +261,67 @@ def vision_rank_broll(
 
     if resp is None or resp.status_code != 200:
         print(f"[VisionMatch] Vision API unavailable ({last_err}). Signaling api_unavailable (None, None).")
-        return None, None
+        return None, None, []
 
     try:
         cand = resp.json().get("candidates", [{}])[0]
         raw = cand.get("content", {}).get("parts", [{}])[0].get("text", "")
         if not raw:
-            return None, False
+            return None, False, []
         data = _parse_vision_json(raw)
 
         idx        = data.get("best_index")
         found      = bool(data.get("match_found", False))
         confidence = int(data.get("confidence", 0))
         scores     = data.get("candidate_scores", [])
+        norm_scores = [int(s) if isinstance(s, (int, float)) else 0 for s in (scores if isinstance(scores, list) else [])]
         reason     = data.get("reject_reason", "")
 
-        if isinstance(scores, list) and scores:
-            print(f"[VisionMatch] Candidate scores: {scores}")
+        if norm_scores:
+            print(f"[VisionMatch] Candidate scores: {norm_scores}")
         if reason:
             print(f"[VisionMatch] Note: {reason} (confidence={confidence})")
 
         # Find highest scoring candidate with score >= 70 from candidate_scores list
         best_candidate_idx = None
         highest_score = 0
-        if isinstance(scores, list) and len(scores) > 0:
-            for s_idx, score in enumerate(scores):
+        if norm_scores:
+            for s_idx, score in enumerate(norm_scores):
                 if s_idx >= len(thumbnails):
                     break
-                if isinstance(score, (int, float)) and score >= 70 and score > highest_score:
+                if score >= 70 and score > highest_score:
                     highest_score = score
                     best_candidate_idx = s_idx
 
         if best_candidate_idx is not None:
             quality = "flawless" if highest_score >= 85 else "strong"
             print(f"[VisionMatch] Accepted {quality} index {best_candidate_idx} (score={highest_score})")
-            return best_candidate_idx, True
+            return best_candidate_idx, True, norm_scores
 
         # Check model's best_index if confidence is valid
         if found and isinstance(idx, int) and 0 <= idx < len(thumbnails) and confidence >= 70:
             quality = "flawless" if confidence >= 85 else "strong"
             print(f"[VisionMatch] Accepted {quality} index {idx} (confidence={confidence})")
-            return idx, True
+            return idx, True, norm_scores
 
         # ABSOLUTE REJECTION: Do NOT force Candidate 0 if all candidates score < 70
-        print(f"[VisionMatch] All candidate scores below 70 (scores={scores}). Strictly rejecting batch to force authentic archival/synthesis fallback.")
-        return None, False
+        print(f"[VisionMatch] All candidate scores below 70 (scores={norm_scores}). Strictly rejecting batch to force authentic archival/synthesis fallback.")
+        return None, False, norm_scores
 
     except Exception as e:
         print(f"[VisionMatch] Vision JSON parse note: {e}. Strictly rejecting batch to force authentic fallback.")
-        return None, False
+        return None, False, []
+
+
+def vision_rank_broll(
+    thumbnails: list[bytes],
+    narration: str,
+    query: str,
+    topic: str = "",
+) -> tuple[int | None, bool | None]:
+    """Backwards-compatible wrapper returning (best_index, match_found)."""
+    best_idx, match_found, _ = vision_rank_broll_detailed(thumbnails, narration, query, topic=topic)
+    return best_idx, match_found
 
 
 def verify_video_frames(
@@ -331,8 +386,8 @@ def verify_video_frames(
         f"    Reject 1940s-1950s grainy black-and-white public service announcements, vintage home movies, or monochrome cartoons unless the topic is explicitly vintage 20th-century history.\n"
         f"24. CAMERA FLOOR TILT / EMPTY GROUND OR TURF (MANDATORY REJECT -> is_valid=false):\n"
         f"    Reject frames that primarily depict blurry grass, artificial turf, floor tiles, asphalt, or camera tilting down toward the ground without the key subject clearly visible.\n"
-        f"25. CLASSROOM BIOLOGY MICROSCOPES IN QUANTUM & ASTROPHYSICS (MANDATORY REJECT -> is_valid=false):\n"
-        f"    If topic is quantum mechanics, photons, interferometers, laser physics, or astrophysics, STRICTLY REJECT basic optical/light microscopes with rotating objective turrets, glass slides, and hand-focus knobs. (Note: Scanning electron microscopes SEM/TEM, scanning tunneling microscopes STM, laser optical tables, and cryostat chambers ARE VALID).\n"
+        f"25. CLASSROOM BIOLOGY MICROSCOPES & POLLEN IN QUANTUM/PHYSICS (MANDATORY REJECT -> is_valid=false):\n"
+        f"    If topic is quantum mechanics, photons, interferometers, laser physics, semiconductors, or astrophysics, STRICTLY REJECT basic light microscopes AND STRICTLY REJECT botanical SEM micrographs of spiky pollen grains, plant spores, diatoms, or biological cells even if labeled 'scanning electron microscope'! (Laser optical tables, vacuum ion chambers, cryostats, and silicon/circuit SEM ARE VALID).\n"
         f"26. SPEED / BULLET METAPHOR LEAKS IN WILDLIFE (MANDATORY REJECT -> is_valid=false):\n"
         f"    If narration uses speed metaphors like 'faster than a bullet', 'hits like lightning', or 'explodes like a bomb' to describe an animal or insect, STRICTLY REJECT literal bullets, ammunition, gun ranges, artillery, or weather lightning! The footage MUST show the actual organism in high-speed macro motion.\n"
         f"27. CHEAP 3D CAD SCHEMATICS & WIREFRAME RENDERS (MANDATORY REJECT -> is_valid=false):\n"

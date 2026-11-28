@@ -359,9 +359,16 @@ class MultiPlatformVideoHarvester:
             if profile.entity_category in ["archival_history", "historical_anomaly", "military_tech", "engineering", "physics_science"]:
                 tasks.append(executor.submit(self.search_archive, profile.anchor_entity, 4))
 
-            # 2. Web video platforms (Secondary)
-            tasks.append(executor.submit(self.search_youtube, q_authority, 5))
-            tasks.append(executor.submit(self.search_youtube, q_primary, 4))
+            # 2. Web video platforms (Secondary - skip YouTube queries once runner transport is blocked)
+            yt_blocked = False
+            try:
+                from pipeline.phase4_broll import is_youtube_dl_disabled
+                yt_blocked = is_youtube_dl_disabled()
+            except Exception:
+                yt_blocked = False
+            if not yt_blocked:
+                tasks.append(executor.submit(self.search_youtube, q_authority, 5))
+                tasks.append(executor.submit(self.search_youtube, q_primary, 4))
             tasks.append(executor.submit(self.search_reddit, q_reddit, 4))
             if profile.entity_category in ["viral_eyewitness", "cryptid_anomaly"]:
                 tasks.append(executor.submit(self.search_tiktok, profile.anchor_entity, 3))

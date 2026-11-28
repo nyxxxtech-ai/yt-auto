@@ -6,6 +6,25 @@ import random
 import requests
 
 _REJECTED_WIKI_IMAGE_URLS: set[str] = set()
+_YOUTUBE_DL_CONSECUTIVE_FAILS: int = 0
+_YOUTUBE_DL_DISABLED: bool = False
+
+
+def is_youtube_dl_disabled() -> bool:
+    """True once runner transport fails consecutively so B-roll pivots straight to direct archives."""
+    return _YOUTUBE_DL_DISABLED
+
+
+def _note_youtube_result(transport_worked: bool) -> None:
+    global _YOUTUBE_DL_CONSECUTIVE_FAILS, _YOUTUBE_DL_DISABLED
+    if transport_worked:
+        _YOUTUBE_DL_CONSECUTIVE_FAILS = 0
+        _YOUTUBE_DL_DISABLED = False
+        return
+    _YOUTUBE_DL_CONSECUTIVE_FAILS += 1
+    if _YOUTUBE_DL_CONSECUTIVE_FAILS >= 2 and not _YOUTUBE_DL_DISABLED:
+        _YOUTUBE_DL_DISABLED = True
+        print("[B-roll] YouTube transport blocked on this runner (>=2 clean failures); pivoting remaining segments to Pexels/Pixabay/Wikimedia/Archive.")
 
 BANNED_IMAGE_PATTERNS = [
     "diagram", "drawing", "chart", "graph", "formula", "symbol", "icon", "logo", "flag",
@@ -33,6 +52,10 @@ def _validate_and_normalize_image(img_path: str) -> bool:
         with Image.open(img_path) as im:
             im = im.convert("RGB")
             w, h = im.size
+            # Reject tiny thumbnails that pixelate heavily when scaled up or punched into 1080p/1920p
+            if max(w, h) < 720 or min(w, h) < 420:
+                print(f"[B-roll] Image rejected as too low-resolution ({w}x{h} < 720px).")
+                return False
             if max(w, h) > 2560:
                 scale = 2560 / max(w, h)
                 im = im.resize((int(w * scale), int(h * scale)), Image.Resampling.LANCZOS)
@@ -1622,6 +1645,8 @@ def _download_video_robust(
 
         # 2. YouTube video download with multi-window sampling and frame verification
         if is_youtube:
+            if _YOUTUBE_DL_DISABLED:
+                return False
             print(f"[B-roll] Downloading YouTube authentic video slice for segment {segment_index}: {url}...")
             ytdlp_bin_cmd = _get_ytdlp_bin()
             temp_full = f"output/yt_full_temp_{segment_index}.mp4"
@@ -1629,24 +1654,26 @@ def _download_video_robust(
                 try: os.remove(temp_full)
                 except Exception: pass
 
+            # Prefer WARP SOCKS5 (40000); skip Privoxy (8118) when 40000 exists because Privoxy throws HTTP 503 on googlevideo range requests.
             proxy_args = []
             try:
                 import socket
-                proxy_candidates = [
-                    (8118, os.environ.get("WARP_HTTP_PROXY", "http://127.0.0.1:8118")),
-                    (40000, os.environ.get("WARP_SOCKS_PROXY", "socks5h://127.0.0.1:40000")),
-                ]
-                for p_port, p_url in proxy_candidates:
+                warp_sock_ok = False
+                with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+                    s.settimeout(0.4)
+                    if s.connect_ex(("127.0.0.1", 40000)) == 0:
+                        proxy_args = ["--proxy", os.environ.get("WARP_SOCKS_PROXY", "socks5h://127.0.0.1:40000")]
+                        warp_sock_ok = True
+                if not warp_sock_ok:
                     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
                         s.settimeout(0.4)
-                        if s.connect_ex(("127.0.0.1", p_port)) == 0:
-                            proxy_args = ["--proxy", p_url]
-                            break
+                        if s.connect_ex(("127.0.0.1", 8118)) == 0:
+                            proxy_args = ["--proxy", os.environ.get("WARP_HTTP_PROXY", "http://127.0.0.1:8118")]
             except Exception:
                 pass
 
             js_args = ["--js-runtimes", "node"]
-            client_options = ["android,web,mweb", "web", "android"]
+            client_options = ["android,web", "web"]
             format_selector = "bestvideo[ext=mp4][height<=720]/best[ext=mp4][height<=720]/bestvideo[height<=720]/best[height<=720]/best"
 
             if duration_secs >= 60.0:
@@ -1668,13 +1695,14 @@ def _download_video_robust(
                 candidate_starts = [15.0, 35.0]
 
             yt_start_time = time.monotonic()
+            any_transport_worked = False
             for client_str in client_options:
-                if time.monotonic() - yt_start_time > 55.0:
-                    print(f"[B-roll] YouTube download budget (55s) reached for {url[:50]}. Aborting.")
+                if time.monotonic() - yt_start_time > 22.0:
+                    print(f"[B-roll] YouTube download budget (22s) reached for {url[:50]}. Aborting.")
                     break
                 transport_worked = False
                 for target_start in candidate_starts:
-                    if time.monotonic() - yt_start_time > 55.0:
+                    if time.monotonic() - yt_start_time > 22.0:
                         break
                     target_end = int(target_start + slice_dur + 2)
                     if os.path.exists(temp_full):
@@ -1687,14 +1715,15 @@ def _download_video_robust(
                         "--download-sections", f"*{int(target_start)}-{target_end}",
                         "--force-keyframes-at-cuts",
                         "--no-check-certificates",
-                        "--socket-timeout", "10",
+                        "--socket-timeout", "8",
                         "-o", temp_full,
                         url
                     ]
                     try:
-                        subprocess.run(cmd_dl_section, capture_output=True, text=True, timeout=22)
+                        subprocess.run(cmd_dl_section, capture_output=True, text=True, timeout=13)
                         if os.path.exists(temp_full) and os.path.getsize(temp_full) > 10_000:
                             transport_worked = True
+                            any_transport_worked = True
                             cmd_cut = [
                                 "ffmpeg", "-y", "-threads", "2",
                                 "-ss", "0.5",
@@ -1732,27 +1761,29 @@ def _download_video_robust(
                                     with open(f"output/broll_{segment_index}_credit.json", "w") as cf:
                                         json.dump(credit_data, cf, indent=2)
                                 except Exception: pass
+                                _note_youtube_result(True)
                                 return True
                     except Exception:
                         pass
 
-                # If transport already worked and all slices failed visual inspection, do NOT re-download whole video
-                if transport_worked or (time.monotonic() - yt_start_time > 40.0):
+                # If transport already worked and all slices failed visual inspection, or budget passed 14s, skip full-video download
+                if transport_worked or (time.monotonic() - yt_start_time > 14.0):
                     break
 
-                # Fallback: full download probe only if section download failed cleanly
+                # Fallback: full download probe only if section download failed cleanly early
                 try:
                     cmd_dl_full = ytdlp_bin_cmd + proxy_args + js_args + [
                         "--extractor-args", f"youtube:player_client={client_str}",
                         "--format", format_selector,
                         "--max-filesize", "35M",
                         "--no-check-certificates",
-                        "--socket-timeout", "10",
+                        "--socket-timeout", "8",
                         "-o", temp_full,
                         url
                     ]
-                    subprocess.run(cmd_dl_full, capture_output=True, text=True, timeout=25)
+                    subprocess.run(cmd_dl_full, capture_output=True, text=True, timeout=16)
                     if os.path.exists(temp_full) and os.path.getsize(temp_full) > 10_000:
+                        any_transport_worked = True
                         actual_dur = _get_video_duration(temp_full)
                         if actual_dur >= 60.0:
                             fallback_starts = [max(15.0, actual_dur * 0.25), max(25.0, actual_dur * 0.50)]
@@ -1800,12 +1831,14 @@ def _download_video_robust(
                                     with open(f"output/broll_{segment_index}_credit.json", "w") as cf:
                                         json.dump(credit_data, cf, indent=2)
                                 except Exception: pass
+                                _note_youtube_result(True)
                                 return True
                         try: os.remove(temp_full)
                         except Exception: pass
                         break
                 except Exception as e_yt:
                     print(f"[B-roll] YouTube download exception ({client_str}): {e_yt}")
+            _note_youtube_result(any_transport_worked)
             return False
 
         # 3. Direct HTTP/HTTPS Video stream (NASA, Archive.org, DVIDS, Wikimedia, Pexels, Pixabay)
@@ -2029,16 +2062,16 @@ def _image_to_ken_burns_video(
 
     fps    = 30
     frames = max(1, int(duration * fps))
-    pre_w = (int(w * 1.6) // 2) * 2
-    pre_h = (int(h * 1.6) // 2) * 2
+    pre_w = (int(w * 1.28) // 2) * 2
+    pre_h = (int(h * 1.28) // 2) * 2
     prescale = f"scale=trunc({pre_w}/2)*2:trunc({pre_h}/2)*2:force_original_aspect_ratio=increase,crop={pre_w}:{pre_h}"
     ease = f"0.5*(1-cos(PI*on/{frames}))"
 
     styles = [
-        f"{prescale},zoompan=z='1.0+0.18*{ease}':d={frames}:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s={w}x{h}:fps={fps}",
-        f"{prescale},zoompan=z='1.18-0.18*{ease}':d={frames}:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s={w}x{h}:fps={fps}",
-        f"{prescale},zoompan=z='1.14':d={frames}:x='iw/2-(iw/zoom/2)':y='(ih-ih/zoom)*(1-{ease})':s={w}x{h}:fps={fps}",
-        f"{prescale},zoompan=z='1.14':d={frames}:x='iw/2-(iw/zoom/2)':y='(ih-ih/zoom)*{ease}':s={w}x{h}:fps={fps}",
+        f"{prescale},zoompan=z='1.0+0.16*{ease}':d={frames}:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s={w}x{h}:fps={fps}",
+        f"{prescale},zoompan=z='1.16-0.16*{ease}':d={frames}:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s={w}x{h}:fps={fps}",
+        f"{prescale},zoompan=z='1.13':d={frames}:x='iw/2-(iw/zoom/2)':y='(ih-ih/zoom)*(1-{ease})':s={w}x{h}:fps={fps}",
+        f"{prescale},zoompan=z='1.13':d={frames}:x='(iw-iw/zoom)*{ease}':y='ih/2-(ih/zoom/2)':s={w}x{h}:fps={fps}",
     ]
     vf = random.choice(styles)
 
@@ -2102,8 +2135,17 @@ def _pollinations_image(query: str, img_path: str, w: int = 1080, h: int = 1920)
             if r.status_code == 200 and len(r.content) > 10_000:
                 with open(img_path, "wb") as f:
                     f.write(r.content)
+                # Strip Pollinations bottom watermark band before validation
+                try:
+                    from PIL import Image
+                    with Image.open(img_path) as im_p:
+                        im_p = im_p.convert("RGB")
+                        pw, ph = im_p.size
+                        im_p.crop((0, 0, pw, max(100, int(ph * 0.90)))).resize((pw, ph), Image.Resampling.LANCZOS).save(img_path, "JPEG", quality=95)
+                except Exception:
+                    pass
                 if _validate_and_normalize_image(img_path):
-                    print(f"[B-roll] 4K Pollinations {model} image download OK.")
+                    print(f"[B-roll] Watermark-free Pollinations {model} image download OK.")
                     return True
         except Exception as e:
             print(f"[B-roll] Pollinations {model} failed: {e}")
@@ -2436,25 +2478,20 @@ def _score_candidate(item: dict, query: str, target_duration: float = 8.0, topic
     height = item.get("height")
     res_score = 10.0
     url_str = str(item.get("video_url", "")).lower()
-    
-    if isinstance(width, (int, float)) and width > 0:
-        if width >= 3840:
+    w_num = float(width) if isinstance(width, (int, float)) and width > 0 else 0.0
+    h_num = float(height) if isinstance(height, (int, float)) and height > 0 else 0.0
+    max_dim = max(w_num, h_num)
+
+    if max_dim > 0.0:
+        # Judge HD tier by longest axis so native 1080x1920 vertical clips match 1920x1080 instead of penalized as sub-720p
+        if max_dim >= 3840:
             res_score = 40.0   # 4K Ultra HD top tier
-        elif width >= 1920:
-            res_score = 30.0   # 1080p Full HD
-        elif width >= 1280:
+        elif max_dim >= 1920:
+            res_score = 30.0   # 1080p Full HD (landscape or native vertical)
+        elif max_dim >= 1280:
             res_score = 15.0   # 720p HD
         else:
             res_score = -80.0  # Disqualify sub-720p blurry/grainy clips
-    elif isinstance(height, (int, float)) and height > 0:
-        if height >= 2160:
-            res_score = 40.0
-        elif height >= 1080:
-            res_score = 30.0
-        elif height >= 720:
-            res_score = 15.0
-        else:
-            res_score = -80.0
     else:
         if "4k" in url_str or "2160p" in url_str:
             res_score = 40.0
@@ -2601,19 +2638,25 @@ def _has_baked_text_ocr(frame_path: str) -> bool:
         }
 
         def run_ocr(crop_im, psm=6) -> str:
+            # Downscale oversized crops before OCR so 1-vCPU runners finish in ~0.3s instead of stalling
+            work_im = crop_im
+            if max(work_im.size) > 720:
+                work_im = work_im.copy()
+                work_im.thumbnail((720, 720))
             if has_pytesseract:
                 try:
                     cfg = f"--oem 1 --psm {psm} -l eng"
-                    return pytesseract.image_to_string(crop_im, config=cfg, timeout=3)
+                    return pytesseract.image_to_string(work_im, config=cfg, timeout=3)
                 except Exception:
                     pass
-            # CLI fallback using tesseract binary directly with a tempfile
+            # CLI fallback using tesseract binary directly with a tempfile & 1 thread
             with tempfile.NamedTemporaryFile(suffix='.jpg', delete=False) as tmp:
                 tpath = tmp.name
             try:
-                crop_im.save(tpath, "JPEG", quality=85)
+                work_im.save(tpath, "JPEG", quality=85)
                 cmd = ['tesseract', tpath, 'stdout', '--oem', '1', '--psm', str(psm), '-l', 'eng']
-                res = subprocess.run(cmd, capture_output=True, text=True, timeout=3)
+                env_ocr = {**os.environ, "OMP_THREAD_LIMIT": "1"}
+                res = subprocess.run(cmd, capture_output=True, text=True, timeout=4, env=env_ocr)
                 return res.stdout or ""
             except Exception:
                 return ""
@@ -2627,7 +2670,7 @@ def _has_baked_text_ocr(frame_path: str) -> bool:
         for f in frames:
             fw, fh = f.size
 
-            # 1. Full frame check
+            # 1. Full frame check (catches slides, documents, and large banners)
             full_text = run_ocr(f, psm=6).lower()
             if any(wm in full_text for wm in watermark_words):
                 return True
@@ -2635,36 +2678,11 @@ def _has_baked_text_ocr(frame_path: str) -> bool:
             slide_keywords = {"agenda", "summary", "conclusion", "presentation", "slide", "chapter", "overview", "bullet"}
             if any(sk in full_text for sk in slide_keywords) and len(words_full) >= 5:
                 return True
-            if len(words_full) >= 22:
-                # 22+ words across full frame indicates document, book page, or full lecture slide
+            if len(words_full) >= 20:
                 return True
 
-            top_crop = f.crop((0, 0, fw, int(fh * 0.25)))
-            mid_crop = f.crop((0, int(fh * 0.20), fw, int(fh * 0.80)))
-            bot_crop = f.crop((0, int(fh * 0.70), fw, fh))
-
-            # 2. Middle crop check for lecture / PowerPoint bullet points / text cards
-            mid_text = run_ocr(mid_crop, psm=6).lower()
-            mid_words = re.findall(r'\b[a-z]{3,}\b', mid_text)
-            if any(wm in mid_text for wm in watermark_words):
-                return True
-            if any(sk in mid_text for sk in slide_keywords) and len(mid_words) >= 6:
-                return True
-            if len(mid_words) >= 16:
-                # 16+ words in the middle 60% of frame -> presentation slide or text card
-                return True
-
-            # 3. Top and bottom strips for subtitles / creator banners / disclaimers
-            for crop in (top_crop, bot_crop):
-                crop_text = run_ocr(crop, psm=6).lower()
-                crop_words = re.findall(r'\b[a-z]{3,}\b', crop_text)
-                if any(wm in crop_text for wm in watermark_words):
-                    return True
-                if len(crop_words) >= 6:
-                    return True
-
-            # 4. Central/lower subtitle band check (detects hardcoded burned-in subtitles)
-            sub_crop = f.crop((int(fw * 0.10), int(fh * 0.35), int(fw * 0.90), int(fh * 0.85)))
+            # 2. Lower subtitle/watermark band check (skips redundant mid/top scans that repeat full_text)
+            sub_crop = f.crop((int(fw * 0.05), int(fh * 0.68), int(fw * 0.95), fh))
             sub_text = run_ocr(sub_crop, psm=6).lower()
             sub_words = re.findall(r'\b[a-z]{3,}\b', sub_text)
             if any(wm in sub_text for wm in watermark_words):
@@ -2719,12 +2737,11 @@ def _deep_inspect_video_frames(
     from PIL import Image
     import numpy as np, tempfile
 
-    # Sample 4 timestamps across duration: 15%, 40%, 65%, 88%
+    # Sample 3 timestamps across duration: 15%, 50%, 85% at 540p for fast CPU extraction & OCR
     sample_timestamps = [
         max(0.1, total_dur * 0.15),
-        max(0.3, total_dur * 0.40),
-        max(0.5, total_dur * 0.65),
-        max(0.7, min(total_dur - 0.2, total_dur * 0.88)),
+        max(0.3, total_dur * 0.50),
+        max(0.5, min(total_dur - 0.2, total_dur * 0.85)),
     ]
 
     temp_frames = []
@@ -2739,13 +2756,13 @@ def _deep_inspect_video_frames(
             cmd = [
                 "ffmpeg", "-y", "-threads", "2", "-ss", f"{ts:.3f}",
                 "-i", video_path,
-                "-vf", "scale=-2:720",
+                "-vf", "scale=-2:540",
                 "-vframes", "1",
                 "-q:v", "2",
                 frame_file
             ]
             try:
-                subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=40)
+                subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=25)
             except subprocess.TimeoutExpired:
                 return False, f"Frame extraction timed out at t={ts:.2f}s"
 
@@ -2758,37 +2775,45 @@ def _deep_inspect_video_frames(
             except Exception:
                 return False, f"Frame at t={ts:.2f}s corrupted"
 
-            # 1. Luminance and blank/murky screen checks
+            # 1. Fast luminance and blank/murky screen checks
             mean_lum = float(np.mean(gray))
             std_lum = float(np.std(gray))
             if mean_lum < 8.0 and std_lum < 8.0:
                 return False, f"Black screen detected at t={ts:.2f}s (mean={mean_lum:.1f}, std={std_lum:.1f})"
 
-            # Blank white slide / screen (e.g. tutorial canvas or white void with minor icon)
             frac_white = float(np.mean(gray > 225))
             if (mean_lum > 205.0 and std_lum < 35.0) or frac_white > 0.55:
                 return False, f"Blank white screen detected at t={ts:.2f}s (mean={mean_lum:.1f}, std={std_lum:.1f}, frac_white={frac_white:.2f})"
 
-            # Murky low-contrast dark frame (empty dark vegetation/weeds) when wildlife is described
             combined_text = f"{topic} {narration} {query}".lower()
-            is_wildlife = any(k in combined_text for k in [
-                "rat", "rodent", "beetle", "ant", "snake", "worm", "shark", "squid", "spider", "bird", "fish",
-                "animal", "mammal", "predator", "insect", "frog", "elephant", "hyena", "creature", "organism"
-            ])
+            is_wildlife = bool(re.search(
+                r"\b(?:rat|rodent|beetle|ant|ants|snake|worm|shark|squid|spider|bird|fish|"
+                r"animal|mammal|predator|insect|frog|elephant|hyena|creature|organism)\b",
+                combined_text,
+            ))
             p10, p90 = float(np.percentile(gray, 10)), float(np.percentile(gray, 90))
             contrast = p90 - p10
             if is_wildlife and contrast < 40.0 and mean_lum < 80.0:
                 return False, f"Murky low-contrast empty frame at t={ts:.2f}s (contrast={contrast:.1f}, mean={mean_lum:.1f}) for wildlife topic"
 
-            # 2. OCR text & slide check
-            if _has_baked_text_ocr(frame_file):
-                return False, f"Baked text / presentation slide detected at t={ts:.2f}s"
-
-            # Keep frame bytes for vision check
             with open(frame_file, "rb") as fh:
                 frame_bytes_list.append(fh.read())
 
-        # 3. Gemini Flash Vision check on representative frames (opener t=15%, t=40%, and t=65%)
+        # 2. Fast NumPy heuristic check BEFORE slow OCR (avoids tesseract on rejected bars/walls/blur)
+        try:
+            from pipeline.vision_match import _heuristic_frame_check
+            h_ok, h_reason = _heuristic_frame_check(frame_bytes_list, topic=topic, narration=narration, query=query)
+            if not h_ok:
+                return False, h_reason
+        except Exception:
+            pass
+
+        # 3. Lightweight OCR text & slide check on up to 2 representative frames
+        for ocr_idx, tf_path in enumerate(temp_frames[:2]):
+            if _has_baked_text_ocr(tf_path):
+                return False, f"Baked text / presentation slide detected in frame {ocr_idx}"
+
+        # 4. Gemini Flash Vision check on extracted frames
         if (narration or query) and len(frame_bytes_list) >= 2:
             try:
                 from pipeline.vision_match import verify_video_frames
@@ -2869,12 +2894,13 @@ def _maybe_extract_shot_b(
     query: str = "",
     narration: str = "",
     topic: str = "",
+    alt_queries: list[str] | None = None,
 ) -> None:
-    """Extracts secondary sub-shot output/broll_{i}_b.mp4 when duration > 4.2s."""
-    if duration <= 4.2:
+    """Extracts secondary sub-shot output/broll_{i}_b.mp4 when duration > 3.6s so cuts stay <= 3.5s."""
+    if duration <= 3.6:
         return
     b_out = f"output/broll_{segment_index}_b.mp4"
-    b_dur = round(max(2.1, duration * 0.48), 2)
+    b_dur = round(max(1.8, duration * 0.48), 2)
     if secondary_ready_paths:
         for sec_p in secondary_ready_paths:
             if sec_p and os.path.exists(sec_p) and os.path.getsize(sec_p) > 10_000:
@@ -2886,6 +2912,9 @@ def _maybe_extract_shot_b(
         for cand_idx, cand in enumerate(fallback_candidates[:2]):
             if budget_fn and budget_fn():
                 break
+            c_url_low = str(cand.get("video_url", "")).lower().split("?")[0]
+            if c_url_low.endswith((".webm", ".ogv")):
+                continue
             sec_tmp = f"output/temp_video_{segment_index}_b_{cand_idx}.mp4"
             try:
                 if _download_video_robust(
@@ -2906,11 +2935,40 @@ def _maybe_extract_shot_b(
                         os.remove(sec_tmp)
                     except Exception:
                         pass
-    total_dur = _get_video_duration_fast(primary_video_path)
-    if total_dur >= 18.0:
-        cut_offset = round(total_dur * 0.62, 2)
-        print(f"[B-roll] Extracting Shot B from 0.62*total_dur cut ({cut_offset:.2f}s / {total_dur:.2f}s)")
-        _image_to_ken_burns_video(primary_video_path, b_out, w, h, b_dur, niche=channel, start_offset=cut_offset)
+    is_vid_primary = os.path.splitext(primary_video_path)[1].lower() in (".mp4", ".webm", ".mov", ".mkv", ".ogv")
+    if is_vid_primary:
+        total_dur = _get_video_duration_fast(primary_video_path)
+        if total_dur >= 7.0:
+            cut_offset = round(min(max(2.5, total_dur - b_dur - 0.3), total_dur * 0.56), 2)
+            print(f"[B-roll] Extracting Shot B jump-cut at offset {cut_offset:.2f}s / {total_dur:.2f}s")
+            _image_to_ken_burns_video(primary_video_path, b_out, w, h, b_dur, niche=channel, start_offset=cut_offset)
+            if os.path.exists(b_out) and os.path.getsize(b_out) > 10_000:
+                return
+    else:
+        # Try fetching a distinct secondary archival angle photo if alt_queries provided & within budget
+        sec_img = f"output/broll_{segment_index}_b_src.jpg"
+        if alt_queries and not (budget_fn and budget_fn()):
+            for aq in alt_queries[1:3]:
+                if aq and _wikipedia_hd_image(aq, sec_img, used_urls=used_urls, topic=topic, narration=""):
+                    print(f"[B-roll] Secured alternate angle photo for Shot B ('{aq}').")
+                    _image_to_ken_burns_video(sec_img, b_out, w, h, b_dur, niche=channel)
+                    if os.path.exists(b_out) and os.path.getsize(b_out) > 10_000:
+                        return
+        # Deterministic detail zoom-cut on primary high-res image (upper/lower close crop so cut refreshes attention)
+        if os.path.exists(primary_video_path) and os.path.getsize(primary_video_path) > 10_000:
+            try:
+                from PIL import Image
+                with Image.open(primary_video_path) as im_src:
+                    im_src = im_src.convert("RGB")
+                    iw, ih = im_src.size
+                    cw_d, ch_d = max(200, int(iw * 0.68)), max(200, int(ih * 0.68))
+                    dx = int((iw - cw_d) * 0.5)
+                    dy = int((ih - ch_d) * 0.28)
+                    im_src.crop((dx, dy, dx + cw_d, dy + ch_d)).save(sec_img, "JPEG", quality=93)
+                print(f"[B-roll] Generating macro detail punch-in Shot B for seg {segment_index}")
+                _image_to_ken_burns_video(sec_img, b_out, w, h, b_dur, niche=channel)
+            except Exception:
+                pass
 
 
 def fetch_broll(query: str, format_type: str, segment_index: int, duration: float = 6.0, narration: str = "", alt_queries: list[str] | None = None, used_urls: set[str] | None = None, channel: str = "general", topic: str = "") -> str:
@@ -3107,7 +3165,9 @@ def _fetch_broll_core(query: str, format_type: str, segment_index: int, duration
             print(f"[B-roll] Source {source} query '{q}' failed: {e}")
         return []
 
-    sources = CHANNEL_SOURCE_PRIORITY.get(channel, CHANNEL_SOURCE_PRIORITY["general"])
+    sources = list(CHANNEL_SOURCE_PRIORITY.get(channel, CHANNEL_SOURCE_PRIORITY["general"]))
+    if _YOUTUBE_DL_DISABLED and "youtube" in sources:
+        sources = [s for s in sources if s != "youtube"]
     tasks = []
     for source in sources:
         for q in (queries_to_try[:3] if source == "youtube" else queries_to_try[:5]):
@@ -3123,7 +3183,8 @@ def _fetch_broll_core(query: str, format_type: str, segment_index: int, duration
 
     print(f"[B-roll] Segment {segment_index}: starting parallel candidate gathering with timeout={timeout}s for sources: {sources}...")
 
-    with ThreadPoolExecutor(max_workers=min(int(os.environ.get("BROLL_GATHER_WORKERS", "4")), len(tasks))) as executor:
+    executor = ThreadPoolExecutor(max_workers=min(int(os.environ.get("BROLL_GATHER_WORKERS", "4")), len(tasks)))
+    try:
         future_to_info = {}
         for source, q in tasks:
             f = executor.submit(run_source_query, source, q)
@@ -3154,6 +3215,12 @@ def _fetch_broll_core(query: str, format_type: str, segment_index: int, duration
                 print(f"[B-roll] Parallel gathering timed out after {timeout} seconds.")
             else:
                 print(f"[B-roll] Error during parallel gathering: {e}")
+    finally:
+        # Never block on hung yt-dlp worker threads after timeout expired
+        executor.shutdown(wait=False, cancel_futures=True)
+
+    # Guarantee post-gathering runway so thumbnail fetch + direct video downloads never starve right after gathering
+    deadline = max(deadline, time.monotonic() + 75.0)
 
     for src in sources:
         print(f"[B-roll] Source '{src}' returned {source_counts[src]} unique candidates.")
@@ -3176,7 +3243,9 @@ def _fetch_broll_core(query: str, format_type: str, segment_index: int, duration
     for c in candidates:
         c["_score"] = _score_candidate(c, query, target_duration=duration, topic=topic, channel=channel)
 
-    # Disqualify candidates that triggered domain bans or scored <= 0
+    # Disqualify candidates that triggered domain bans, disabled YouTube transport, or scored <= 0
+    if _YOUTUBE_DL_DISABLED:
+        candidates = [c for c in candidates if str(c.get("source", "")).lower() != "youtube"]
     candidates = [c for c in candidates if c.get("_score", 0.0) > 0.0]
 
     # Multi-platform diversity interleaving: guarantee top candidates include Reddit, Archive, Wikimedia, NASA alongside YouTube
@@ -3218,13 +3287,14 @@ def _fetch_broll_core(query: str, format_type: str, segment_index: int, duration
         ranking_str = ", ".join(f"{c.get('source', 'Unknown')} (score: {c.get('_score', 0.0):.1f})" for c in candidates)
         print(f"[B-roll] Top candidates after scoring: {ranking_str}")
 
-    # Run Gemini Vision matching on candidates
+    # Run Gemini Vision matching on candidates (parallel thumbnail fetch <= 10s so all 8 candidates rank cleanly)
     if candidates:
         print(f"[B-roll] Segment {segment_index}: Ranking {len(candidates)} candidates from: {', '.join(set(c.get('source', 'Unknown') for c in candidates))}…")
         thumbs = []
         valid_candidates = []
+        thumb_deadline = time.monotonic() + 18.0
         for idx, cand in enumerate(candidates):
-            if budget_exceeded():
+            if time.monotonic() > thumb_deadline:
                 break
             try:
                 t_url = cand["thumb_url"]
@@ -3233,7 +3303,7 @@ def _fetch_broll_core(query: str, format_type: str, segment_index: int, duration
                     "User-Agent": WIKIMEDIA_USER_AGENT if is_wiki_thumb else "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
                     "Accept": "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*"
                 }
-                r_thumb = requests.get(t_url, headers=headers, timeout=15)
+                r_thumb = requests.get(t_url, headers=headers, timeout=8)
                 r_thumb.raise_for_status()
                 from PIL import Image
                 import io
@@ -3246,18 +3316,37 @@ def _fetch_broll_core(query: str, format_type: str, segment_index: int, duration
 
         if valid_candidates:
             print(f"[B-roll] Segment {segment_index}: Ranking {len(valid_candidates)} candidates from: {', '.join(set(c.get('source', 'Unknown') for c in valid_candidates))}…")
-            from pipeline.vision_match import vision_rank_broll
-            best_idx, match_found = vision_rank_broll(thumbs, narration, query, topic=topic)
+            from pipeline.vision_match import vision_rank_broll_detailed
+            best_idx, match_found, cand_scores = vision_rank_broll_detailed(thumbs, narration, query, topic=topic)
+
+            def _is_yt(cand_obj: dict) -> bool:
+                return str(cand_obj.get("source", "")).lower() == "youtube" or "youtube.com" in str(cand_obj.get("video_url", ""))
 
             if match_found is True and best_idx is not None and best_idx < len(valid_candidates):
-                # Order candidates prioritizing best_idx, then remaining valid candidates (try up to 3)
-                ordered_indices = [best_idx] + [i for i in range(len(valid_candidates)) if i != best_idx]
-                for try_idx in ordered_indices[:3]:
-                    # Never abort the winning candidate chosen by Vision! Only enforce budget on subsequent fallbacks
-                    if try_idx != best_idx and budget_exceeded():
-                        break
+                # Order fallback indices by Vision score desc (preferring fast direct HTTPS clips when score >= 55)
+                rest_indices = [i for i in range(len(valid_candidates)) if i != best_idx]
+                rest_indices.sort(
+                    key=lambda i: (
+                        (cand_scores[i] if i < len(cand_scores) else 0),
+                        1 if not _is_yt(valid_candidates[i]) else 0,
+                    ),
+                    reverse=True,
+                )
+                ordered_indices = [best_idx] + [i for i in rest_indices if not (_YOUTUBE_DL_DISABLED and _is_yt(valid_candidates[i]))]
+                fast_vid_deadline = max(deadline, time.monotonic() + 28.0)
+                tried_non_yt = 0
+                for try_idx in ordered_indices[:5]:
                     chosen = valid_candidates[try_idx]
-                    print(f"[B-roll] Trying candidate {try_idx} ({chosen.get('source', 'Unknown')}): {chosen['video_url'][:60]}...")
+                    is_yt_cand = _is_yt(chosen)
+                    if is_yt_cand and _YOUTUBE_DL_DISABLED:
+                        continue
+                    if try_idx != best_idx and budget_exceeded():
+                        # Never starve fast direct HTTPS MP4s (Pexels/Pixabay/Wikimedia/Archive) just because YouTube timed out!
+                        if is_yt_cand or tried_non_yt >= 3 or time.monotonic() > fast_vid_deadline:
+                            break
+                    if not is_yt_cand:
+                        tried_non_yt += 1
+                    print(f"[B-roll] Trying candidate {try_idx} ({chosen.get('source', 'Unknown')}, vscore={cand_scores[try_idx] if try_idx < len(cand_scores) else '?'}): {chosen['video_url'][:60]}...")
                     temp_video_path = f"output/temp_video_{segment_index}.mp4"
                     if _download_video_robust(chosen["video_url"], temp_video_path, segment_index, candidate_info=chosen, query=query, narration=narration, topic=topic):
                         # Deep frame-by-frame inspection before accepting into video
@@ -3335,8 +3424,11 @@ def _fetch_broll_core(query: str, format_type: str, segment_index: int, duration
             else:
                 print(f"[B-roll] Segment {segment_index}: Thumbnail vision check found no match on promotional thumbnails. Directly inspecting video frames of top candidates...")
                 sorted_cands = sorted(valid_candidates, key=lambda c: c.get("_score", 0.0), reverse=True)
-                for try_idx, chosen in enumerate(sorted_cands[:3]):
-                    if try_idx > 0 and budget_exceeded():
+                fast_direct_deadline = max(deadline, time.monotonic() + 24.0)
+                non_yt_direct = [c for c in sorted_cands if not _is_yt(c)]
+                direct_pool = (non_yt_direct if _YOUTUBE_DL_DISABLED else sorted_cands)[:3]
+                for try_idx, chosen in enumerate(direct_pool):
+                    if try_idx > 0 and time.monotonic() > fast_direct_deadline:
                         break
                     print(f"[B-roll] Directly inspecting candidate {try_idx} ({chosen.get('source', 'Unknown')}): {chosen['video_url'][:60]}...")
                     temp_video_path = f"output/temp_video_{segment_index}.mp4"
@@ -3353,7 +3445,7 @@ def _fetch_broll_core(query: str, format_type: str, segment_index: int, duration
                         _mark_used_url(_candidate_fingerprint(chosen), used_urls)
                         print(f"[B-roll] Candidate {try_idx} VERIFIED by direct frame inspection! Normalizing into assembly format...")
                         _image_to_ken_burns_video(temp_video_path, out_path, w, h, duration, niche=channel, caption="")
-                        rem_sc = [c for j, c in enumerate(sorted_cands[:3]) if j != try_idx]
+                        rem_sc = [c for j, c in enumerate(direct_pool) if j != try_idx]
                         _maybe_extract_shot_b(
                             segment_index, temp_video_path, w, h, duration, channel,
                             fallback_candidates=rem_sc, budget_fn=budget_exceeded,
@@ -3392,25 +3484,27 @@ def _fetch_broll_core(query: str, format_type: str, segment_index: int, duration
             ("DVIDS video (fallback)", lambda: _dvids_video(clean_fallback)),
         ])
 
-    # 2. YouTube CC (secondary)
-    other_videos.extend([
-        ("YouTube CC (main)", lambda: _youtube_candidates(sanitized_q or clean_fallback, n=1)[0]["video_url"] if _youtube_candidates(sanitized_q or clean_fallback, n=1) else None),
-        ("YouTube CC (fallback)", lambda: _youtube_candidates(clean_fallback, n=1)[0]["video_url"] if _youtube_candidates(clean_fallback, n=1) else None),
-    ])
+    # 2. YouTube CC (secondary - skipped if runner blocks yt-dlp)
+    if not _YOUTUBE_DL_DISABLED:
+        other_videos.extend([
+            ("YouTube CC (main)", lambda: _youtube_candidates(sanitized_q or clean_fallback, n=1)[0]["video_url"] if _youtube_candidates(sanitized_q or clean_fallback, n=1) else None),
+            ("YouTube CC (fallback)", lambda: _youtube_candidates(clean_fallback, n=1)[0]["video_url"] if _youtube_candidates(clean_fallback, n=1) else None),
+        ])
 
-    # 3. Stock sites as low-priority fallbacks
+    # 3. Direct HD stock fallbacks (never skip due to YouTube timeout)
     other_videos.extend([
+        ("Pexels (main)", lambda: (_pexels_candidates(sanitized_q or clean_fallback, orientation, n=1) or [{}])[0].get("video_url")),
         ("Pixabay (main)", lambda: _pixabay_video(sanitized_q or clean_fallback)),
         ("Pixabay (fallback)", lambda: _pixabay_video(clean_fallback)),
         ("Coverr (main)", lambda: _coverr_video(sanitized_q or clean_fallback)),
-        ("Coverr (fallback)", lambda: _coverr_video(clean_fallback)),
     ])
 
-    # Gather candidate URLs to download in parallel (up to 5) unless time budget already expired
+    # Gather candidate URLs to download in parallel (up to 4) within a guaranteed fast recovery window
+    wf_deadline = max(deadline, time.monotonic() + 24.0)
     candidates_to_download = []
     seen_urls = set()
     for label, fetch_url_fn in other_videos:
-        if budget_exceeded():
+        if time.monotonic() > wf_deadline:
             break
         try:
             video_url = fetch_url_fn()
@@ -3422,14 +3516,14 @@ def _fetch_broll_core(query: str, format_type: str, segment_index: int, duration
                     "label": label,
                     "video_url": video_url
                 })
-                if len(candidates_to_download) >= 5:
+                if len(candidates_to_download) >= 4:
                     break
         except Exception as e:
             print(f"[B-roll] Failed to fetch URL for {label}: {e}")
 
     # Helper function for parallel downloads and frame extraction
     def download_and_extract_frame(cand, idx):
-        if budget_exceeded():
+        if time.monotonic() > wf_deadline + 12.0:
             return None
         lbl = cand["label"]
         vurl = cand["video_url"]
@@ -3648,6 +3742,12 @@ def _fetch_broll_core(query: str, format_type: str, segment_index: int, duration
                 s2_winner = stage2_results[s2_best_idx]
                 print(f"[B-roll] Stage 2 WINNER chosen! Source: {s2_winner['label']}. Using real motion video!")
                 _image_to_ken_burns_video(s2_winner["temp_v"], out_path, w, h, duration, niche=channel, caption="")
+                s2_extra = [r["temp_v"] for j_s, r in enumerate(stage2_results) if j_s != s2_best_idx]
+                _maybe_extract_shot_b(
+                    segment_index, s2_winner["temp_v"], w, h, duration, channel,
+                    secondary_ready_paths=s2_extra, budget_fn=budget_exceeded,
+                    used_urls=used_urls, query=query, narration=narration, topic=topic, alt_queries=alt_queries,
+                )
                 if used_urls is not None:
                     used_urls.add(s2_winner["video_url"])
                     used_urls.add(_candidate_fingerprint(s2_winner))
@@ -3697,16 +3797,18 @@ def _fetch_broll_core(query: str, format_type: str, segment_index: int, duration
             except Exception as e:
                 print(f"[B-roll] NASA image fetch failed: {e}")
 
-    # Direct official Wikipedia / Wikimedia Commons HD photograph with strict title validation and vision check
-    if _wikipedia_hd_image(sanitized_q or topic or query, img_path, used_urls=used_urls, topic=topic, narration=narration):
+    # Direct official Wikipedia / Wikimedia Commons HD photograph (guaranteed fast recovery budget so slow YouTube never starves photos)
+    fast_img_deadline = max(deadline, time.monotonic() + 26.0)
+    if time.monotonic() <= fast_img_deadline and _wikipedia_hd_image(sanitized_q or topic or query, img_path, used_urls=used_urls, topic=topic, narration=narration):
         print(f"[B-roll] Segment {segment_index}: official Wikipedia/Wikimedia HD archival photo secured. Applying Ken Burns 2.5D…")
         _image_to_ken_burns_video(img_path, out_path, w, h, duration, niche=channel, caption="")
+        _maybe_extract_shot_b(segment_index, img_path, w, h, duration, channel, budget_fn=budget_exceeded, used_urls=used_urls, alt_queries=alt_queries, topic=topic)
         if os.path.exists(stale_credit_f):
             try: os.remove(stale_credit_f)
             except Exception: pass
         return out_path
 
-    # Additional Wikimedia / Wikipedia / Openverse authentic images with vision filtering
+    # Additional Wikimedia / Wikipedia / Openverse authentic images with vision filtering (strict budget guard)
     img_sources = []
     queries_for_images = [sanitized_q, clean_fallback, query]
     if topic:
@@ -3719,19 +3821,23 @@ def _fetch_broll_core(query: str, format_type: str, segment_index: int, duration
         img_sources.append((_wikipedia_image, q_candidate))
         img_sources.append((_openverse_image, q_candidate))
 
+    fb2_vision_tries = 0
     for img_fn, q in img_sources:
+        if time.monotonic() > fast_img_deadline or fb2_vision_tries >= 4:
+            break
         try:
             candidate_img = img_fn(q, used_urls=used_urls) if 'used_urls' in img_fn.__code__.co_varnames else img_fn(q)
         except Exception:
             candidate_img = img_fn(q)
         if candidate_img and candidate_img not in _REJECTED_WIKI_IMAGE_URLS and (used_urls is None or candidate_img not in used_urls):
             try:
-                r = requests.get(candidate_img, timeout=25, headers={"User-Agent": "yt-auto-bot/2.0 (https://github.com/mahesajeth-wq/yt-auto; contact@mahesajeth.com)"})
+                r = requests.get(candidate_img, timeout=15, headers={"User-Agent": "yt-auto-bot/2.0 (https://github.com/mahesajeth-wq/yt-auto; contact@mahesajeth.com)"})
                 if r.status_code == 200 and len(r.content) > 10_000:
                     with open(img_path, "wb") as f:
                         f.write(r.content)
                     if _validate_and_normalize_image(img_path):
                         if narration:
+                            fb2_vision_tries += 1
                             is_v, v_reason = _verify_image_file_with_vision(img_path, narration=narration, query=query, topic=topic)
                             if not is_v:
                                 _REJECTED_WIKI_IMAGE_URLS.add(candidate_img)
@@ -3744,6 +3850,7 @@ def _fetch_broll_core(query: str, format_type: str, segment_index: int, duration
                             used_urls.add(candidate_img)
                         print(f"[B-roll] Segment {segment_index}: authentic image downloaded ({candidate_img[:60]}...). Applying Ken Burns…")
                         _image_to_ken_burns_video(img_path, out_path, w, h, duration, niche=channel, caption="")
+                        _maybe_extract_shot_b(segment_index, img_path, w, h, duration, channel, budget_fn=budget_exceeded, used_urls=used_urls, alt_queries=alt_queries, topic=topic)
                         if os.path.exists(stale_credit_f):
                             try: os.remove(stale_credit_f)
                             except Exception: pass
@@ -3795,6 +3902,7 @@ def _fetch_broll_core(query: str, format_type: str, segment_index: int, duration
                 with open(pollin_tracker, "w") as pf:
                     pf.write(str(used_pollin + 1))
                 _image_to_ken_burns_video(img_path, out_path, w, h, duration, niche=channel, caption="")
+                _maybe_extract_shot_b(segment_index, img_path, w, h, duration, channel, budget_fn=budget_exceeded, used_urls=used_urls, alt_queries=alt_queries, topic=topic)
                 if os.path.exists(stale_credit_f):
                     try: os.remove(stale_credit_f)
                     except Exception: pass
@@ -3866,27 +3974,41 @@ def _fetch_broll_core(query: str, format_type: str, segment_index: int, duration
         all_fallback_queries.append(topic)
     
     for fq in all_fallback_queries:
-        if not fq:
+        if not fq or time.monotonic() > fast_img_deadline:
             continue
         try:
             print(f"[B-roll] Segment {segment_index}: Attempting targeted Wikipedia HD photo for '{fq}'...")
             if _wikipedia_hd_image(fq, img_path, used_urls=used_urls, topic=topic, narration=narration):
                 print(f"[B-roll] Segment {segment_index}: Authentic Wikipedia photo secured for '{fq}'. Applying Ken Burns...")
                 _image_to_ken_burns_video(img_path, out_path, w, h, duration, niche=channel, caption="")
+                _maybe_extract_shot_b(segment_index, img_path, w, h, duration, channel, budget_fn=budget_exceeded, used_urls=used_urls, alt_queries=alt_queries, topic=topic)
                 if os.path.exists(stale_credit_f):
                     try: os.remove(stale_credit_f)
                     except Exception: pass
                 return out_path
-            wm_img = _wikimedia_image(fq, used_urls=used_urls)
-            if wm_img and os.path.exists(wm_img):
-                import shutil
-                shutil.copy(wm_img, img_path)
-                print(f"[B-roll] Segment {segment_index}: Authentic Wikimedia photo secured for '{fq}'. Applying Ken Burns...")
-                _image_to_ken_burns_video(img_path, out_path, w, h, duration, niche=channel, caption="")
-                if os.path.exists(stale_credit_f):
-                    try: os.remove(stale_credit_f)
-                    except Exception: pass
-                return out_path
+            wm_url = _wikimedia_image(fq, used_urls=used_urls)
+            if wm_url:
+                r_wm = requests.get(wm_url, timeout=15, headers={"User-Agent": WIKIMEDIA_USER_AGENT})
+                if r_wm.status_code == 200 and len(r_wm.content) > 10_000:
+                    with open(img_path, "wb") as f_wm:
+                        f_wm.write(r_wm.content)
+                    if _validate_and_normalize_image(img_path):
+                        is_v_wm = True
+                        if narration:
+                            is_v_wm, _ = _verify_image_file_with_vision(img_path, narration=narration, query=fq, topic=topic)
+                        if is_v_wm:
+                            if used_urls is not None:
+                                used_urls.add(wm_url)
+                            print(f"[B-roll] Segment {segment_index}: Authentic Wikimedia photo secured for '{fq}'. Applying Ken Burns...")
+                            _image_to_ken_burns_video(img_path, out_path, w, h, duration, niche=channel, caption="")
+                            _maybe_extract_shot_b(segment_index, img_path, w, h, duration, channel, budget_fn=budget_exceeded, used_urls=used_urls, alt_queries=alt_queries, topic=topic)
+                            if os.path.exists(stale_credit_f):
+                                try: os.remove(stale_credit_f)
+                                except Exception: pass
+                            return out_path
+                        _REJECTED_WIKI_IMAGE_URLS.add(wm_url)
+                        try: os.remove(img_path)
+                        except Exception: pass
         except Exception as e_fb:
             print(f"[B-roll] Segment {segment_index}: Fallback photo search error: {e_fb}")
 
