@@ -222,7 +222,18 @@ def generate_audio(script: dict) -> list[str]:
     has_gurmukhi = any(any(0x0A00 <= ord(c) <= 0x0A7F for c in seg.get("narration", "")) for seg in segments)
     fallback_lang = 'pa' if has_gurmukhi else (os.environ.get("LANGUAGE", "en")[:2].lower())
 
-    # Pass 1: Try Gemini TTS for ALL segments
+    # Pass 1: Pure Gemini Neural TTS for ALL segments (never downgrade whole video to lower-quality TTS)
+    def _write_pcm_or_wav(audio_bytes: bytes, mime_type: str, out_p: str) -> None:
+        if audio_bytes.startswith(b"RIFF") or "wav" in mime_type.lower():
+            with open(out_p, "wb") as wf:
+                wf.write(audio_bytes)
+        else:
+            with wave.open(out_p, "wb") as wf:
+                wf.setnchannels(1)
+                wf.setsampwidth(2)
+                wf.setframerate(24000)
+                wf.writeframes(audio_bytes)
+
     gemini_success = True
     gemini_audio_data = {}
     for idx_seg, seg in enumerate(segments):
@@ -244,36 +255,43 @@ def generate_audio(script: dict) -> list[str]:
             )
             gemini_audio_data[seg_id] = (audio_bytes, mime_type)
         except Exception as e:
-            print(f"[TTS] Gemini TTS failed for segment {seg_id}: {e}. Switching ENTIRE video to Edge-TTS for 100% voice consistency.")
-            gemini_success = False
-            break
+            print(f"[TTS] Gemini TTS failed for segment {seg_id}: {e}.")
+            if os.environ.get("ALLOW_LOW_QUALITY_TTS", "0") == "1":
+                gemini_success = False
+                break
+            raise RuntimeError(f"Gemini Neural TTS unavailable for segment {seg_id} (low-quality fallback disabled): {e}") from e
 
     if gemini_success and len(gemini_audio_data) == len(segments):
         for seg in segments:
             seg_id = seg["id"]
             out_path = f"output/tts_segment_{seg_id}.wav"
             audio_bytes, mime_type = gemini_audio_data[seg_id]
-            if audio_bytes.startswith(b"RIFF") or "wav" in mime_type.lower():
-                with open(out_path, "wb") as wf:
-                    wf.write(audio_bytes)
-            else:
-                with wave.open(out_path, "wb") as wf:
-                    wf.setnchannels(1)
-                    wf.setsampwidth(2)
-                    wf.setframerate(24000)
-                    wf.writeframes(audio_bytes)
+            _write_pcm_or_wav(audio_bytes, mime_type, out_path)
             print(f"[TTS] Segment {seg_id} generated via Gemini TTS ({gemini_voice}).")
             w_cnt = len(seg.get("narration", "").split())
             is_long_seg = len(segments) >= 10
-            max_seg_s = max(10.0, w_cnt * 0.56 + 2.5) if is_long_seg else min(10.8, max(5.8, w_cnt * 0.48 + 1.8))
+            max_seg_s = max(11.0, w_cnt * 0.62 + 2.8) if is_long_seg else min(12.2, max(6.4, w_cnt * 0.56 + 2.2))
             actual_s = get_wav_duration(out_path)
             if actual_s > max_seg_s:
-                print(f"[TTS] Segment {seg_id} anomalous duration ({actual_s:.1f}s > {max_seg_s:.1f}s for {w_cnt}w). Switching to Edge-TTS/Kokoro for tight pacing.")
-                gemini_success = False
-                break
+                # Preserve Gemini Neural voice quality: gently tighten cadence instead of switching engines
+                ratio = min(1.18, max(1.04, actual_s / max_seg_s))
+                print(f"[TTS] Segment {seg_id} running slow ({actual_s:.1f}s > {max_seg_s:.1f}s). Tightening Gemini pacing (atempo={ratio:.2f})...")
+                tight_path = f"output/temp_tight_{seg_id}.wav"
+                try:
+                    subprocess.run(
+                        ["ffmpeg", "-y", "-threads", "2", "-i", out_path, "-af", f"atempo={ratio:.3f}", "-ac", "1", "-ar", "24000", tight_path],
+                        capture_output=True, check=True,
+                    )
+                    if os.path.exists(tight_path) and os.path.getsize(tight_path) > 1500:
+                        import shutil as _sh
+                        _sh.move(tight_path, out_path)
+                except Exception as t_err:
+                    print(f"[TTS] Pacing tighten note for seg {seg_id}: {t_err}")
 
     if not gemini_success or len(gemini_audio_data) != len(segments):
-        # Pass 2: Local Kokoro CPU Neural TTS (if installed) before dead Edge-TTS / fallback gTTS
+        if os.environ.get("ALLOW_LOW_QUALITY_TTS", "0") != "1":
+            raise RuntimeError("Gemini Neural TTS required (Edge-TTS/lower-quality fallbacks disabled).")
+        # Pass 2: Local Kokoro CPU Neural TTS (explicit opt-in only via ALLOW_LOW_QUALITY_TTS=1)
         kokoro_success = False
         try:
             from kokoro import KPipeline
@@ -365,18 +383,19 @@ def generate_audio(script: dict) -> list[str]:
         if os.path.exists(out_path) and os.path.getsize(out_path) > 2000:
             try:
                 mastered_path = f"output/temp_master_{seg_id}.wav"
+                # Use web-verified reverse-trim with start_silence padding so trailing consonants NEVER clip off
                 af_parts = [
-                    "silenceremove=start_periods=1:start_duration=0.015:start_threshold=-38dB",
+                    "silenceremove=start_periods=1:start_duration=0.020:start_threshold=-50dB:start_silence=0.05",
                     "areverse",
-                    "silenceremove=start_periods=1:start_duration=0.015:start_threshold=-38dB",
+                    "silenceremove=start_periods=1:start_duration=0.025:start_threshold=-50dB:start_silence=0.14",
                     "areverse",
-                    "silenceremove=stop_periods=-1:stop_duration=0.12:stop_threshold=-34dB",
-                    "highpass=f=85",
-                    "equalizer=f=195:width_type=h:width=110:g=2.0",
-                    "equalizer=f=340:width_type=h:width=160:g=-2.0",
-                    "equalizer=f=3200:width_type=h:width=1500:g=2.8",
+                    "highpass=f=78",
+                    "equalizer=f=170:width_type=h:width=110:g=1.6",
+                    "equalizer=f=330:width_type=h:width=155:g=-2.2",
+                    "equalizer=f=3150:width_type=h:width=1450:g=2.6",
                     "acompressor=threshold=-18dB:ratio=2.2:attack=10:release=140",
-                    "apad=pad_dur=0.03",
+                    "afade=t=in:st=0:d=0.010",
+                    "apad=pad_dur=0.08",
                 ]
                 subprocess.run(
                     ["ffmpeg", "-y", "-threads", "2", "-i", out_path, "-af", ",".join(af_parts), "-ac", "1", "-ar", "24000", mastered_path],

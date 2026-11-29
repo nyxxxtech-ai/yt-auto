@@ -195,11 +195,27 @@ def _build_motion_vf(
     drawtext_chain: str = "",
     is_preframed: bool = False,
     punch_in: bool = False,
+    optical_pulse: bool = False,
 ) -> str:
-    """Builds pure-YUV high-clarity grading + motion crop filter (avoids RGB conversion thrashing)."""
-    grain_filter = ",noise=alls=3:allf=t" if chan_niche in ("history", "mystery") else ""
+    """
+    Pure-YUV grading + native C vignette + soft caption contrast scrim (replaces full-screen RGBA overlay_plate).
+    Optionally adds 2-frame (0.066s) subtle optical brightness pulse at segment cut onset.
+    """
+    # Organic low-CPU temporal film grain across all documentary niches (higher grit on history/mystery)
+    grain_s = 7 if chan_niche in ("history", "mystery") else 4
+    grain_filter = f",noise=alls={grain_s}:allf=t+u"
     yuv_grade = _to_yuv_grade(color_curves)
-    grade_tail = f"{yuv_grade},unsharp=3:3:0.38:3:3:0.0{grain_filter},fps=30,setsar=1,format=yuv420p{drawtext_chain}"
+    # Smooth 16-band micro-stepped caption scrim in pure YUV C (<1.3% opacity step = zero striping, zero PNG overhead)
+    if h > w:
+        bands = [
+            f"drawbox=x=0:y=ih-{int(h * (0.31 - k * 0.015))}:w=iw:h={int(h * (0.31 - k * 0.015))}:color=black@0.013:t=fill"
+            for k in range(16)
+        ]
+        scrim = "," + ",".join(bands)
+    else:
+        scrim = ""
+    pulse = ",eq=brightness=0.11:enable='lt(t,0.066)'" if optical_pulse else ""
+    grade_tail = f"{yuv_grade},unsharp=3:3:0.38:3:3:0.0{grain_filter},vignette=angle={min(0.45, vignette_angle):.2f}{scrim}{pulse},fps=30,setsar=1,format=yuv420p{drawtext_chain}"
     if is_preframed and not punch_in:
         return f"scale=trunc({w}/2)*2:trunc({h}/2)*2:force_original_aspect_ratio=increase,crop={w}:{h},{grade_tail}"
 
@@ -370,14 +386,19 @@ def assemble_video(broll_files: list[str], tts_files: list[str], captions_ass: s
                         "url": v_url, "channel_url": v_chan_url, "title": v_title,
                     })
                 clean_display = str(display_tag).replace("\\", "").replace("'", "").replace(":", "\\:").replace("%", "\\%")
-                drawtext_chain = f",drawtext=text='Credit\\: {clean_display}':x=42:y=72:fontsize=20:fontcolor=white@0.68:shadowcolor=black@0.8:shadowx=2:shadowy=2:enable='between(t,0.2,2.2)'"
+                attr_y = 132 if format_type == "short" else 44
+                drawtext_chain = f",drawtext=text='Credit\\: {clean_display}':x=44:y={attr_y}:fontsize=20:fontcolor=white@0.75:shadowcolor=black@0.85:shadowx=2:shadowy=2:enable='between(t,0.2,2.2)'"
                 print(f"[Assemble] Burning clean on-screen attribution badge for segment {i}: Footage: {display_tag}")
             except Exception as cerr:
                 print(f"[Assemble] Warning: Could not parse credit file {credit_file}: {cerr}")
 
         b_shot_path = f"output/broll_{i}_b.mp4"
+        b_shot_img = f"output/broll_{i}_b_src.jpg"
         motion_a = _rnd.randint(0, 4)
-        has_shot_b = os.path.exists(b_shot_path) and os.path.getsize(b_shot_path) > 10_000 and duration > 3.6
+        has_shot_b_vid = os.path.exists(b_shot_path) and os.path.getsize(b_shot_path) > 10_000
+        has_shot_b_img = (not has_shot_b_vid) and os.path.exists(b_shot_img) and os.path.getsize(b_shot_img) > 10_000
+        has_shot_b = (has_shot_b_vid or has_shot_b_img) and duration > 3.6
+        b_src_actual = b_shot_path if has_shot_b_vid else b_shot_img
         if has_shot_b and duration > 7.4:
             dur_a = round(max(2.2, duration * 0.36), 3)
             dur_b = round(max(2.2, duration * 0.34), 3)
@@ -386,17 +407,18 @@ def assemble_video(broll_files: list[str], tts_files: list[str], captions_ass: s
                 "seg_idx": i, "sub": "a", "src": broll_path, "logical_dur": dur_a,
                 "ss_offset": ss_offset, "motion": motion_a, "drawtext": drawtext_chain,
                 "preframed": bool(is_synthetic_still and os.path.abspath(broll_path) == os.path.abspath(f"output/broll_{i}.mp4")),
+                "is_img": False, "pulse": (i > 0),
             })
             clip_specs.append({
-                "seg_idx": i, "sub": "b", "src": b_shot_path, "logical_dur": dur_b,
+                "seg_idx": i, "sub": "b", "src": b_src_actual, "logical_dur": dur_b,
                 "ss_offset": 0.0, "motion": (motion_a + 2) % 5, "drawtext": "",
-                "preframed": False,
+                "preframed": False, "is_img": bool(has_shot_b_img), "pulse": False,
             })
             clip_specs.append({
                 "seg_idx": i, "sub": "c", "src": broll_path, "logical_dur": dur_c,
                 "ss_offset": max(0.0, min(max(0.0, total_dur - dur_c - 0.2), ss_offset + dur_a + 0.5)),
                 "motion": (motion_a + 4) % 5, "drawtext": "",
-                "preframed": False,
+                "preframed": False, "is_img": False, "pulse": False,
             })
         elif has_shot_b:
             dur_a = round(max(1.8, min(duration - 1.8, duration * 0.52)), 3)
@@ -405,11 +427,12 @@ def assemble_video(broll_files: list[str], tts_files: list[str], captions_ass: s
                 "seg_idx": i, "sub": "a", "src": broll_path, "logical_dur": dur_a,
                 "ss_offset": ss_offset, "motion": motion_a, "drawtext": drawtext_chain,
                 "preframed": bool(is_synthetic_still and os.path.abspath(broll_path) == os.path.abspath(f"output/broll_{i}.mp4")),
+                "is_img": False, "pulse": (i > 0),
             })
             clip_specs.append({
-                "seg_idx": i, "sub": "b", "src": b_shot_path, "logical_dur": dur_b,
+                "seg_idx": i, "sub": "b", "src": b_src_actual, "logical_dur": dur_b,
                 "ss_offset": 0.0, "motion": (motion_a + 2) % 5, "drawtext": "",
-                "preframed": False,
+                "preframed": False, "is_img": bool(has_shot_b_img), "pulse": False,
             })
         elif duration > 3.8:
             # Multi-cut pacing guarantee: auto-split single clip into establishing Shot A -> jump-cut/punch-in Shot B
@@ -420,28 +443,30 @@ def assemble_video(broll_files: list[str], tts_files: list[str], captions_ass: s
                 "seg_idx": i, "sub": "a", "src": broll_path, "logical_dur": dur_a,
                 "ss_offset": ss_offset, "motion": motion_a, "drawtext": drawtext_chain,
                 "preframed": bool(is_synthetic_still and os.path.abspath(broll_path) == os.path.abspath(f"output/broll_{i}.mp4")),
-                "punch": False,
+                "punch": False, "is_img": False, "pulse": (i > 0),
             })
             clip_specs.append({
                 "seg_idx": i, "sub": "b", "src": broll_path, "logical_dur": dur_b,
                 "ss_offset": jump_ss, "motion": (motion_a + 2) % 5, "drawtext": "",
                 "preframed": False,
-                "punch": True,
+                "punch": True, "is_img": False, "pulse": False,
             })
         else:
             clip_specs.append({
                 "seg_idx": i, "sub": "0", "src": broll_path, "logical_dur": duration,
                 "ss_offset": ss_offset, "motion": motion_a, "drawtext": drawtext_chain,
                 "preframed": bool(is_synthetic_still and os.path.abspath(broll_path) == os.path.abspath(f"output/broll_{i}.mp4")),
-                "punch": False,
+                "punch": False, "is_img": False, "pulse": (i > 0),
             })
 
-    batch_size = 3
-    td = 0.10
+    # V5 Fast Direct-Concat Architecture: zero-CPU concat demuxer eliminates multi-batch xfade H.264 re-encodes
+    use_xfade = os.environ.get("ENABLE_XFADE_BATCHES", "0") == "1"
+    batch_size = 3 if use_xfade else max(1, len(clip_specs))
+    td = 0.10 if use_xfade else 0.0
     batches = [clip_specs[j:j + batch_size] for j in range(0, len(clip_specs), batch_size)]
 
     for batch in batches:
-        b_td = td if len(batch) > 1 else 0.0
+        b_td = td if (use_xfade and len(batch) > 1) else 0.0
         for r, sp in enumerate(batch):
             sp["pad_left"] = round(b_td / 2.0, 3) if r > 0 else 0.0
             sp["pad_right"] = round(b_td / 2.0, 3) if r < len(batch) - 1 else 0.0
@@ -456,15 +481,17 @@ def assemble_video(broll_files: list[str], tts_files: list[str], captions_ass: s
             vf_chain = _build_motion_vf(
                 w, h, render_dur, sp["motion"], chan_niche, color_curves, vignette_angle,
                 sp["drawtext"], is_preframed=sp.get("preframed", False),
-                punch_in=sp.get("punch", False),
+                punch_in=sp.get("punch", False), optical_pulse=sp.get("pulse", False),
             )
             print(f"Normalizing segment {i} ({sp['sub']}) to {render_dur:.3f}s (logical={sp['logical_dur']:.3f}s, offset={ss_eff:.3f}s, preframed={sp.get('preframed', False)})...")
 
             lowram_in = ["-threads", "2", "-analyzeduration", "500000", "-probesize", "500000"]
+            if sp.get("is_img"):
+                in_args = [*lowram_in, "-loop", "1", "-i", broll_path]
+            else:
+                in_args = [*lowram_in, "-ss", f"{ss_eff:.3f}", "-stream_loop", "-1", "-i", broll_path]
             cmd = [
-                "ffmpeg", "-y", *lowram_in,
-                "-ss", f"{ss_eff:.3f}",
-                "-stream_loop", "-1", "-i", broll_path,
+                "ffmpeg", "-y", *in_args,
                 "-t", f"{render_dur:.3f}",
                 "-vf", vf_chain,
                 "-r", "30", "-video_track_timescale", "30000",
@@ -486,10 +513,25 @@ def assemble_video(broll_files: list[str], tts_files: list[str], captions_ass: s
                 ]
                 subprocess.run(safe_cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
-            cmd_chk = ["ffmpeg", *lowram_in, "-i", sp["norm_path"], "-vf", "blackdetect=d=0.8:pic_th=0.99:pix_th=0.03", "-f", "null", "-"]
+            cmd_chk = ["ffmpeg", *lowram_in, "-i", sp["norm_path"], "-vf", "blackdetect=d=0.6:pic_th=0.98:pix_th=0.07", "-f", "null", "-"]
             res_chk = subprocess.run(cmd_chk, stderr=subprocess.PIPE, stdout=subprocess.DEVNULL, text=True, errors="ignore")
             black_durs = [float(d) for d in re.findall(r"black_duration:([0-9.]+)", res_chk.stderr or "")]
-            if any(bd > 0.8 for bd in black_durs):
+            is_flat_void = False
+            try:
+                chk_img = f"output/.chk_norm_{i}_{sp['sub']}.jpg"
+                subprocess.run(["ffmpeg", "-y", *lowram_in, "-ss", f"{min(1.0, render_dur * 0.45):.2f}", "-i", sp["norm_path"], "-vframes", "1", "-q:v", "4", chk_img], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
+                if os.path.exists(chk_img):
+                    from PIL import Image as _PImg
+                    import numpy as _np
+                    with _PImg.open(chk_img) as _im:
+                        _g = _np.array(_im.convert("L"))
+                        if float(_g.std()) < 11.5 or (float(_g.mean()) < 45.0 and float(_g.std()) < 14.0):
+                            is_flat_void = True
+                    try: os.remove(chk_img)
+                    except Exception: pass
+            except Exception:
+                pass
+            if any(bd > 0.6 for bd in black_durs) or is_flat_void:
                 print(f"[Assemble] Warning: Segment {i} ({sp['sub']}) has black frames ({max(black_durs):.2f}s). Trying time shift...")
                 shift_success = False
                 src_dur = get_video_duration(broll_path)
@@ -568,21 +610,16 @@ def assemble_video(broll_files: list[str], tts_files: list[str], captions_ass: s
         sfx_cues=sfx_cues,
     )
 
-    # Step 3c: Pre-render tactile editorial overlay PNGs (grain+vignette, hook stamp, frosted stat cards)
+    # Step 3c: Pre-render lightweight localized PNG stamps + archival source pills (NO full-screen RGBA overhead!)
     overlay_specs: list[dict] = []
     try:
         from pipeline.editorial_overlays import (
-            render_grain_vignette_plate,
             render_hook_stamp,
             render_callout_card,
+            render_source_badge,
         )
         accent_hex = chan_profile.get("badge_border", "#00E5FF")
         fonts = chan_profile.get("subtitle_fonts", ["Barlow Condensed", "Bebas Neue", "Montserrat"])
-
-        plate_png = "output/overlay_plate.png"
-        render_grain_vignette_plate(w, h, plate_png)
-        if os.path.exists(plate_png):
-            overlay_specs.append({"path": plate_png, "x": "0", "y": "0", "enable": None})
 
         if format_type == "short":
             hook_line = ""
@@ -594,9 +631,41 @@ def assemble_video(broll_files: list[str], tts_files: list[str], captions_ass: s
                 overlay_specs.append({
                     "path": hook_png,
                     "x": "(W-w)/2",
-                    "y": "148+20*(1-min(1,max(0,(t-0.08)/0.18)))",
-                    "enable": "between(t,0.08,2.15)",
+                    "y": "148+18*(1-min(1,t/0.18))",
+                    "enable": "between(t,0.0,2.20)",
                 })
+
+        # Add compact archival provenance pills inside safe frame above callouts (skip Seg 0 on Shorts & YouTube-credited clips)
+        badges_added = 0
+        for s_idx, (t_seg, d_seg) in enumerate(zip(seg_starts, durations)):
+            if badges_added >= 3:
+                break
+            if format_type == "short" and s_idx == 0:
+                continue
+            if os.path.exists(f"output/broll_{s_idx}_credit.json"):
+                continue
+            src_meta = f"output/broll_{s_idx}_source.json"
+            if not os.path.exists(src_meta):
+                continue
+            try:
+                with open(src_meta, "r") as smf:
+                    s_lbl = str(json.load(smf).get("source_label") or "").strip()
+                if not s_lbl or d_seg < 2.2:
+                    continue
+                badge_png = f"output/source_badge_{s_idx}.png"
+                render_source_badge(s_lbl, accent_hex, badge_png, fonts=fonts)
+                if os.path.exists(badge_png):
+                    sb_st = round(t_seg + 0.16, 3)
+                    sb_en = round(min(t_seg + d_seg - 0.15, sb_st + 2.15), 3)
+                    overlay_specs.append({
+                        "path": badge_png,
+                        "x": "44",
+                        "y": "132" if format_type == "short" else "44",
+                        "enable": f"between(t,{sb_st},{sb_en})",
+                    })
+                    badges_added += 1
+            except Exception:
+                pass
 
         cards_added = 0
         for s_idx, (t_seg, d_seg, seg) in enumerate(zip(seg_starts, durations, segments)):
@@ -662,8 +731,9 @@ def assemble_video(broll_files: list[str], tts_files: list[str], captions_ass: s
         )
 
     def _attach_overlays_and_ass(base_fc: str, in_lbl: str, ov_start_idx: int) -> str:
-        cur_lbl = in_lbl
-        parts = [base_fc]
+        # Pad video tail slightly with clone frames so trailing spoken TTS syllables are NEVER truncated
+        cur_lbl = f"{in_lbl}_tpad"
+        parts = [base_fc, f"[{in_lbl}]tpad=stop_mode=clone:stop_duration=0.45[{cur_lbl}]"]
         for oi, ov in enumerate(overlay_specs):
             next_lbl = f"ov_{oi}"
             idx_in = ov_start_idx + oi
@@ -691,6 +761,7 @@ def assemble_video(broll_files: list[str], tts_files: list[str], captions_ass: s
             "-filter_complex", f"{full_video_fc};{_audio_fc(m, m + 1, m + 2)}",
             "-map", "[v_final]",
             "-map", "[audio_final]",
+            "-t", f"{total_tts_duration + 0.08:.3f}",
             "-c:v", "libx264", "-preset", "veryfast", "-x264-params", "rc-lookahead=10:ref=1:bframes=2", "-crf", "18", "-pix_fmt", "yuv420p", "-threads", "2",
             "-c:a", "aac", "-b:a", "192k", "-ar", "48000",
             "-metadata", f"title={vid_title}",
@@ -699,13 +770,17 @@ def assemble_video(broll_files: list[str], tts_files: list[str], captions_ass: s
             "-metadata", f"genre={genre}",
             "-metadata", f"comment={comment}",
             "-metadata", f"copyright=© 2026 {artist}. All Rights Reserved.",
-            "-metadata", f"encoded_by={artist} Autonomous Media Pipeline v2.6",
-            "-shortest", "-movflags", "+faststart",
+            "-metadata", f"encoded_by={artist} Autonomous Media Pipeline v5.0",
+            "-movflags", "+faststart",
             final_output_path,
         ])
         subprocess.run(cmd_fin, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
-    if len(batches) == 1:
+    assembled_video_path = "output/assembled_video.mp4"
+    if not use_xfade:
+        print(f"Step 2: Stitching {len(clip_specs)} normalized sub-shots via zero-CPU stream copy concat...")
+        _concat_clips_copy([sp["norm_path"] for sp in clip_specs], assembled_video_path)
+    elif len(batches) == 1:
         batch = batches[0]
         print(f"Step 2+4: Fused single-pass render ({len(batch)} clip(s) + xfade + overlays + captions + audio mix)...")
         try:
@@ -719,21 +794,22 @@ def assemble_video(broll_files: list[str], tts_files: list[str], captions_ass: s
             return final_output_path
         except Exception as fused_err:
             print(f"[Assemble] Fused pass note ({fused_err}); falling back to two-step assembly...")
-
-    print(f"Step 2: Stitching {len(clip_specs)} sub-shots across {len(batches)} batch(es) with chunked xfade...")
-    batch_outputs = []
-    for b_idx, batch in enumerate(batches):
-        batch_out = f"output/assembled_batch_{b_idx}.mp4"
-        _stitch_batch_xfade(batch, batch_out, td=td)
-        batch_outputs.append(batch_out)
-
-    assembled_video_path = "output/assembled_video.mp4"
-    if len(batch_outputs) == 1:
-        shutil.copy(batch_outputs[0], assembled_video_path)
+            use_xfade = False
+            _concat_clips_copy([sp["norm_path"] for sp in clip_specs], assembled_video_path)
     else:
-        _concat_clips_copy(batch_outputs, assembled_video_path)
+        print(f"Step 2: Stitching {len(clip_specs)} sub-shots across {len(batches)} batch(es) with chunked xfade...")
+        batch_outputs = []
+        for b_idx, batch in enumerate(batches):
+            batch_out = f"output/assembled_batch_{b_idx}.mp4"
+            _stitch_batch_xfade(batch, batch_out, td=td)
+            batch_outputs.append(batch_out)
 
-    print("Step 4: Final single-pass composite render (overlays + captions + vocal EQ pocket + audio ducking)...")
+        if len(batch_outputs) == 1:
+            shutil.copy(batch_outputs[0], assembled_video_path)
+        else:
+            _concat_clips_copy(batch_outputs, assembled_video_path)
+
+    print("Step 4: Final single-pass composite render (localized overlays + captions + vocal EQ pocket + audio ducking)...")
     try:
         _run_final_render([assembled_video_path], "[0:v]null[v_pre]", "v_pre")
     except Exception as ov_fail:

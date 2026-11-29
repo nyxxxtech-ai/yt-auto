@@ -152,6 +152,40 @@ def _synth_niche_impact(foley_type: str, sample_rate: int = 44100, duration: flo
     return (sfx * 32767 * 0.85).astype(np.int16)
 
 
+def _synth_shutter_tick(sample_rate: int = 44100, duration: float = 0.08) -> np.ndarray:
+    """Crisp editorial mechanical camera shutter / cut micro-click."""
+    t = np.linspace(0, duration, int(sample_rate * duration))
+    click = np.sin(2 * np.pi * 1650 * t) * np.exp(-t * 130) * 0.55
+    thump = np.sin(2 * np.pi * 140 * t) * np.exp(-t * 95) * 0.45
+    noise = np.random.randn(len(t)) * np.exp(-t * 160) * 0.35
+    sfx = click + thump + noise
+    sfx /= np.max(np.abs(sfx)) + 1e-9
+    return (sfx * 32767 * 0.55).astype(np.int16)
+
+
+def _synth_paper_brush(sample_rate: int = 44100, duration: float = 0.24) -> np.ndarray:
+    """Subtle handmade documentary archival paper / card slide Foley."""
+    t = np.linspace(0, duration, int(sample_rate * duration))
+    noise = np.random.randn(len(t))
+    kernel = np.ones(9) / 9
+    filtered = np.convolve(noise, kernel, mode="same")
+    env = (1 - np.exp(-t * 45)) * np.exp(-t * 14)
+    sfx = filtered * env
+    sfx /= np.max(np.abs(sfx)) + 1e-9
+    return (sfx * 32767 * 0.42).astype(np.int16)
+
+
+def _synth_glass_blip(sample_rate: int = 44100, duration: float = 0.14) -> np.ndarray:
+    """Refined crystal harmonic tick for Vox/Abram data callout cards."""
+    t = np.linspace(0, duration, int(sample_rate * duration))
+    s1 = np.sin(2 * np.pi * 1320 * t) * 0.65
+    s2 = np.sin(2 * np.pi * 2640 * t) * 0.35
+    env = (1 - np.exp(-t * 320)) * np.exp(-t * 28)
+    sfx = (s1 + s2) * env
+    sfx /= np.max(np.abs(sfx)) + 1e-9
+    return (sfx * 32767 * 0.48).astype(np.int16)
+
+
 _FREESOUND_DISABLED = False
 
 
@@ -259,34 +293,20 @@ def _read_wav_file(filepath: str) -> np.ndarray:
 
 
 def _fetch_cached_sfx(category: str) -> str | None:
-    # 1. Check local repository cache_sfx first
+    """Resolve curated studio-safe cached SFX or clean synth (never pulls comedic/gunshot/quiz web roulette)."""
     cache_dir = "cache_sfx"
+    # Curated verified clean assets only (banned: gunshot sfx_833404, quiz ping sfx_644947, multi-whoosh sfx_60019)
     category_files = {
         "dramatic_boom": ["sfx_19284.wav", "sfx_19288.wav", "sfx_461943.wav"],
-        "pop_ding": ["sfx_644944.wav", "sfx_644945.wav", "sfx_644946.wav", "sfx_644947.wav", "sfx_833404.wav"],
+        "pop_ding": ["sfx_644944.wav", "sfx_644945.wav", "sfx_644946.wav"],
         "record_scratch": ["sfx_633719.wav", "sfx_824189.wav"],
-        "success_chime": ["sfx_741580.wav"],
-        "transition_whoosh": ["sfx_59537.wav", "sfx_59538.wav", "sfx_59539.wav", "sfx_221361.wav", "sfx_392697.wav", "sfx_423930.wav"]
+        "success_chime": [],  # Use crisp synthesized crystal blip instead of quiz-show ding
+        "transition_whoosh": ["sfx_59537.wav", "sfx_59538.wav", "sfx_59539.wav", "sfx_221361.wav", "sfx_392697.wav", "sfx_423930.wav"],
     }
-    candidates = category_files.get(category, [])
-    for c_file in candidates:
+    for c_file in category_files.get(category, []):
         p = os.path.join(cache_dir, c_file)
         if os.path.exists(p) and os.path.getsize(p) > 500:
             return p
-
-    # 2. Remote Freesound fallback
-    queries = {
-        "pop_ding": ["cartoon pop sfx", "ui button pop click", "bubble pop sound"],
-        "dramatic_boom": ["vine boom", "cinematic shock boom hit", "sub bass drop"],
-        "success_chime": ["ding correct", "success chime bell", "retro game ding"],
-        "record_scratch": ["record scratch stop", "dj scratch stop", "glitch transition error"]
-    }
-    
-    q_list = queries.get(category, [])
-    for q in q_list:
-        path = _fetch_freesound_sfx(q, max_duration=1.5)
-        if path:
-            return path
     return None
 
 
@@ -397,31 +417,28 @@ def create_sfx_track(
                 whoosh_pool.append(_read_wav_file(wp))
             except Exception:
                 pass
-    if not whoosh_pool and topic:
-        topic_words = [w for w in topic.lower().split() if len(w) > 4]
-        queries = ["whoosh", "swoosh", "transition swoosh"]
-        if topic_words:
-            queries = [f"{topic_words[0]} whoosh"] + queries
-        for q in queries[:2]:
-            path = _fetch_freesound_sfx(q, max_duration=1.5)
-            if path:
-                try:
-                    whoosh_pool.append(_read_wav_file(path))
-                except Exception:
-                    pass
+    # Pure synthesized niche-calibrated air/paper/shutter Foley when cache_sfx absent (zero random quiz/cartoon pulls)
+
+    shutter_sig = _synth_shutter_tick(sample_rate)
+    paper_sig = _synth_paper_brush(sample_rate)
+    blip_sig = _synth_glass_blip(sample_rate)
 
     for idx_b, t_sec in enumerate(clip_boundary_times):
-        w_sig = random.choice(whoosh_pool) if whoosh_pool else _niche_whoosh()
-        # Slightly softer micro-whoosh on mid-segment sub-cuts vs main segment transitions
-        gain = whoosh_volume if idx_b % 2 == 0 else whoosh_volume * 0.72
-        _mix_sig(w_sig, t_sec - 0.14, gain)
+        # Alternate organic micro-Foley: main segment transitions get airy whoosh/paper; intra-segment Shot B gets tactile shutter click
+        if idx_b % 2 == 0:
+            w_sig = random.choice(whoosh_pool) if whoosh_pool else _niche_whoosh()
+            gain = whoosh_volume * 0.86
+            _mix_sig(w_sig, t_sec - 0.13, gain)
+            _mix_sig(paper_sig, t_sec - 0.04, 0.22)
+        else:
+            _mix_sig(shutter_sig, t_sec - 0.02, 0.28)
 
-    # Tactile snap exactly synced to Editorial Callout Badge appearances
+    # Tactile glass tick synced cleanly to Editorial Callout Badge appearances
     if callout_times:
         for ct in callout_times:
-            _mix_sig(pop_sig, ct, 0.42)
+            _mix_sig(blip_sig, ct, 0.34)
     elif len(segment_times) >= 3:
-        _mix_sig(pop_sig, (segment_times[1] + segment_times[2]) / 2.0, 0.35)
+        _mix_sig(blip_sig, (segment_times[1] + segment_times[2]) / 2.0, 0.28)
 
     # Narrative beat cues (glitch twist & revelation chime)
     if sfx_cues:

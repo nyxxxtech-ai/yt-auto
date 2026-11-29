@@ -156,8 +156,10 @@ COMPANION LAYER - NICHE & FORMAT UPGRADE (SHORT):
     - ABSOLUTELY FORBIDDEN IN B-ROLL: Laptop screens, phone screens, web browsers, website URLs, cookie popups, software code, UI dialogs, spreadsheets, desktop screencasts, Google Maps screenshots.
     - NEVER write queries like: "laptop browser search", "website code running", "browsing frequency", "cookie notice", "phone screen", "computer window".
     - ALWAYS anchor business/tech topics in the PHYSICAL INDUSTRIAL ASSETS: e.g. "Boeing cockpit avionics", "container ship gantry crane", "server room corridor", "trading floor floor traders", "semiconductor wafer stepper", "airport ramp cargo".
-  * STRICT NO-METAPHOR VISUAL RULE (CRITICAL FOR VIRAL QUALITY):
+  * STRICT NO-METAPHOR VISUAL RULE (CRITICAL FOR VIRAL QUALITY & RETRIEVAL SIMILARITY):
     - NEVER use metaphorical language, idioms, or abstract analogies in 'broll_query' or 'broll_queries'.
+    - BAN UNFILMABLE MULTI-ENTITY INTERACTIONS ('snake eating lizard', 'dried cyst shell', 'DNA vault'): target single crystal-clear photographable physical entities ('saw-scaled viper', 'artemia brine shrimp', 'Liebherr LR 13000 crane', 'Boeing 777 cockpit').
+    - ALIGNMENT MANDATE: Narration in each segment MUST visually bridge cleanly to its concrete physical `broll_query` (do NOT discuss pure software/pricing while setting `broll_query` to an unrelated engine turbine!).
     - ULTRA-COMPACT 2-4 WORD RULE: Search engines fail on long sentences! broll_query MUST BE 2 TO 4 WORDS MAXIMUM!
     - NEVER append "4k", "1080p", "real footage", "cinematic", "documentary" to broll_query or broll_queries.
 

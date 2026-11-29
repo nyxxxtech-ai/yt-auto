@@ -30,6 +30,17 @@ POWER_WORDS = {
     "NEVER", "EVERY", "INSTANTLY", "DEADLY", "FREEZES", "MELTS", "SNAPS", "GHOST"
 }
 
+ALERT_WORDS = {
+    "DANGER", "DANGEROUS", "DEADLY", "FATAL", "KILL", "DIED", "DEATH", "BANNED",
+    "ZERO", "CRASH", "COLLAPSE", "CRITICAL", "WARNING", "CAUTION", "DESTROYED",
+    "EXPLODED", "MELTS", "SNAPS", "LIE", "LIES", "TRAP", "NEVER", "BRUTAL"
+}
+
+PROOF_WORDS = {
+    "PROVEN", "BREAKTHROUGH", "DISCOVERY", "UNCOVERED", "REVEALED", "ALIVE",
+    "SOLVED", "SHIELD", "SECRET", "TRUTH", "VERIFIED", "SAFE", "SAFETY"
+}
+
 
 def fmt_time(seconds: float) -> str:
     seconds = max(0.0, float(seconds))
@@ -258,20 +269,7 @@ def generate_captions(audio_files: List[str], script: Dict[str, Any], format_typ
     segment_spans = []
     for i, (audio_path, seg) in enumerate(zip(audio_files, script.get("segments", []))):
         if not os.path.exists(audio_path):
-            print(f"Warning: Audio file missing: {audio_path}. Generating fallback audio...")
-            try:
-                from gtts import gTTS
-                tts = gTTS(text=seg["narration"], lang="en")
-                temp_mp3 = f"output/temp_missing_{i}.mp3"
-                tts.save(temp_mp3)
-                subprocess.run(
-                    ["ffmpeg", "-y", "-threads", "2", "-i", temp_mp3, "-ac", "1", "-ar", "24000", audio_path],
-                    capture_output=True, check=True
-                )
-                if os.path.exists(temp_mp3):
-                    os.remove(temp_mp3)
-            except Exception as e:
-                print(f"Failed to generate fallback TTS for missing {audio_path}: {e}")
+            raise FileNotFoundError(f"Missing Gemini TTS segment audio required for captions: {audio_path}")
 
         duration = 5.0
         try:
@@ -378,8 +376,18 @@ def generate_captions(audio_files: List[str], script: Dict[str, Any], format_typ
                     is_power = (clean_w in POWER_WORDS) or bool(re.search(r"\d", clean_w))
 
                     if idx == act_idx:
-                        highlight_c = preset["c_power"] if is_power else preset["c_active"]
-                        pop_scale = 120 if is_power else 113
+                        if clean_w in ALERT_WORDS:
+                            highlight_c = "&H004444EF&"  # Coral crimson (#EF4444 in ASS BGR)
+                            pop_scale = 118
+                        elif clean_w in PROOF_WORDS:
+                            highlight_c = "&H0081B910&"  # Emerald proof (#10B981 in ASS BGR)
+                            pop_scale = 116
+                        elif is_power:
+                            highlight_c = preset["c_power"]
+                            pop_scale = 118
+                        else:
+                            highlight_c = preset["c_active"]
+                            pop_scale = 112
                         part = (
                             f"{{\\c{highlight_c}\\alpha&H00&\\fscx95\\fscy95"
                             f"\\t(0,{pop_ms},0.9,\\fscx{pop_scale}\\fscy{pop_scale})"
@@ -421,8 +429,8 @@ def generate_captions(audio_files: List[str], script: Dict[str, Any], format_typ
 
     outline_color = preset.get("outline_color", "&H00100505&")
     shadow_color = preset.get("shadow_color", "&H80000000&")
-    outline_w = preset.get("outline_w", 9)
-    shadow_d = preset.get("shadow_d", 3)
+    outline_w = min(7, int(preset.get("outline_w", 7)))
+    shadow_d = min(3, int(preset.get("shadow_d", 2)))
 
     ass_header = f"""[Script Info]
 Title: 2026 Kinetic Documentary Typography ({niche.capitalize()})

@@ -39,10 +39,10 @@ def _heuristic_frame_check(frames: list[bytes], topic: str = "", narration: str 
             mean_lum = float(arr.mean())
             std_lum = float(arr.std())
 
-            # 1. Pure black or flat solid color (monochrome / blank canvas)
-            if std_lum < 9.5:
+            # 1. Pure black or flat solid/gradient blank screen (low variance / featureless plate)
+            if std_lum < 12.5 or (mean_lum < 48.0 and std_lum < 15.0):
                 return False, f"Heuristic reject: Flat solid/blank screen in frame {idx} (mean={mean_lum:.1f}, std={std_lum:.1f})"
-            if mean_lum < 8.0 and std_lum < 12.0:
+            if mean_lum < 10.0:
                 return False, f"Heuristic reject: Pure black screen in frame {idx} (mean={mean_lum:.1f})"
 
             # 2. Blank white screen / slide
@@ -198,6 +198,7 @@ def vision_rank_broll_detailed(
         f"   - ANY candidate showing crypto trading charts, candlestick charts, stock tickers, or day-trading screens when narration is about nature, wildlife, geography, biology, space, or history.\n"
         f"   - ANY candidate showing generic VJ party particle loops, EDM tunnel visualizers, neon DJ background loops, disco/rave graphics, or abstract motion graphics lacking physical real-world relevance.\n"
         f"   - FULL-SCREEN SLIDES & TUTORIALS: Reject pure PowerPoint presentation slides, software tutorials, or pure text documents. NOTE: YouTube candidate thumbnails often feature title text or headlines overlaid on genuine video footage. DO NOT zero-score reject a candidate thumbnail solely because of overlaid title lettering if the underlying visual represents the subject!\n"
+        f"   - HOUSEHOLD APPLIANCES & SCHOOL BEAKERS IN FRONTIER PHYSICS/TECH: If video topic is quantum physics, semiconductors, superconductors, magnets, cryostats, lasers, or industrial engineering, ZERO-SCORE REJECT kitchen/household refrigerators, air conditioner boxes, laundry machines, convenience stores, OR generic school glass chemistry beakers boiling colored liquid on hot plates.\n"
         f"   - BIOLOGY / POLLEN IN PHYSICS & ENGINEERING: If the topic is quantum mechanics, physics, optics, lasers, semiconductors, or engineering (NOT botany, flowers, or microbiology), ZERO-SCORE REJECT electron micrographs (SEM) showing spiky biological pollen grains, plant spores, algae/diatoms, fungal cells, or insects.\n"
         f"   - TALKING HEADS: Reject candidates where a vlogger/podcaster/interview facecam fills the screen talking directly to camera with no documentary B-roll content.\n"
         f"   - ANY candidate showing animated channel intro stingers, opening bumper logos, or 'like & subscribe' graphics.\n"

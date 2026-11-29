@@ -131,19 +131,27 @@ def generate_thumbnail(final_video_path: str, thumbnail_text: str, topic_prompt:
     print(f"[Thumbnail] Hook: '{line1}' / '{line2}' | Badge: '{badge_text}'")
 
     bg_file = None
-    # Priority 1: Prefer clean overlay-free assembled_video.mp4 so hero frame NEVER clips burnt-in cards/captions
-    hero_source = final_video_path
-    clean_assembled = "output/assembled_video.mp4"
-    using_clean_source = False
-    if os.path.exists(clean_assembled) and os.path.getsize(clean_assembled) > 50_000:
-        hero_source = clean_assembled
-        using_clean_source = True
-    if hero_source and os.path.exists(hero_source):
-        try:
-            from PIL import Image
-            import numpy as np
-            best_score = -1.0
-            best_frame_p = None
+    # Priority 1: Scan raw Shot A full-bleed B-roll frames (avoids Shot B 2.5D card borders & dark bands)
+    import glob as _glob
+    cand_paths = []
+    for seg_i in range(8):
+        raw_jpg = f"output/broll_{seg_i}.jpg"
+        raw_mp4 = f"output/broll_{seg_i}.mp4"
+        cand_f = f"output/thumb_cand_{seg_i}.jpg"
+        if os.path.exists(raw_jpg) and os.path.getsize(raw_jpg) > 10_000:
+            cand_paths.append((raw_jpg, True))
+        elif os.path.exists(raw_mp4) and os.path.getsize(raw_mp4) > 20_000:
+            subprocess.run(
+                ["ffmpeg", "-y", "-threads", "2", "-ss", "1.10", "-i", raw_mp4, "-frames:v", "1", "-q:v", "2", cand_f],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=12,
+            )
+            if os.path.exists(cand_f) and os.path.getsize(cand_f) > 10_000:
+                cand_paths.append((cand_f, True))
+
+    if not cand_paths:
+        hero_source = "output/assembled_video.mp4" if os.path.exists("output/assembled_video.mp4") else final_video_path
+        using_clean = (hero_source == "output/assembled_video.mp4")
+        if hero_source and os.path.exists(hero_source):
             dur_probe = 28.0
             try:
                 dur_probe = float(subprocess.check_output(
@@ -152,40 +160,57 @@ def generate_thumbnail(final_video_path: str, thumbnail_text: str, topic_prompt:
                 ).strip())
             except Exception:
                 pass
-            for fi, frac in enumerate([0.08, 0.28, 0.52, 0.72, 0.86]):
+            for fi, frac in enumerate([0.05, 0.22, 0.42, 0.62, 0.84]):
                 cand_f = f"output/thumb_cand_{fi}.jpg"
                 ts_f = max(0.3, min(dur_probe - 0.4, dur_probe * frac))
                 subprocess.run(
-                    ["ffmpeg", "-y", "-threads", "2", "-ss", f"{ts_f:.2f}", "-i", hero_source,
-                     "-frames:v", "1", "-q:v", "2", cand_f],
-                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=12
+                    ["ffmpeg", "-y", "-threads", "2", "-ss", f"{ts_f:.2f}", "-i", hero_source, "-frames:v", "1", "-q:v", "2", cand_f],
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=12,
                 )
                 if os.path.exists(cand_f) and os.path.getsize(cand_f) > 10_000:
+                    cand_paths.append((cand_f, using_clean))
+
+    if cand_paths:
+        try:
+            from PIL import Image
+            import numpy as np
+            best_score = -1.0
+            best_crop_box = None
+            best_frame_p = None
+            for cand_f, _is_clean in cand_paths:
+                try:
                     with Image.open(cand_f) as cim:
-                        # Score center-crop richness inside unobstructed mid zone (below y=360 callouts, above y=1320 captions)
-                        cw, ch = cim.size
-                        y_lo = 0.16 if using_clean_source else 0.24
-                        y_hi = 0.68 if using_clean_source else 0.64
-                        mid_crop = np.array(cim.crop((0, int(ch * y_lo), cw, int(ch * y_hi))).convert("L"), dtype=np.float32)
-                        gx = np.abs(np.diff(mid_crop, axis=1)).mean()
-                        gy = np.abs(np.diff(mid_crop, axis=0)).mean()
-                        std_v = float(mid_crop.std())
-                        mean_v = float(mid_crop.mean())
-                        if mean_v > 28.0 and std_v > 18.0:
-                            sharp = float(gx + gy) * (std_v ** 0.5)
-                            if sharp > best_score:
-                                best_score = sharp
+                        cim_rgb = cim.convert("RGB")
+                        cw, ch = cim_rgb.size
+                        crop_h = max(200, min(ch, int(cw * 9 / 16)))
+                        y_steps = [0.16, 0.30, 0.44] if ch > crop_h * 1.1 else [0.0]
+                        for yf in y_steps:
+                            y0 = min(max(0, int((ch - crop_h) * yf / 0.6)), max(0, ch - crop_h))
+                            patch = cim_rgb.crop((0, y0, cw, y0 + crop_h))
+                            arr = np.array(patch, dtype=np.float32)
+                            luma = 0.299 * arr[:, :, 0] + 0.587 * arr[:, :, 1] + 0.114 * arr[:, :, 2]
+                            top_mean = float(luma[: crop_h // 2, :].mean())
+                            bot_mean = float(luma[crop_h // 2 :, :].mean())
+                            std_v = float(luma.std())
+                            # Reject pitch-black sky/void halves and flat synthetic backgrounds
+                            if top_mean < 24.0 or bot_mean < 20.0 or std_v < 20.0:
+                                continue
+                            # Reject sharp rectangular print-lift card borders (abrupt horizontal border jump)
+                            gx = np.abs(np.diff(luma, axis=1)).mean()
+                            gy = np.abs(np.diff(luma, axis=0)).mean()
+                            sat = float((arr.max(axis=2) - arr.min(axis=2)).mean())
+                            rich_sc = float(gx + gy) * (min(std_v, 70.0) ** 0.5) * (1.0 + min(sat, 80.0) / 80.0)
+                            if rich_sc > best_score:
+                                best_score = rich_sc
                                 best_frame_p = cand_f
-            if best_frame_p:
+                                best_crop_box = (0, y0, cw, y0 + crop_h)
+                except Exception:
+                    continue
+            if best_frame_p and best_crop_box:
                 with Image.open(best_frame_p) as bim:
-                    bim = bim.convert("RGB")
-                    bw, bh = bim.size
-                    crop_h = max(200, int(bw * 9 / 16))
-                    safe_frac = 0.14 if using_clean_source else 0.24
-                    y0 = min(max(0, int(bh * safe_frac)), max(0, bh - crop_h))
-                    bim.crop((0, y0, bw, min(bh, y0 + crop_h))).resize((1280, 720), Image.Resampling.LANCZOS).save("output/hook_frame.jpg", "JPEG", quality=94)
+                    bim.convert("RGB").crop(best_crop_box).resize((1280, 720), Image.Resampling.LANCZOS).save("output/hook_frame.jpg", "JPEG", quality=94)
                 bg_file = "output/hook_frame.jpg"
-                print(f"[Thumbnail] Extracted high-contrast video hero frame ({best_frame_p}, score={best_score:.1f}) as thumbnail base.")
+                print(f"[Thumbnail] Extracted full-bleed luminous hero frame ({best_frame_p}, score={best_score:.1f}) as thumbnail base.")
         except Exception as vf_err:
             print(f"[Thumbnail] Hero frame extraction note: {vf_err}")
 
@@ -207,16 +232,15 @@ def generate_thumbnail(final_video_path: str, thumbnail_text: str, topic_prompt:
         else:
             base = Image.new("RGB", (W, H), (12, 16, 26))
 
-        base = ImageEnhance.Contrast(base).enhance(1.14)
-        base = ImageEnhance.Color(base).enhance(1.12).convert("RGBA")
+        base = ImageEnhance.Contrast(base).enhance(1.16)
+        base = ImageEnhance.Color(base).enhance(1.18).convert("RGBA")
 
-        # Smooth edge darkening gradient for unmistakable poster typography contrast
+        # Keep upper hero imagery luminous; feather bottom contrast only behind display title
         grad = Image.new("RGBA", (W, H), (0, 0, 0, 0))
         gd = ImageDraw.Draw(grad)
         for y in range(H):
             t = y / float(H)
-            # Darker top edge + center focus scrim + bottom contrast fade
-            alpha = int(min(210, 65 + (145 * max(0.0, (t - 0.35) / 0.65))))
+            alpha = int(min(168, 22 + (146 * max(0.0, (t - 0.30) / 0.70))))
             gd.line([(0, y), (W, y)], fill=(5, 8, 16, alpha))
         comp = Image.alpha_composite(base, grad)
 

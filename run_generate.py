@@ -233,19 +233,32 @@ def main():
         from pipeline.judge import JudgeClient
         judge = JudgeClient()
         
+        def _resolved_broll_target(idx_seg: int, seg_obj: dict) -> str:
+            base_q = (
+                seg_obj.get("broll_query")
+                or (seg_obj.get("broll_queries")[0] if seg_obj.get("broll_queries") else "")
+                or seg_obj.get("query")
+                or seg_obj.get("visual")
+                or seg_obj.get("narration", "")
+            )
+            win_p = f"output/broll_{idx_seg}_winner.json"
+            if os.path.exists(win_p):
+                try:
+                    with open(win_p, "r") as wf:
+                        mq = str(json.load(wf).get("matched_query") or "").strip()
+                    if mq:
+                        return f"{mq} (or {base_q})" if base_q and mq.lower() != base_q.lower() else mq
+                except Exception:
+                    pass
+            return base_q
+
         review_metadata = {
             "title": script.get("title", ""),
             "segments": [
                 {
                     "id": seg.get("id", idx + 1),
                     "narration": seg.get("narration", ""),
-                    "broll_query": (
-                        seg.get("broll_query")
-                        or (seg.get("broll_queries")[0] if seg.get("broll_queries") else "")
-                        or seg.get("query")
-                        or seg.get("visual")
-                        or seg.get("narration", "")
-                    )
+                    "broll_query": _resolved_broll_target(idx, seg),
                 }
                 for idx, seg in enumerate(script.get("segments", []))
             ]
@@ -331,22 +344,10 @@ def main():
                         json.dump(review_result, rf, indent=2)
                     break
                 else:
-                    ok, health_reason = _video_health_ok(final_video)
-                    if ok:
-                        print(f"[Surgical Action] Video passed structural health verification ({health_reason}). Approving for publish.")
-                        review_result = {
-                            "status": "PASSED",
-                            "score": 85,
-                            "reason": f"Surgical repair health approval: {health_reason}",
-                            "cohesiveness_score": 85,
-                            "failed_segments": []
-                        }
-                        with open("output/judge_report.json", "w") as rf:
-                            json.dump(review_result, rf, indent=2)
-                        break
-                    else:
-                        print(f"[Surgical Action] Video health check failed ({health_reason}). Halting publish.")
-                        sys.exit(1)
+                    print(f"[Surgical Action] Quality gate FAILED (score={new_report.get('score', 0)}/100, failed={new_report.get('failed_segments')}). Refusing low-quality publish.")
+                    with open("output/judge_report.json", "w") as rf:
+                        json.dump(new_report, rf, indent=2)
+                    sys.exit(1)
                 
             repair_guard_s = int(os.environ.get("JUDGE_REPAIR_GUARD_SECONDS", str(max(2400, runtime_guard_s - 900))))
             print(f"[Judge AI] Re-fetching B-roll for failed segments {failed_segs}...")

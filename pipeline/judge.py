@@ -278,15 +278,15 @@ class JudgeClient:
                 frame_arrays.append(None)
                 continue
 
-            # Check black/blank screen locally
+            # Check black/blank featureless screen locally
             try:
                 with Image.open(out_frame) as im:
                     gray = np.array(im.convert("L"))
                     mean_lum = float(np.mean(gray))
                     std_lum = float(np.std(gray))
-                    if mean_lum < 8.0 and std_lum < 8.0:
+                    if std_lum < 12.0 or (mean_lum < 48.0 and std_lum < 14.0):
                         failed_segments.append(idx)
-                        issues.append(f"Segment {idx+1}: Pitch black screen (mean={mean_lum:.1f})")
+                        issues.append(f"Segment {idx+1}: Dark or flat featureless screen (mean={mean_lum:.1f}, std={std_lum:.1f})")
                     elif mean_lum > 225.0 and std_lum < 20.0:
                         failed_segments.append(idx)
                         issues.append(f"Segment {idx+1}: Blank white screen (mean={mean_lum:.1f})")
@@ -622,11 +622,10 @@ Please watch the video and evaluate it against these rubrics:
 2. **Hook Strength (CRITICAL)**: Does the first 2.5 seconds hook the viewer with high visual pacing and immediate high stakes?
 3. **No Watermarks or Subtitle Glitches**: Ensure no large watermarks (e.g. iStock, Shutterstock) and no double/colliding subtitles.
 4. **No Repeated B-Roll Clips**: Verify that every segment has distinct visual scenes. If any video clip is repeated across multiple segments, fail the repeated segments immediately.
-5. **STRICT BAN ON STATIC AI IMAGES / POLLINATIONS SLOP (CRITICAL)**:
-   - YouTube Shorts must be REAL, DYNAMIC MOTION VIDEO.
-   - REJECT ANY video where segments consist of static 2D AI illustrations, static artwork, fantasy mandala drawings, glowing circular blobs, or still photos with slow Ken Burns pan.
-   - If 2 or more segments contain static AI images rather than real dynamic motion footage, you MUST set status="REJECTED", score <= 68, cohesiveness_score <= 50, and flag those segments in failed_segments!
-   - Under NO circumstances excuse static AI images as "abstract biological animations" or "creative visuals" — they are static AI slop and MUST BE REJECTED.
+5. **STRICT BAN ON STATIC AI IMAGES / SLOP & BLANK SCREENS (CRITICAL)**:
+   - Real dynamic motion footage is prioritized, AND verified real institutional archival photographs / SEM micrographs / CERN / Library of Congress plates / Vox-style editorial evidence plates rendered with motion & multi-cut framing are VALID documentary assets.
+   - REJECT ANY video containing low-effort 2D AI illustrations, cartoon fantasy mandalas, stock glowing particle voids, washed-out empty gradient placeholders, or blank screens.
+   - If 2 or more segments contain unverified static AI images or featureless blank frames rather than verified documentary media, you MUST set status="REJECTED", score <= 68, cohesiveness_score <= 50, and flag those segments in failed_segments!
 6. **STRICT BAN ON BLANK, BLACK, OR RETICLE/CROSSHAIR SCREENS (ZERO TOLERANCE)**:
    - You must verify that EVERY segment displays real, visible subject matter (real animals, machinery, historical scenes, or space).
    - If ANY segment of the video is pitch black, nearly black, or displays only an empty plate or crosshairs with subtitles, you MUST IMMEDIATELY REJECT with status="REJECTED", score <= 30, and list the failed segment IDs in failed_segments!

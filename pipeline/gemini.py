@@ -726,11 +726,11 @@ class GeminiClient:
 
         word_count = max(1, len(text.split()))
         is_long_form = bool(total_segments and total_segments >= 10)
-        # Tight guard: Shorts (~2.2-3.2 words/s) reject slow 15s AI hallucinations; Longs allow natural breathing room
+        # Generous expressive breathing room while still catching runaway 20s+ TTS hallucinations
         if is_long_form:
-            max_expected_s = max(10.0, word_count * 0.56 + 2.5)
+            max_expected_s = max(11.0, word_count * 0.62 + 2.8)
         else:
-            max_expected_s = min(10.8, max(5.8, word_count * 0.48 + 1.8))
+            max_expected_s = min(12.2, max(6.4, word_count * 0.56 + 2.2))
 
         def _estimate_audio_secs(raw_audio: bytes, mime: str) -> float:
             if raw_audio.startswith(b"RIFF") and len(raw_audio) > 44:
@@ -743,6 +743,50 @@ class GeminiClient:
                     pass
             return len(raw_audio) / 48000.0  # 24kHz 16-bit mono PCM
 
+        def _trim_pcm_edges(raw_audio: bytes, mime: str) -> bytes:
+            """Trim dead leading/trailing silence (<140 PCM16 amplitude) before pacing check."""
+            try:
+                import struct
+                pcm = raw_audio
+                is_wav = raw_audio.startswith(b"RIFF") and len(raw_audio) > 44
+                sr = 24000
+                if is_wav:
+                    import io as _io
+                    with wave.open(_io.BytesIO(raw_audio), "rb") as wf_r:
+                        if wf_r.getsampwidth() != 2 or wf_r.getnchannels() != 1:
+                            return raw_audio
+                        sr = wf_r.getframerate() or 24000
+                        pcm = wf_r.readframes(wf_r.getnframes())
+                if len(pcm) < 4800 or len(pcm) % 2 != 0:
+                    return raw_audio
+                samples = struct.unpack(f"<{len(pcm) // 2}h", pcm)
+                n_s = len(samples)
+                step = max(1, sr // 100)  # 10ms hops
+                first_idx, last_idx = 0, n_s
+                for i in range(0, n_s, step):
+                    if max(abs(x) for x in samples[i:i + step]) > 140:
+                        first_idx = max(0, i - step * 3)
+                        break
+                for i in range(n_s - step, -1, -step):
+                    if max(abs(x) for x in samples[i:i + step]) > 90:
+                        last_idx = min(n_s, i + step * 10)
+                        break
+                if last_idx <= first_idx + sr // 4:
+                    return raw_audio
+                trimmed = pcm[first_idx * 2:last_idx * 2]
+                if not is_wav:
+                    return trimmed
+                import io as _io
+                out_buf = _io.BytesIO()
+                with wave.open(out_buf, "wb") as wf_w:
+                    wf_w.setnchannels(1)
+                    wf_w.setsampwidth(2)
+                    wf_w.setframerate(sr)
+                    wf_w.writeframes(trimmed)
+                return out_buf.getvalue()
+            except Exception:
+                return raw_audio
+
         def _build_tts_payload(tts_text: str) -> dict:
             return {
                 "contents": [{"role": "user", "parts": [{"text": tts_text}]}],
@@ -754,8 +798,9 @@ class GeminiClient:
                 },
             }
 
+        # Clean cue avoids '(do not read instructions)' meta-chatter & theatrical pauses on 3.8-flash-tts
         prompt_variants = [
-            f"Say ONLY the following words verbatim in a {short_style} tone (do not read instructions): {text}",
+            f"Read naturally in a {short_style} voice: {text}",
             text,
         ]
 
@@ -777,6 +822,7 @@ class GeminiClient:
                     inline = data["candidates"][0]["content"]["parts"][0]["inlineData"]
                     audio_bytes = base64.b64decode(inline["data"])
                     mime_type = inline["mimeType"]
+                    audio_bytes = _trim_pcm_edges(audio_bytes, mime_type)
                     est_dur = _estimate_audio_secs(audio_bytes, mime_type)
                     if est_dur > max_expected_s:
                         print(f"[TTS] Warning: {tts_m} returned anomalously long audio ({est_dur:.1f}s > {max_expected_s:.1f}s for {word_count}w). Retrying clean text...")
