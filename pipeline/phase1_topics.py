@@ -171,6 +171,7 @@ THE "MIND-BLOWN" TOPIC MANDATE (ZERO GENERIC SLOP):
 3. CONCRETE NAMED ANCHOR: Always name the exact real-world organism (with common or binomial name), specific machine, alloy, cartel, or event. Never use vague generalities like 'an animal' or 'scientists found a machine'.
 4. INSTANT CURIOSITY TEST: Would someone scrolling TikTok or YouTube Shorts at 1 AM immediately stop and text this to a friend? If no, DISCARD IT.
 5. ZERO DRY LOGISTICS: Strictly forbidden are municipal pavement reports, airport tarmac weight regulations, dry corporate filings, or generic textbook definitions.
+6. FILMABILITY (MANDATORY): A Short is a VISUAL medium. Only propose topics whose story can be told with REAL video footage that exists in stock/archival libraries (animals, machines, places, materials, processes, weather, people working). Reject topics that are mostly invisible (abstract theory, quantum states, internal corporate deals, legal rulings) unless every beat can still be shown with concrete footage.
 
 Do NOT suggest any topic similar to these recently published topics:
 {json.dumps(recent_topics, indent=2)}
@@ -183,6 +184,7 @@ Each object must have exactly these fields:
 - "hook_type": one of "curiosity_gap", "contrarian", "time_pressure", "self_identification", "narrative_pull"
 - "for_format": "short", "long", or "both"
 - "subcluster": "{current_subcluster}"
+- "shot_list": 4 strings, each a 2-3 word stock-footage search query for a concrete REAL shot that tells this story (e.g. "tunnel boring machine", "liquid nitrogen pour", "mantis shrimp strike"). No abstract words, no 'concept', 'animation', 'diagram'.
 """
 
     print(f"[Phase1] Requesting topics for {niche_name} — subcluster: '{current_subcluster}' | trending: {is_trending}")
@@ -204,6 +206,17 @@ Each object must have exactly these fields:
 
     # ── 4. Filter generated topics: boundary validation + deduplication ───────
     selected_topic = None
+    # V6: rank valid candidates by how many of their planned shots have real licensed footage
+    try:
+        from pipeline.visual_feasibility import rank_candidates
+        _valid = [it for it in topics_list if isinstance(it, dict)
+                  and it.get("for_format", "both") in (format_type, "both")
+                  and validate_topic_boundary(it.get("topic", "").strip(), boundary)[0]
+                  and not is_duplicate(it.get("topic", "").strip(), published)]
+        if _valid:
+            topics_list = rank_candidates(_valid)
+    except Exception as _vf_err:
+        print(f"[Feasibility] ranking skipped: {_vf_err}")
     for item in topics_list:
         if not isinstance(item, dict):
             continue

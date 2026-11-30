@@ -329,6 +329,14 @@ You MUST return your response ONLY as a raw JSON object with no markdown syntax.
             from pipeline.creative_director import pick_story_format, format_brief_block
             _cd_fmt = pick_story_format(_cd_channel)
             prompt += format_brief_block(_cd_fmt)
+            _vshots = [s for s in (topic.get("verified_shots") or []) if isinstance(s, str)]
+            if _vshots:
+                prompt += (
+                    "\nVERIFIED FOOTAGE THAT EXISTS FOR THIS STORY (real clips confirmed in our licensed libraries):\n"
+                    + "\n".join(f"- {v}" for v in _vshots)
+                    + "\nWrite the narration so each beat can be SHOWN with one of these shots, and use these exact phrases as "
+                    "broll_query values wherever they fit the beat. Prefer them over inventing new queries.\n"
+                )
             print(f"[CreativeDirector] Story format for this Short: {_cd_fmt['name']} ({_cd_fmt['id']})")
         except Exception as _cd_err:
             print(f"[CreativeDirector] Format rotation skipped: {_cd_err}")

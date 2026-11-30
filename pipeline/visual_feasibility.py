@@ -1,0 +1,106 @@
+"""
+Visual feasibility gate (V6) — pick topics we can actually SHOW.
+
+The #1 cause of mismatched B-roll was upstream: topics like "Bismuth-antimony topological
+insulators" or "corporate middleman syndicates" have almost no real footage, so Phase 4 is forced
+into stills, picture-in-picture "detail view" plates and loosely related stock. Professional faceless
+channels choose stories by footage availability first.
+
+For each candidate topic the topic writer now proposes a 4-shot list (2-3 word stock queries).
+This module checks every shot against the licensed video libraries the pipeline uses first
+(Pexels + Pixabay, both API-key, both cheap JSON calls) and scores the topic by how many shots
+have at least 2 real portrait-friendly video hits. Cost: <= 40 tiny HTTP requests per run.
+The verified shots are handed to the script writer so narration is written around footage that exists.
+"""
+from __future__ import annotations
+
+import os
+from concurrent.futures import ThreadPoolExecutor
+
+import requests
+
+
+_STOP = {"the", "and", "with", "from", "close", "closeup", "shot", "view", "footage", "video", "real", "of", "in", "on", "a", "an"}
+
+
+def _key_words(q: str) -> list[str]:
+    import re
+    return [w for w in re.findall(r"[a-z0-9]+", q.lower()) if len(w) > 2 and w not in _STOP]
+
+
+def _relevant(text: str, words: list[str]) -> bool:
+    """A result is relevant if >= 60% of the shot's key words appear in its own title/tags/slug."""
+    if not words:
+        return False
+    t = text.lower()
+    need = max(1, -(-len(words) * 3 // 5))
+    return sum(1 for w in words if w in t or (w.endswith("s") and w[:-1] in t)) >= need
+
+
+def _pexels_hits(q: str, words: list[str]) -> int:
+    key = os.environ.get("PEXELS_API_KEY", "")
+    if not key:
+        return 0
+    try:
+        r = requests.get(
+            "https://api.pexels.com/videos/search",
+            params={"query": q, "per_page": 8},
+            headers={"Authorization": key}, timeout=12,
+        )
+        vids = r.json().get("videos", []) if r.status_code == 200 else []
+        # Pexels exposes no title; the public URL slug carries the human description
+        return sum(1 for v in vids if _relevant(str(v.get("url", "")).replace("-", " "), words))
+    except Exception:
+        return 0
+
+
+def _pixabay_hits(q: str, words: list[str]) -> int:
+    key = os.environ.get("PIXABAY_API_KEY", "")
+    if not key:
+        return 0
+    try:
+        r = requests.get(
+            "https://pixabay.com/api/videos/",
+            params={"key": key, "q": q[:100], "per_page": 8, "safesearch": "true"}, timeout=12,
+        )
+        hits = r.json().get("hits", []) if r.status_code == 200 else []
+        return sum(1 for h in hits if _relevant(str(h.get("tags", "")), words))
+    except Exception:
+        return 0
+
+
+def shot_hits(q: str) -> int:
+    words = _key_words(q)
+    return _pexels_hits(q, words) + _pixabay_hits(q, words)
+
+
+def score_topic(item: dict) -> tuple[float, list[str]]:
+    """Return (score 0-1, verified_shots). Score = share of planned shots with >= 2 real clips."""
+    shots = [s.strip() for s in (item.get("shot_list") or []) if isinstance(s, str) and s.strip()][:4]
+    if not shots:
+        return 0.0, []
+    with ThreadPoolExecutor(max_workers=4) as ex:
+        hits = list(ex.map(shot_hits, shots))
+    verified = [s for s, h in zip(shots, hits) if h >= 2]
+    print(f"[Feasibility] '{str(item.get('topic',''))[:60]}' -> {len(verified)}/{len(shots)} shots filmable {dict(zip(shots, hits))}")
+    return len(verified) / len(shots), verified
+
+
+def rank_candidates(candidates: list[dict], min_score: float = 0.75) -> list[dict]:
+    """Annotate each candidate with feasibility and return best-first. Never raises."""
+    if os.environ.get("VISUAL_FEASIBILITY", "1") != "1":
+        return candidates
+    scored = []
+    for idx, c in enumerate(candidates):
+        try:
+            s, verified = score_topic(c)
+        except Exception:
+            s, verified = 0.0, []
+        c["visual_score"] = round(s, 2)
+        c["verified_shots"] = verified
+        scored.append((s, -idx, c))
+    scored.sort(key=lambda t: (t[0], t[1]), reverse=True)
+    ranked = [c for _, _, c in scored]
+    if ranked and ranked[0].get("visual_score", 0) < min_score:
+        print(f"[Feasibility] Best candidate only {ranked[0].get('visual_score')} filmable (min {min_score}).")
+    return ranked
