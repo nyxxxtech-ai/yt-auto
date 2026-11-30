@@ -59,7 +59,8 @@ _BAN = re.compile(r"\b(podcast|lecture|explained|explains|reaction|reacts|review
                   r"animation|animated|3d|cgi|blender|render|cartoon|meme|asmr|music video|lyrics|"
                   r"trailer|full movie|vlog|unboxing|top 10|top ten|compilation|ai generated|original mix|remix|mix|"
                   r"official|song|music|beats?|lofi|meditation|consciousness|spiritual|healing|frequency|"
-                  r"prophecy|conspiracy|motivation(al)?|sermon|astrology|horoscope|nightcore)\b", re.I)
+                  r"prophecy|conspiracy|motivation(al)?|sermon|astrology|horoscope|nightcore|"
+                  r"top \d+|\d+ (strange|weird|amazing|bizarre)|finally (solved|explained)|you won'?t believe)\b", re.I)
 
 
 def _proxy() -> str:
@@ -328,10 +329,14 @@ def _build_plan_inner() -> dict:
             caps.append(wd)
         else:
             break
-    head = " ".join(caps if len(caps) >= 1 and len(" ".join(caps)) >= 5 else hw[:3])
-    head_st, subj_st = _stems(head), _stems(subject)
+    # only a real Capitalised name counts as the "named phenomenon"; never generic opening words
+    head = " ".join(caps) if caps and len(" ".join(caps)) >= 5 else ""
+    _FILLER = {"bizarre", "strange", "phenomenon", "mystery", "mysterious", "secret", "weird", "amazing",
+               "incredible", "terrifying", "insane", "shocking", "unbelievable", "impossible", "hidden", "truth"}
+    head_st = {w for w in _stems(head) if w not in _FILLER}
+    subj_st = {w for w in _stems(subject) if w not in _FILLER}
     subj = subj_st | head_st
-    queries = [q for q in dict.fromkeys([head, subject, f"{subject} slow motion", f"{subject} close up"]) if q]
+    queries = [q for q in dict.fromkeys([head, subject, f"{subject} slow motion", f"{subject} close up"]) if q.strip()]
     for s in (meta.get("verified_shots") or [])[:1]:
         queries.append(s)
     found: dict[str, dict] = {}
