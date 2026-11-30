@@ -392,6 +392,90 @@ def _lyria_music(topic: str, duration_seconds: int, niche: str, out_wav: str) ->
     return False
 
 
+_OV_MOODS = {
+    "science": ["electronic ambient", "downtempo electronic", "synth", "electronica"],
+    "nature": ["ambient cinematic", "chillout", "downtempo", "ambient"],
+    "history": ["filmscore", "epic orchestral", "cinematic", "orchestral"],
+    "engineering": ["electronic", "techno", "industrial electronic", "cinematic electronic"],
+    "business": ["hip hop instrumental", "downtempo", "lounge", "electronic beat"],
+}
+_OV_GOOD_GENRES = {"electronic", "ambient", "downtempo", "chillout", "electronica", "filmscore", "soundtrack",
+                   "cinematic", "orchestral", "classical", "neoclassical", "techno", "idm", "triphop", "hiphop",
+                   "lounge", "newage", "synthpop", "house", "minimal", "instrumentalpop", "experimental"}
+
+
+def _openverse_music(niche: str, recent: list) -> tuple[str, str, str] | None:
+    """V7: fresh CC0 / CC-BY full-length tracks (Jamendo/ccMixter via Openverse, no API key).
+    Never NC/ND licences (channels are monetized). Returns (local_path, credit_line, track_id)."""
+    import random as _r
+    import requests as _rq
+    if os.environ.get("OPENVERSE_MUSIC", "1") != "1":
+        return None
+    moods = list(_OV_MOODS.get(niche, _OV_MOODS["science"]))
+    _r.shuffle(moods)
+    cache_dir = "cache_music"
+    os.makedirs(cache_dir, exist_ok=True)
+    for q in moods[:3]:
+        try:
+            r = _rq.get("https://api.openverse.org/v1/audio/",
+                        params={"q": q, "license": "by,cc0", "source": "jamendo,ccmixter",
+                                "page_size": 20, "page": _r.randint(1, 2)},
+                        headers={"User-Agent": "yt-auto-music/1.0"}, timeout=20)
+            if r.status_code != 200:
+                print(f"[Music] Openverse {r.status_code} for '{q}'")
+                continue
+            res = r.json().get("results", [])
+        except Exception as e:
+            print(f"[Music] Openverse error: {e}")
+            continue
+        good = []
+        for t in res:
+            tid = f"ov_{t.get('id')}"
+            dur = (t.get("duration") or 0) / 1000.0
+            genres = {str(g).lower().replace("-", "").replace(" ", "") for g in (t.get("genres") or [])}
+            title = str(t.get("title") or "").lower()
+            if tid in recent or not t.get("url") or not (55 <= dur <= 420):
+                continue
+            if str(t.get("license", "")).lower() not in ("by", "cc0"):
+                continue
+            if any(b in title for b in ("vocal", "song", "feat", "ft.", "amateur", "demo", "test", "karaoke", "rap ", "lyrics")):
+                continue
+            if not genres or not (genres & _OV_GOOD_GENRES) or genres & {"rock", "metal", "pop", "punk", "country", "folk", "reggae", "jazz", "blues", "singersongwriter"}:
+                continue
+            good.append(t)
+        _r.shuffle(good)
+        for t in good[:3]:
+            tid = f"ov_{t.get('id')}"
+            mp3 = os.path.join(cache_dir, f"{tid}.mp3")
+            try:
+                if not os.path.exists(mp3):
+                    with _rq.get(t["url"], timeout=60, stream=True) as dl:
+                        dl.raise_for_status()
+                        with open(mp3, "wb") as f:
+                            for chunk in dl.iter_content(65536):
+                                f.write(chunk)
+                wav = os.path.join(cache_dir, f"{tid}.wav")
+                subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", mp3, "-t", "240", "-ar", "44100", wav],
+                               check=True, timeout=120)
+                os.remove(mp3)
+                lic = "CC0" if str(t.get("license")).lower() == "cc0" else f"CC BY {t.get('license_version') or '4.0'}"
+                credit = (f"Music: \"{t.get('title')}\" by {t.get('creator')} ({lic}) "
+                          f"{t.get('foreign_landing_url') or ''}").strip()
+                # keep the cache small: newest 12 Openverse tracks
+                ov = sorted((f for f in os.listdir(cache_dir) if f.startswith("ov_")),
+                            key=lambda f: os.path.getmtime(os.path.join(cache_dir, f)))
+                for old in ov[:-12]:
+                    try:
+                        os.remove(os.path.join(cache_dir, old))
+                    except OSError:
+                        pass
+                print(f"[Music] Openverse track: {t.get('title')} by {t.get('creator')} [{lic}] genres={t.get('genres')}")
+                return wav, credit, tid
+            except Exception as e:
+                print(f"[Music] Openverse download failed: {e}")
+    return None
+
+
 def generate_music(topic: str, duration_seconds: int = 35) -> str:
     out_path = "output/music.wav"
     if os.path.exists(out_path) and os.path.getsize(out_path) > 1000:
@@ -463,7 +547,7 @@ def generate_music(topic: str, duration_seconds: int = 35) -> str:
         recent_history.append(track_id)
         try:
             with open(history_file, "w") as hf:
-                json.dump(recent_history[-10:], hf)
+                json.dump(recent_history[-40:], hf)
         except Exception:
             pass
         return out_path
@@ -473,6 +557,12 @@ def generate_music(topic: str, duration_seconds: int = 35) -> str:
     if _lyria_music(topic, duration_seconds, niche, _lyria_wav):
         _write_music_credit("Original score generated for this video (Google Lyria).")
         return _finalize_music_bed(_lyria_wav, f"lyria_{int(time.time())}")
+
+    # 0.5 V7: fresh licensed full-length track per video (no repeats; credit goes to description)
+    _ov = _openverse_music(niche, recent_history)
+    if _ov:
+        _write_music_credit(_ov[1])
+        return _finalize_music_bed(_ov[0], _ov[2])
 
     # 1a. Cached fresh Freesound stems (rotating non-repeating tracks)
     cached_fs = [
