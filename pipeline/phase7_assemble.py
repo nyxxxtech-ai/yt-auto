@@ -164,6 +164,38 @@ def _harvest_emergency_visual(seg_query: str, seg_narration: str, out_path: str,
 _XFADE_TRANSITIONS = ("fade", "smoothleft", "smoothright", "fade")
 
 
+
+def _shot_match_eq(src: str, at: float) -> str:
+    """V7.3 automatic shot matching: mixed sources (720p YouTube experiment, Pexels, Wikimedia) carry their
+    own colour cast and exposure, so one shared grade on top still looks like a stitched compilation.
+    From ONE sampled frame: partial gray-world white balance (half strength, never a full neutralise, which
+    would kill real sunsets/lava) and a gentle levels stretch toward a common range. Pure YUV eq, ~0 cost."""
+    try:
+        import numpy as np
+        from PIL import Image
+        import io as _io
+        raw = subprocess.run(["ffmpeg", "-v", "error", "-ss", f"{max(0.0, at):.2f}", "-i", src, "-frames:v", "1",
+                              "-vf", "scale=160:-2", "-f", "image2pipe", "-vcodec", "png", "-"],
+                             capture_output=True, timeout=40).stdout
+        if not raw:
+            return ""
+        a = np.asarray(Image.open(_io.BytesIO(raw)).convert("RGB"), dtype=np.float32)
+        means = a.reshape(-1, 3).mean(axis=0)
+        if float(means.min()) < 8:  # near-black frame: nothing reliable to measure
+            return ""
+        gray = float(means.mean())
+        gains = [max(0.93, min(1.07, (gray / float(c)) ** 0.5)) for c in means]
+        luma = 0.299 * a[..., 0] + 0.587 * a[..., 1] + 0.114 * a[..., 2]
+        lo, hi = float(np.percentile(luma, 2)), float(np.percentile(luma, 98))
+        span = max(40.0, hi - lo)
+        contrast = max(0.92, min(1.18, 222.0 / span))
+        mid = (lo + hi) / 2.0
+        bright = max(-0.05, min(0.05, (124.0 - mid) / 255.0 * 0.5))
+        return (f"eq=contrast={contrast:.3f}:brightness={bright:.3f}:"
+                f"gamma_r={gains[0]:.3f}:gamma_g={gains[1]:.3f}:gamma_b={gains[2]:.3f}")
+    except Exception:
+        return ""
+
 def _to_yuv_grade(color_curves: str) -> str:
     """Convert channel color_curves to pure-YUV eq expression (eliminates yuv<->rgb colorbalance overhead)."""
     if "colorbalance=" not in color_curves:
@@ -572,8 +604,13 @@ def assemble_video(broll_files: list[str], tts_files: list[str], captions_ass: s
             broll_path = sp["src"]
             render_dur = sp["render_dur"]
             ss_eff = max(0.0, sp["ss_offset"] - sp["pad_left"]) if sp["ss_offset"] > 0.2 else sp["ss_offset"]
+            _cc = color_curves
+            if not sp.get("is_img") and os.environ.get("SHOT_MATCH", "1") == "1":
+                _m = _shot_match_eq(broll_path, ss_eff + min(1.0, render_dur / 2))
+                if _m:
+                    _cc = _m + "," + color_curves  # neutralise this source's cast/levels, THEN the shared look
             vf_chain = _build_motion_vf(
-                w, h, render_dur, sp["motion"], chan_niche, color_curves, vignette_angle,
+                w, h, render_dur, sp["motion"], chan_niche, _cc, vignette_angle,
                 sp["drawtext"], is_preframed=sp.get("preframed", False),
                 punch_in=sp.get("punch", False), optical_pulse=sp.get("pulse", False),
                 whip_in=sp.get("whip_in", False), whip_out=sp.get("whip_out", False),
