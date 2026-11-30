@@ -270,19 +270,10 @@ def main():
         
         runtime_guard_s = int(os.environ.get("JUDGE_RUNTIME_GUARD_SECONDS", "3300"))
         while attempt <= max_attempts:
-            if time.time() - pipeline_start_time > runtime_guard_s:
-                print(f"\n[Judge AI] Total pipeline runtime approaching {runtime_guard_s // 60}m limit. Halting review loop to avoid workflow cancellation.")
-                ok, health_reason = _video_health_ok(final_video)
-                review_result = {
-                    "score": 85 if ok else 50,
-                    "status": "PASSED" if ok else "REJECTED",
-                    "reason": f"Approved under 55m runtime budget guard. Health: {health_reason}",
-                    "cohesiveness_score": 85 if ok else 50,
-                    "failed_segments": [] if ok else list(range(len(script.get("segments", [])))),
-                    "runtime_guard_passed": ok
-                }
-                with open("output/judge_report.json", "w") as rf:
-                    json.dump(review_result, rf, indent=2)
+            if attempt > 1 and time.time() - pipeline_start_time > runtime_guard_s:
+                # V7.1: the guard may stop further REPAIR attempts, but it never approves anything.
+                # (It used to write PASSED/85 after an ffprobe-only check -> unreviewed uploads on slow runs.)
+                print(f"\n[Judge AI] Runtime guard ({runtime_guard_s // 60}m) reached after {attempt - 1} review(s); keeping the last real verdict.")
                 break
 
             print(f"\n[Judge AI] Review Attempt {attempt}/{max_attempts} for video: {final_video}...")
@@ -394,7 +385,16 @@ def main():
             print("[Judge AI] Re-assembling video after updating failed B-roll clips...")
             final_video = phase7.assemble_video(broll_files, audio_files, captions_ass, music_path, script, args.format)
             attempt += 1
-        
+
+        # V7.1 hard gate: only a real, passing Judge verdict on the FINAL video may continue to publish.
+        _rr = locals().get("review_result") or {}
+        if not (_rr.get("status") == "PASSED" and int(_rr.get("score") or 0) >= 85 and not _rr.get("failed_segments")):
+            print(f"[Judge AI] Quality gate FAILED (no passing review of the final cut: score={_rr.get('score')}, "
+                  f"status={_rr.get('status')}). Refusing low-quality publish.")
+            with open("output/judge_report.json", "w") as rf:
+                json.dump({**_rr, "status": "REJECTED"}, rf, indent=2)
+            sys.exit(1)
+
         # Verify final video health before proceeding
         ok, health_reason = _video_health_ok(final_video)
         if not ok:

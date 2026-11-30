@@ -15,7 +15,7 @@ STATUS="$FLEET_DIR/status.json"
 LOG="$FLEET_DIR/logs/dispatcher.log"
 CHANNELS=(yt-auto yt-auto-ch2 yt-auto-ch3 yt-auto-ch4 yt-auto-ch5)
 DAILY_CAP="${DAILY_CAP:-3}"
-MAX_RUN="${MAX_RUN:-5h}"   # backstop only; run_slot.sh times generation itself, never publish
+MAX_RUN="${MAX_RUN:-450m}"   # backstop only: > GEN 3h + retry 3h + publish 45m, so it never kills an upload
 mkdir -p "$FLEET_DIR/logs"
 log() { echo "[$(date -u +%FT%TZ)] $*" >> "$LOG"; }
 
@@ -28,6 +28,7 @@ if [ "${free_gb:-99}" -lt 6 ]; then
   for c in "${CHANNELS[@]}"; do
     find "$FLEET_DIR/$c/output" -type f -mmin +300 -delete 2>/dev/null
     find "$FLEET_DIR/$c" -maxdepth 1 -type d -name "cache_broll*" -exec find {} -type f -mtime +3 -delete \; 2>/dev/null
+    find "$FLEET_DIR/$c/cache_music" -name "ov_*" -mtime +2 -delete 2>/dev/null
   done
   rm -rf /home/ubuntu/.cache/pip 2>/dev/null
   sudo -n journalctl --vacuum-size=100M >/dev/null 2>&1
@@ -53,8 +54,12 @@ find /tmp -maxdepth 1 -user ubuntu \( -name "*.mp3" -o -name "*.wav" -o -name "*
 YTDLP_MARK="$FLEET_DIR/.ytdlp_updated"
 if [ ! -f "$YTDLP_MARK" ] || [ -n "$(find "$YTDLP_MARK" -mmin +4320 2>/dev/null)" ]; then
   before=$("$FLEET_DIR/venv/bin/yt-dlp" --version 2>/dev/null)
-  timeout 300 nice -n 19 "$FLEET_DIR/venv/bin/pip" install -q -U --pre "yt-dlp[default]" >/dev/null 2>&1 \
-    && touch "$YTDLP_MARK"
+  # --no-deps: never let a yt-dlp bump drag requests/urllib3 under the Google upload libraries
+  timeout 300 nice -n 19 "$FLEET_DIR/venv/bin/pip" install -q -U --pre --no-deps yt-dlp yt-dlp-ejs >/dev/null 2>&1
+  touch "$YTDLP_MARK"   # even on failure: never hammer PyPI every 20-min tick
+  if ! "$FLEET_DIR/venv/bin/yt-dlp" --version >/dev/null 2>&1 && [ -n "$before" ]; then
+    timeout 300 "$FLEET_DIR/venv/bin/pip" install -q --no-deps "yt-dlp==$before" >/dev/null 2>&1   # broken build -> roll back
+  fi
   log "yt-dlp ${before:-?} -> $("$FLEET_DIR/venv/bin/yt-dlp" --version 2>/dev/null)"
 fi
 # WARP proxy health (YouTube CC footage needs it; pipeline falls back to stock if it is down)
@@ -73,8 +78,11 @@ for stg in "$FLEET_DIR"/staging/*/; do
     rm -f "$stg/.ready"
     if cp -r "$stg"/. "$FLEET_DIR/$c/" && rm -rf "$FLEET_DIR/$c/pipeline/__pycache__" "$stg"; then
       log "applied staged deploy -> $c"
-      # code changed after the last verification run -> it must be re-verified before publishing
-      [ ! -f "$FLEET_DIR/.v6_verified" ] && rm -f "$FLEET_DIR/.v6_test_done"
+      # ANY code change must pass a fresh no-upload verification run + review before publishing again
+      rm -f "$FLEET_DIR/.v6_verified" "$FLEET_DIR/.v6_test_done"
+    else
+      touch "$stg/.ready"   # copy failed (disk?) -> retry next tick instead of leaving a half deploy
+      log "staged deploy -> $c FAILED; will retry"
     fi
   fi
 done

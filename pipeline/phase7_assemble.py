@@ -268,7 +268,7 @@ def _build_motion_vf(
     if whip_in or whip_out:
         terms = []
         if whip_in:
-            terms.append("(in_w-out_w)*0.5*pow(max(0,1-t/0.14),2)")
+            terms.append("-(in_w-out_w)*0.5*pow(max(0,1-t/0.14),2)")  # same travel direction as whip-out (camera keeps panning)
             whip_blur += ",avgblur=sizeX=34:sizeY=1:enable='lt(t,0.10)'"
         if whip_out:
             t0 = max(0.0, duration - 0.14)
@@ -515,6 +515,7 @@ def assemble_video(broll_files: list[str], tts_files: list[str], captions_ass: s
         _whip_beats = _esig(script, len(segments))["whip_beats"]
     except Exception:
         _whip_beats = [1, 3]
+    _whipped_segs: list[int] = []
     if os.environ.get("WHIP_TRANSITIONS", "1") == "1":
         for k in range(1, len(clip_specs)):
             cur, prev = clip_specs[k], clip_specs[k - 1]
@@ -522,6 +523,7 @@ def assemble_video(broll_files: list[str], tts_files: list[str], captions_ass: s
                 if not (cur.get("is_img") or prev.get("is_img") or cur.get("preframed") or prev.get("preframed")):
                     prev["whip_out"] = True
                     cur["whip_in"] = True
+                    _whipped_segs.append(cur["seg_idx"])
 
     # V7 word-snapped intra-segment cuts: a cut that lands mid-word looks like an accident; snap each
     # inside-a-sentence cut to the nearest word onset (take-level whisper timings) within +-0.6 s.
@@ -701,11 +703,7 @@ def assemble_video(broll_files: list[str], tts_files: list[str], captions_ass: s
             from pipeline.sfx import create_sfx_track_v7 as create_sfx_track_v6  # V7 procedural palette
             # same selection rule as phase5 kinetic stat cards: segments i>0 with a callout, max 2
             card_segs = [i for i, sg in enumerate(segments) if i > 0 and str(sg.get("callout") or "").strip() and durations[i] >= 2.0][:2]
-            try:
-                from pipeline.look_engine import edit_signature as _esig2
-                _wb = _esig2(script, len(segments))["whip_beats"]
-            except Exception:
-                _wb = [1, 3]
+            _wb = sorted(set(_whipped_segs))  # whoosh only where a whip was actually rendered
             sfx_track_path = create_sfx_track_v6(seg_starts, durations, total_tts_duration, card_segments=card_segs, whip_beats=_wb)
         except Exception as sfx_err:
             print(f"[SFX v6] falling back to legacy SFX: {sfx_err}")

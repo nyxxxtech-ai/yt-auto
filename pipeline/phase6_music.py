@@ -451,11 +451,12 @@ def _openverse_music(niche: str, recent: list) -> tuple[str, str, str] | None:
                 if not os.path.exists(mp3):
                     with _rq.get(t["url"], timeout=60, stream=True) as dl:
                         dl.raise_for_status()
-                        with open(mp3, "wb") as f:
+                        with open(mp3 + ".part", "wb") as f:
                             for chunk in dl.iter_content(65536):
                                 f.write(chunk)
+                    os.replace(mp3 + ".part", mp3)  # a truncated download is never mistaken for a track
                 wav = os.path.join(cache_dir, f"{tid}.wav")
-                subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", mp3, "-t", "240", "-ar", "44100", wav],
+                subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", mp3, "-t", "120", "-ac", "1", "-ar", "44100", wav],
                                check=True, timeout=120)
                 os.remove(mp3)
                 lic = "CC0" if str(t.get("license")).lower() == "cc0" else f"CC BY {t.get('license_version') or '4.0'}"

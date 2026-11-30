@@ -321,7 +321,7 @@ def generate_captions(audio_files: List[str], script: Dict[str, Any], format_typ
                 print(f"[Captions] local align note seg {i}: {_e}")
 
         # Primary 1a: Optional Groq Whisper-Large-v3-Turbo (<0.4s millisecond precision)
-        if script_words and os.environ.get("GROQ_API_KEY"):
+        if not aligned_words and script_words and os.environ.get("GROQ_API_KEY"):
             g_words = _groq_whisper_timestamps(audio_path)
             if len(g_words) >= max(2, int(len(script_words) * 0.45)):
                 cand = align_words(script_words, g_words)
@@ -464,6 +464,11 @@ def generate_captions(audio_files: List[str], script: Dict[str, Any], format_typ
         time_offset += duration
         print(f"Segment {seg.get('id', i)} duration: {duration:.2f}s, Cumulative offset: {time_offset:.2f}s")
 
+    try:
+        from pipeline.word_align import release as _wrel
+        _wrel()  # never keep ~250 MB of whisper resident through music + assembly
+    except Exception:
+        pass
     total_dur = max(1.0, time_offset)
     # V7 kinetic hook title (replaces the PNG pill+headline stamp): words rise in with a blur-to-sharp
     # stagger in the upper third, the key word takes the accent, and the lockup wipes out at ~2.6s.

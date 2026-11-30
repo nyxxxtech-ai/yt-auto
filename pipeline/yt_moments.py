@@ -22,10 +22,34 @@ import io
 import json
 import os
 import re
+import socket
 import subprocess
+import threading
 import time
+import urllib.parse
 
 PLAN = "output/yt_moments.json"
+_LOCK = threading.RLock()  # long-format B-roll runs 3 worker threads: one plan build, serialized served-set writes
+
+
+def _save_plan(plan: dict) -> None:
+    tmp = PLAN + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(plan, f)
+    os.replace(tmp, PLAN)  # atomic: a concurrent reader never sees half a file
+
+
+def _proxy_alive() -> bool:
+    p = _proxy()
+    m = re.match(r"\w+://([^:/]+):(\d+)", p)
+    if not m:
+        return True
+    try:
+        with socket.create_connection((m.group(1), int(m.group(2))), timeout=4):
+            return True
+    except OSError:
+        return False
+
 CACHE = "output/yt_src"
 CC_FILTER = "EgIwAQ%253D%253D"
 _STOCK = re.compile(r"\b(free (stock )?(footage|video)|stock (footage|video)|green ?screen|no copyright|copyright free|"
@@ -52,9 +76,9 @@ def _stems(s: str) -> set[str]:
 
 
 def _search(q: str, n: int = 12) -> list[dict]:
-    url = f"https://www.youtube.com/results?search_query={q.replace(' ', '+')}&sp={CC_FILTER}"
+    url = f"https://www.youtube.com/results?search_query={urllib.parse.quote_plus(q)}&sp={CC_FILTER}"
     try:
-        out = subprocess.run(_ytdlp() + ["--flat-playlist", "--playlist-end", str(n), "--print",
+        out = subprocess.run(_ytdlp() + ["--proxy", _proxy(), "--flat-playlist", "--playlist-end", str(n), "--print",
                                          "%(id)s\t%(duration)s\t%(channel)s\t%(title)s", url],
                              capture_output=True, text=True, timeout=90).stdout
     except Exception as e:
@@ -81,7 +105,7 @@ def _download(vid: str) -> dict | None:
     cmd = _ytdlp() + [
         "--proxy", _proxy(), "--no-playlist", "--no-warnings",
         "--match-filter", "license*='Creative Commons'",
-        "-S", "res:1440,vcodec:h264,ext:mp4", "-f", "bv*[height>=720]/b[height>=720]",
+        "-S", "vcodec:h264,res:1080,ext:mp4", "-f", "bv*[height>=720]/b[height>=720]",
         "--max-filesize", "150M", "-o", out,
         "--print", "after_move:%(license)s\t%(uploader)s\t%(channel_url)s\t%(width)s\t%(height)s\t%(duration)s\t%(title)s",
         f"https://www.youtube.com/watch?v={vid}",
@@ -100,9 +124,26 @@ def _download(vid: str) -> dict | None:
         except OSError:
             pass
         return None
+    def _num(x):
+        try:
+            return float(x)
+        except (TypeError, ValueError):
+            return 0.0
     meta = {"id": vid, "license": p[0], "uploader": p[1], "channel_url": p[2],
-            "width": int(float(p[3] or 0)), "height": int(float(p[4] or 0)),
-            "duration": float(p[5] or 0), "title": p[6], "path": out}
+            "width": int(_num(p[3])), "height": int(_num(p[4])),
+            "duration": _num(p[5]), "title": p[6], "path": out}
+    if not meta["width"] or not meta["height"] or meta["duration"] < 5:
+        try:
+            pr = subprocess.check_output(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+                                          "stream=width,height:format=duration", "-of", "json", out], timeout=30)
+            pj = json.loads(pr)
+            st = (pj.get("streams") or [{}])[0]
+            meta["width"], meta["height"] = int(st.get("width") or 0), int(st.get("height") or 0)
+            meta["duration"] = _num((pj.get("format") or {}).get("duration"))
+        except Exception:
+            pass
+    if not meta["width"] or meta["duration"] < 5:
+        return None
     json.dump(meta, open(meta_f, "w"))
     print(f"[YTMoments] got {vid} {meta['width']}x{meta['height']} {meta['duration']:.0f}s '{meta['title'][:50]}' [{meta['license'][:30]}]")
     return meta
@@ -118,6 +159,7 @@ def _keyframes(path: str, duration: float, max_n: int = 20) -> list[tuple[float,
                             "-vf", "scale=320:-2,showinfo", "-fps_mode", "vfr", "-q:v", "4",
                             os.path.join(tmpd, "k_%04d.jpg")], capture_output=True, text=True, timeout=240)
     except Exception:
+        subprocess.run(["rm", "-rf", tmpd])
         return []
     times = [float(m) for m in re.findall(r"pts_time:([\d.]+)", r.stderr)]
     files = sorted(f for f in os.listdir(tmpd) if f.endswith(".jpg"))
@@ -198,10 +240,31 @@ def _vision_map(sheets: list[bytes], segments: list[dict], topic: str, subject: 
 
 
 def build_plan() -> dict:
-    if os.path.exists(PLAN):
-        return json.load(open(PLAN))
+    with _LOCK:
+        if os.path.exists(PLAN):
+            try:
+                return json.load(open(PLAN))
+            except Exception:
+                pass
+        try:
+            plan = _build_plan_inner()
+        except Exception as e:
+            print(f"[YTMoments] plan build failed ({e}); using stock for this video.")
+            plan = {"lines": {}, "videos": {}}
+        try:
+            os.makedirs("output", exist_ok=True)
+            _save_plan(plan)  # always cache (even empty) so we never rebuild per segment
+        except Exception:
+            pass
+        return plan
+
+
+def _build_plan_inner() -> dict:
     plan = {"lines": {}, "videos": {}}
     if os.environ.get("YT_MOMENTS", "1") != "1":
+        return plan
+    if not _proxy_alive():
+        print("[YTMoments] WARP proxy down; skipping YouTube tier for this video.")
         return plan
     t0 = time.monotonic()
     try:
@@ -213,7 +276,6 @@ def build_plan() -> dict:
     subject = str(meta.get("subject") or "").strip()
     topic = str(meta.get("topic") or script.get("title") or "")
     if not subject or not segments:
-        json.dump(plan, open(PLAN, "w"))
         return plan
     head = re.split(r"[:\-–—(]", re.sub(r"^(the|how|why|what)\s+", "", topic.strip(), flags=re.I))[0]
     hw = re.sub(r"[^\w\s']", " ", head).split()
@@ -256,12 +318,24 @@ def build_plan() -> dict:
         if m:
             vids.append(m)
     if not vids:
-        json.dump(plan, open(PLAN, "w"))
         return plan
+    try:
+        from pipeline.phase4_broll import _ledger_load
+        _led = [k for k in _ledger_load() if str(k).startswith("yt:")]
+    except Exception:
+        _led = []
+
+    def _used_before(vid, t):
+        for k in _led:
+            m = re.match(r"yt:([\w-]{11})@(\d+)", str(k))
+            if m and m.group(1) == vid and abs(int(m.group(2)) - t) < 15:
+                return True
+        return False
     sheets, index = [], {}
     for vi, m in enumerate(vids, 1):
         kfs = _keyframes(m["path"], m["duration"], max_n=20)
         tiles = []
+        kfs = [(t, b) for t, b in kfs if not _used_before(m["id"], t)]
         for k, (t, b) in enumerate(kfs, 1):
             lab = f"V{vi}-{k:02d}"
             index[lab] = {"id": m["id"], "t": t}
@@ -293,7 +367,6 @@ def build_plan() -> dict:
                                       "why": str(ln.get("why", ""))[:160]}
     print(f"[YTMoments] plan: {len(plan['lines'])}/{len(segments)} lines mapped to real CC footage "
           f"in {time.monotonic() - t0:.0f}s: " + ", ".join(f"{k}->{v['tile']}({v['score']})" for k, v in plan["lines"].items()))
-    json.dump(plan, open(PLAN, "w"))
     return plan
 
 
@@ -308,14 +381,16 @@ def clip_for_segment(segment_index, duration: float, out_path: str, w: int, h: i
     if not ln:
         return None
     # serve each planned moment ONCE: a judge-repair re-fetch must get a different clip, not the rejected one
-    served = set(plan.get("served", []))
-    if str(segment_index) in served:
-        return None
-    plan["served"] = sorted(served | {str(segment_index)})
-    try:
-        json.dump(plan, open(PLAN, "w"))
-    except Exception:
-        pass
+    with _LOCK:
+        plan = build_plan()
+        served = set(plan.get("served", []))
+        if str(segment_index) in served:
+            return None
+        plan["served"] = sorted(served | {str(segment_index)})
+        try:
+            _save_plan(plan)
+        except Exception:
+            pass
     m = plan["videos"].get(ln["id"])
     if not m or not os.path.exists(m["path"]):
         return None

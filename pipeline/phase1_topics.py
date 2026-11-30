@@ -80,6 +80,11 @@ def get_next_fallback_topic(format_type: str, current_subcluster: str, published
         with open(_fp) as _f:
             _pool = _json.load(_f).get(os.environ.get("CHANNEL_NICHE") or CHANNEL_NICHE, [])
         _fresh = [t for t in _pool if not is_duplicate(t["topic"], published)]
+        if not _fresh and _pool:
+            # all used once: the least-recently-used FILMABLE topic beats any abstract legacy topic
+            def _last_use(t):
+                return max((i for i, x in enumerate(published) if x == t["topic"]), default=-1)
+            _fresh = [min(_pool, key=_last_use)]
         if _fresh:
             import random as _r
             pick = dict(_r.choice(_fresh))
