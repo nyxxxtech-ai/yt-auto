@@ -98,7 +98,16 @@ def rank_candidates(candidates: list[dict], min_score: float = 0.75) -> list[dic
             s, verified = 0.0, []
         c["visual_score"] = round(s, 2)
         c["verified_shots"] = verified
-        scored.append((s, -idx, c))
+        try:
+            appeal = max(0.0, min(10.0, float(c.get("appeal", 5)))) / 10.0
+        except Exception:
+            appeal = 0.5
+        if not str(c.get("everyday_anchor") or "").strip():
+            appeal *= 0.6
+        novelty = 1.0 - 0.15 * idx / max(1, len(candidates) - 1)
+        combined = 0.5 * appeal + 0.35 * s + 0.15 * novelty
+        c["topic_rank_score"] = round(combined, 3)
+        scored.append((combined, -idx, c))
     scored.sort(key=lambda t: (t[0], t[1]), reverse=True)
     ranked = [c for _, _, c in scored]
     if ranked and ranked[0].get("visual_score", 0) < min_score:

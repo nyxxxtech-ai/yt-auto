@@ -15,7 +15,7 @@ STATUS="$FLEET_DIR/status.json"
 LOG="$FLEET_DIR/logs/dispatcher.log"
 CHANNELS=(yt-auto yt-auto-ch2 yt-auto-ch3 yt-auto-ch4 yt-auto-ch5)
 DAILY_CAP="${DAILY_CAP:-3}"
-MAX_RUN="${MAX_RUN:-4h}"
+MAX_RUN="${MAX_RUN:-5h}"   # backstop only; run_slot.sh times generation itself, never publish
 mkdir -p "$FLEET_DIR/logs"
 log() { echo "[$(date -u +%FT%TZ)] $*" >> "$LOG"; }
 
@@ -53,8 +53,14 @@ find /tmp -maxdepth 1 -user ubuntu \( -name "*.mp3" -o -name "*.wav" -o -name "*
 for stg in "$FLEET_DIR"/staging/*/; do
   [ -d "$stg" ] || continue
   c=$(basename "$stg")
+  [ -f "$stg/.ready" ] || continue   # deployer touches .ready LAST: never apply a half-copied deploy
   if [ -d "$FLEET_DIR/$c" ]; then
-    cp -r "$stg"/. "$FLEET_DIR/$c/" && rm -rf "$FLEET_DIR/$c/pipeline/__pycache__" "$stg" && log "applied staged deploy -> $c"
+    rm -f "$stg/.ready"
+    if cp -r "$stg"/. "$FLEET_DIR/$c/" && rm -rf "$FLEET_DIR/$c/pipeline/__pycache__" "$stg"; then
+      log "applied staged deploy -> $c"
+      # code changed after the last verification run -> it must be re-verified before publishing
+      [ ! -f "$FLEET_DIR/.v6_verified" ] && rm -f "$FLEET_DIR/.v6_test_done"
+    fi
   fi
 done
 
@@ -68,6 +74,30 @@ if [ ! -f "$FLEET_DIR/.v6_verified" ]; then
   PUBLISH_ENABLED=false DISABLE_YT_UPLOAD=1 timeout --kill-after=2m "$MAX_RUN" "$FLEET_DIR/run_slot.sh" yt-auto short
   log "V6 verification run finished rc=$?"
   exit 0
+fi
+
+# ── Defer while the shared Gemini free-tier pool is exhausted (resets midnight Pacific) ──
+if python3 - "$FLEET_DIR/gemini_state.json" <<'PY' 2>/dev/null
+import json, sys, time
+s = json.load(open(sys.argv[1])); n = time.time()
+cd = s.get("_model_cooldowns", {})
+cool = [k for k, v in cd.items() if k.startswith("gemini-3-flash-preview||") and v > n]
+n_keys = sum(1 for k in s if k.isdigit()) or 8
+sys.exit(0 if len(cool) >= n_keys else 1)
+PY
+then log "gemini pool exhausted for primary model; deferring"; exit 0; fi
+
+# ── Never render while the co-hosted auto-apply job holds its lock (RAM is shared) ──
+if [ -e /opt/auto-apply-fleet/apply.lock ] && ! flock -n /opt/auto-apply-fleet/apply.lock true 2>/dev/null; then exit 0; fi
+
+# ── Weekly long video (moved here from cron so it obeys the gate + quota defer) ──
+declare -A LONG_MAP=([1]=yt-auto [2]=yt-auto-ch2 [3]=yt-auto-ch5 [4]=yt-auto-ch3 [5]=yt-auto-ch4)
+long_c="${LONG_MAP[$(date -u +%u)]:-}"; long_mark="$FLEET_DIR/.long_done_$(date -u +%F)"
+if [ -n "$long_c" ] && [ "$(date -u +%H)" -ge 9 ] && [ ! -f "$long_mark" ]; then
+  touch "$long_mark"; find "$FLEET_DIR" -maxdepth 1 -name ".long_done_*" -mtime +10 -delete 2>/dev/null
+  flock -u 8; log "dispatch long -> $long_c"
+  timeout --kill-after=2m 7h "$FLEET_DIR/run_slot.sh" "$long_c" long
+  log "done long $long_c rc=$?"; exit 0
 fi
 
 # ── Pick the channel that has waited longest and is under today's cap ─────────

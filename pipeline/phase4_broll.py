@@ -2516,7 +2516,8 @@ def _expand_query(query: str, channel: str, n: int = 5, narration: str = "", top
 
 def _score_candidate(item: dict, query: str, target_duration: float = 8.0, topic: str = "", channel: str = "") -> float:
     text_to_check = ""
-    for field in ["title", "tags", "video_url", "thumb_url", "description"]:
+    # V6: relevance from human-written metadata only (URLs/CDN paths produced false word matches)
+    for field in ["title", "tags", "description"]:
         val = item.get(field)
         if isinstance(val, str):
             text_to_check += " " + val
@@ -3644,9 +3645,24 @@ def _fetch_broll_core(query: str, format_type: str, segment_index: int, duration
             elif match_found is None:
                 print(f"[B-roll] Segment {segment_index}: Vision API unavailable/exhausted. Auditing top-scoring candidates with deep frame inspection...")
                 sorted_cands = sorted(valid_candidates, key=lambda c: c.get("_score", 0.0), reverse=True)
-                trusted_sources = {"NASA", "MBARI", "NOAA", "DVIDS", "Wikimedia", "Wikipedia"}
-                # When Vision API is down, ONLY accept verified institutional archives. NEVER accept commercial stock without vision verification.
-                high_quality_cands = [c for c in sorted_cands if c.get("_score", 0.0) >= 50 and c.get("source") in trusted_sources]
+                trusted_sources = {"nasa", "mbari", "noaa", "dvids", "wikimedia", "wikipedia"}
+                licensed_stock = {"pexels", "pixabay", "coverr"}
+                # V6: case-insensitive (harvester emits "Nasa"), and licensed stock is allowed when its OWN
+                # title/tags/slug contain the shot's key words (metadata relevance, no vision call needed).
+                try:
+                    from pipeline.visual_feasibility import _key_words, _relevant
+                    _kw = _key_words(query)
+                except Exception:
+                    _kw, _relevant = [], (lambda t, w: False)
+                def _meta_text(c):
+                    tags = c.get("tags")
+                    tags = " ".join(map(str, tags)) if isinstance(tags, list) else str(tags or "")
+                    return f"{c.get('title', '')} {tags} {str(c.get('page_url') or c.get('url') or '').replace('-', ' ')}"
+                high_quality_cands = [
+                    c for c in sorted_cands
+                    if (str(c.get("source", "")).lower() in trusted_sources and c.get("_score", 0.0) >= 50)
+                    or (str(c.get("source", "")).lower() in licensed_stock and c.get("_score", 0.0) >= 55 and _relevant(_meta_text(c), _kw))
+                ]
                 if not high_quality_cands:
                     print(f"[B-roll] Segment {segment_index}: No trusted institutional archives available while Vision API is down. Skipping unverified commercial stock to prevent mismatches.")
                     high_quality_cands = []

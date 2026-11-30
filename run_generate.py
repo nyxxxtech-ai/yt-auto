@@ -490,7 +490,7 @@ def main():
                 with open("output/footage_credits.json", "r") as fc_file:
                     fc_data = json.load(fc_file)
                     if fc_data:
-                        credits_str = "\n\n--- FOOTAGE CREDITS (Educational Fair Use) ---\n"
+                        credits_str = "\n\n--- FOOTAGE CREDITS ---\n"
                         for fc_item in fc_data:
                             name = fc_item.get("name") or ""
                             handle = fc_item.get("handle") or fc_item.get("display_tag") or ""

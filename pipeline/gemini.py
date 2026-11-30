@@ -68,7 +68,7 @@ class TTSError(Exception):
     pass
 
 
-STATE_FILE = "gemini_state.json"
+STATE_FILE = os.environ.get("GEMINI_STATE_FILE", "gemini_state.json")  # V6: fleet-wide shared cooldown state
 
 def _get_next_daily_reset_time() -> float:
     """Calculate the epoch timestamp for the next Google Gemini daily quota reset.

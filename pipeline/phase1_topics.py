@@ -82,15 +82,19 @@ def get_next_fallback_topic(format_type: str, current_subcluster: str, published
                     cand_copy["subcluster"] = current_subcluster
                 return cand_copy, next_idx
 
-    # If all appear in published history, select the least recently used one
+    # If all appear in published history, select the one whose MOST RECENT use is oldest.
+    # V6 FIX: the old code compared FIRST appearance (list.index), which re-appending never
+    # changes -> the same topic won every run (e.g. one topic picked 42x out of 90 on ch5).
     best_idx = start_idx % total
-    oldest_pos = float('inf')
+    oldest_last = float('inf')
     for idx in range(total):
         cand = RICH_FALLBACK_TOPICS[idx]
+        if cand.get("for_format", "both") not in (format_type, "both"):
+            continue
         topic_str = cand["topic"]
-        pos = published.index(topic_str) if topic_str in published else -1
-        if pos < oldest_pos:
-            oldest_pos = pos
+        last = max((i for i, t in enumerate(published) if t == topic_str), default=-1)
+        if last < oldest_last:
+            oldest_last = last
             best_idx = idx
 
     cand_copy = dict(RICH_FALLBACK_TOPICS[best_idx])
@@ -120,7 +124,9 @@ def select_topic(format_type: str) -> dict:
 
     # ── 2. Determine active subcluster + trending vs evergreen ──────────────
     current_subcluster = CHANNEL_SUBCLUSTERS[subcluster_idx % len(CHANNEL_SUBCLUSTERS)]
-    is_trending = (call_count % 3 != 0)   # 2 out of 3 calls = trending topic
+    # V6: 1 in 4 calls is trending. 2-of-3 "last 24-48h" searches inside academic sub-clusters
+    # produced lab-paper jargon topics with no everyday hook and no filmable footage.
+    is_trending = (call_count % 4 == 0)
 
     boundary = CHANNEL_BOUNDARY
     niche_name = boundary["name"]
@@ -176,7 +182,9 @@ THE "MIND-BLOWN" TOPIC MANDATE (ZERO GENERIC SLOP):
 Do NOT suggest any topic similar to these recently published topics:
 {json.dumps(recent_topics, indent=2)}
 
-Return ONLY a raw JSON array of 5 objects. No markdown, no preamble.
+BROAD APPEAL (MANDATORY): The audience is ordinary people scrolling at 1 AM, not specialists. Prefer stories with a visible ACTION or RESULT on camera over abstract properties of materials. Reject topics that only matter inside a lab.
+
+Return ONLY a raw JSON array of 6 objects. No markdown, no preamble.
 Each object must have exactly these fields:
 - "topic": specific, punchy curiosity subject naming the real anomaly or object (15-25 words max)
 - "short_hook": opening question or bold statement, 8 words or less, creates an irresistible curiosity gap
@@ -184,6 +192,9 @@ Each object must have exactly these fields:
 - "hook_type": one of "curiosity_gap", "contrarian", "time_pressure", "self_identification", "narrative_pull"
 - "for_format": "short", "long", or "both"
 - "subcluster": "{current_subcluster}"
+- "everyday_anchor": the ordinary object or experience a 12-year-old already knows that this story connects to (e.g. "your phone battery", "a frying pan", "a supermarket receipt"). Empty = reject.
+- "plain_title": the topic restated in <= 8 words with ZERO technical terms (no element names, no Latin, no acronyms).
+- "appeal": integer 1-10, how likely a NON-enthusiast stops scrolling. Be harsh: lab-only phenomena with no everyday consequence score <= 4.
 - "shot_list": 4 strings, each a 2-3 word stock-footage search query for a concrete REAL shot that tells this story (e.g. "tunnel boring machine", "liquid nitrogen pour", "mantis shrimp strike"). No abstract words, no 'concept', 'animation', 'diagram'.
 """
 

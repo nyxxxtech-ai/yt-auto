@@ -196,7 +196,12 @@ def hook_tournament(script: dict, topic: dict, fmt: dict, client=None) -> dict:
         if client is None:
             from pipeline.gemini import GeminiClient
             client = GeminiClient()
-        archetypes = list(dict.fromkeys(fmt.get("hook_archetypes", []) + random.sample(list(HOOK_ARCHETYPES), 4)))[:6]
+        _ch = (os.environ.get("CHANNEL_NICHE") or "science").lower()
+        _recent = set(_load_state().get(_ch, {}).get("recent_hooks", [])[-3:])
+        _pool = [a for a in HOOK_ARCHETYPES if a not in _recent] or list(HOOK_ARCHETYPES)
+        archetypes = list(dict.fromkeys([a for a in fmt.get("hook_archetypes", []) if a not in _recent]
+                                        + random.sample(_pool, min(4, len(_pool)))))[:6]
+        full_script = "\n".join(f"{i+1}. {sg.get('narration', '')}" for i, sg in enumerate(segs))
         arche_lines = "\n".join(f"- {a}: {HOOK_ARCHETYPES[a]}" for a in archetypes)
         current = segs[0].get("narration", "")
         follow = segs[1].get("narration", "")
@@ -204,6 +209,8 @@ def hook_tournament(script: dict, topic: dict, fmt: dict, client=None) -> dict:
 
 TOPIC: {topic.get('topic', '')}
 STORY FORMAT: {fmt['name']} — {fmt['brief']}
+FULL SCRIPT (facts you may use — invent nothing beyond these):
+{full_script}
 CURRENT OPENING LINE: "{current}"
 THE LINE THAT MUST FOLLOW IT: "{follow}"
 B-ROLL ON SCREEN DURING THE HOOK: "{segs[0].get('broll_query', '')}"
@@ -217,9 +224,11 @@ Hard rules for every line:
 - Must be literally TRUE and supported by the script; no fabricated numbers, no exaggerated death/danger/'everyone' claims, no absolutes the facts do not support.
 - Must flow naturally into the following line.
 - Never start with: Did you know / Have you ever / What if / Imagine / Could / In this video.
+- ZERO technical terms in the first 8 words (no element names, Latin names, acronyms, jargon). Lead with the everyday thing or the visible result.
+- Describe something real a camera could show; never a staged action nobody actually performs (no "you shove a live wire into...").
 - No emojis, no hashtags, no 'subscribe'.
 
-Also give for each a 2-5 word ON-SCREEN text that adds information the voice does NOT say (a number, a place, a stake) — never a copy of the spoken words.
+Also give for each a 2-5 word ON-SCREEN text that states the promise for muted viewers (a number, a stake, a result) — never a transcript of the spoken words.
 
 Return ONLY JSON: [{{"archetype": "...", "line": "...", "onscreen": "..."}}]"""
         raw = client.generate_text(gen_prompt, use_grounding=False, temperature=0.9)
@@ -237,7 +246,9 @@ B. Open loop — creates an unanswered question the viewer needs closed.
 C. Instant clarity — understood on first listen in under 2 seconds, no jargon.
 D. Honesty — literally true, no hyperbole or invented danger, no clickbait the story cannot pay off; consistent with: "{follow}". Any candidate that exaggerates scores 0 total.
 E. Freshness — does not sound like a generic AI/faceless-channel opener.
-F. On-screen text adds new information instead of repeating the voice.
+F. On-screen text states the PROMISE so a muted viewer knows why to stay (may share the key noun; must not be a transcript).
+G. Zero jargon in the first 8 words — any technical term = 0 total.
+H. Real and filmable — a staged/imaginary act = 0 total.
 
 Candidates:
 {listing}

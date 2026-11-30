@@ -237,6 +237,7 @@ class JudgeClient:
         frames_data = []
         frame_arrays = []
         failed_segments = []
+        script_flags = []
         issues = []
         seg_scores = [0] * num_segs
 
@@ -346,8 +347,8 @@ class JudgeClient:
 
                 if common_prefix or has_4gram or (len(overlap) >= 3 and overlap_ratio >= 0.35):
                     print(f"[Judge AI] SCRIPT REPETITION DETECTED between Seg {i+1} and Seg {j+1}! Overlap: {overlap}, 4-gram: {has_4gram}, prefix: {common_prefix}")
-                    if j not in failed_segments:
-                        failed_segments.append(j)
+                    # V6: script issues are logged, never routed to B-roll refetch (new footage cannot fix narration)
+                    script_flags.append(j)
                     issues.append(f"Segment {j+1}: Script narration repeats phrasing/claims from Segment {i+1} ('{narr_j[:40]}...')")
 
         # Step 2c: Dopamine Loop & Narrative Tension Scrutiny
@@ -356,8 +357,7 @@ class JudgeClient:
             forbidden_starts = ("did you know", "have you ever", "what if", "could it be", "imagine if", "can you believe")
             if any(first_narr.startswith(fs) for fs in forbidden_starts):
                 print(f"[Judge AI] NARRATIVE VIOLATION: Segment 1 starts with forbidden rhetorical question ('{first_narr[:30]}...')!")
-                if 0 not in failed_segments:
-                    failed_segments.append(0)
+                script_flags.append(0)
                 issues.append("Segment 1: Starts with passive rhetorical question instead of immediate high-stakes physical fact.")
 
             last_narr = segments[-1].get("narration", "").lower()
@@ -365,8 +365,7 @@ class JudgeClient:
             if any(st in last_narr for st in spam_triggers):
                 print(f"[Judge AI] NARRATIVE VIOLATION: Final segment contains spoken social spam ('{last_narr[:40]}...')!")
                 last_idx = num_segs - 1
-                if last_idx not in failed_segments:
-                    failed_segments.append(last_idx)
+                script_flags.append(last_idx)
                 issues.append("Final Segment: Contains forbidden spoken social spam ('link in bio' / 'subscribe').")
 
         # Step 3: Per-segment forensic audit with Gemini Vision
@@ -490,6 +489,7 @@ Return JSON ONLY:
             "hook_score": seg_scores[0] if seg_scores else final_score,
             "retention_score": final_score,
             "failed_segments": failed_segments,
+            "script_flags": sorted(set(script_flags)),
             "issues": issues,
             "forensic_audit": True
         }

@@ -67,7 +67,7 @@ GEMINI_PRO          = "gemini-3-flash-preview"
 GEMINI_TTS_MODEL    = "gemini-3.8-flash-tts"
 GEMINI_API_BASE     = "https://generativelanguage.googleapis.com/v1beta"
 
-GEMINI_VOICES    = ["Fenrir", "Puck", "Charon", "Orus", "Kore", "Aoede"]
+GEMINI_VOICES    = ["Iapetus", "Charon"]  # V6: fixed per-channel host voices (recognisable, no cross-channel overlap)
 EDGE_VOICES      = ["en-US-GuyNeural", "en-US-AndrewNeural", "en-US-ChristopherNeural", "en-US-EricNeural", "en-US-BrianNeural", "en-US-AvaNeural", "en-US-EmmaNeural", "en-US-SteffanNeural"]
 KOKORO_VOICES    = ["af_heart","af_bella","af_nicole","af_sarah","af_sky","af_aoede","am_adam","am_michael","am_fenrir","am_puck"]
 

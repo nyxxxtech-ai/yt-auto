@@ -195,7 +195,14 @@ def _apply_donor_frame_fallback(
             # Generate crisp 2.5D print-lift Shot B companion from the verified photo
             if frame_extracted and os.path.exists(donor_frame):
                 try:
-                    render_archival_print_lift(donor_frame, f"output/broll_{seg_idx}_b_src.jpg", w=w, h=h)
+                    _accent = "#E5483B"
+                    try:
+                        from pipeline.config import get_channel_profile as _gcp
+                        _accent = _gcp(channel).get("badge_border", _accent)
+                    except Exception:
+                        pass
+                    # V6 FIX: arguments were in the wrong order (TypeError silently swallowed -> no Shot B)
+                    render_archival_print_lift(donor_frame, _accent, w, h, f"output/broll_{seg_idx}_b_src.jpg", kicker="")
                 except Exception:
                     pass
         except Exception as e_wm:

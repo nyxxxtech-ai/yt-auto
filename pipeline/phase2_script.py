@@ -329,6 +329,12 @@ You MUST return your response ONLY as a raw JSON object with no markdown syntax.
             from pipeline.creative_director import pick_story_format, format_brief_block
             _cd_fmt = pick_story_format(_cd_channel)
             prompt += format_brief_block(_cd_fmt)
+            if topic.get("plain_title") or topic.get("everyday_anchor"):
+                prompt += (
+                    f"\nAUDIENCE FRAMING: say it like this plain title: \"{topic.get('plain_title', '')}\". "
+                    f"Connect it to this everyday anchor early: \"{topic.get('everyday_anchor', '')}\". "
+                    "Any essential technical term is said once, only after its plain meaning.\n"
+                )
             _vshots = [s for s in (topic.get("verified_shots") or []) if isinstance(s, str)]
             if _vshots:
                 prompt += (
@@ -357,6 +363,11 @@ You MUST return your response ONLY as a raw JSON object with no markdown syntax.
         except Exception as e:
             print(f"Error parsing script JSON on attempt {attempt+1}: {e}. Raw script text: {script_text}")
 
+    if script is None and os.environ.get("ALLOW_TEMPLATE_FALLBACK", "0") != "1":
+        # V6: never publish a hard-coded template script filled with the topic name — its claims are
+        # invented and it is exactly the "template-based" content YouTube demonetizes. Fail the run;
+        # the dispatcher retries this channel on a later tick when Gemini quota is back.
+        raise RuntimeError("Script generation failed after retries; refusing template fallback script.")
     if script is None:
         is_fallback_script = True
         print("[Phase2] Gemini API rate-limited after retries. Generating niche-aware dynamic topic fallback script dict...")
@@ -809,14 +820,9 @@ Return ONLY raw JSON:
                             clean_j = narr_j[len(clause_j):].lstrip(" ,.-:;").capitalize()
                             segments[j]["narration"] = f"In actual operations, {clean_j[:1].lower() + clean_j[1:]}"
                         else:
-                            niche_fallbacks = {
-                                "engineering": "Under continuous stress testing, structural sensors confirm the materials withstand extreme kinetic loads.",
-                                "nature": "In field observations, high-speed camera recordings verify this extraordinary survival behavior in the wild.",
-                                "history": "Documented military archives confirm this surprise maneuver caught the defending forces off guard.",
-                                "mystery": "Independent expedition logs confirm the anomalous readings persisted across multiple sensor arrays.",
-                                "science": "Controlled laboratory measurements prove the physical system operates with extraordinary quantum precision."
-                            }
-                            segments[j]["narration"] = niche_fallbacks.get(niche, "Controlled scientific measurements prove the physical system operates with extraordinary precision.")
+                            # V6: keep the writer's real sentence rather than inject a canned, unverified
+                            # "laboratory measurements prove..." claim (also fixes NameError on `niche`).
+                            print(f"[Phase2 Script] Rewrite failed for Segment {j+1}; keeping original narration.")
         if not repetition_found:
             break
 
