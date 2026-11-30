@@ -42,24 +42,31 @@ def get_wav_duration(filepath: str) -> float:
 
 def split_combined_audio(combined_path: str, segments: list[dict]):
     import subprocess
-    # First, try Whisper word alignment
+    # First, try word alignment: local faster-whisper if installed, else Gemini audio word
+    # timestamps (zero local RAM — required on the 1 GB Oracle runner, which has no faster-whisper).
     try:
-        from faster_whisper import WhisperModel
-        print("[TTS] Loading faster-whisper 'base' model on CPU for segmentation...")
-        model = WhisperModel("base", device="cpu", compute_type="int8", cpu_threads=1, num_workers=1)
-        segments_out, info = model.transcribe(combined_path, word_timestamps=True)
-        
         whisper_words = []
-        for whisper_seg in segments_out:
-            if whisper_seg.words:
-                for word_info in whisper_seg.words:
-                    w_text = word_info.word.strip()
-                    if w_text:
-                        whisper_words.append({
-                            "text": w_text,
-                            "start": word_info.start,
-                            "end": word_info.end
-                        })
+        try:
+            from faster_whisper import WhisperModel
+            print("[TTS] Loading faster-whisper 'base' model on CPU for segmentation...")
+            model = WhisperModel("base", device="cpu", compute_type="int8", cpu_threads=1, num_workers=1)
+            segments_out, info = model.transcribe(combined_path, word_timestamps=True)
+            for whisper_seg in segments_out:
+                if whisper_seg.words:
+                    for word_info in whisper_seg.words:
+                        w_text = word_info.word.strip()
+                        if w_text:
+                            whisper_words.append({"text": w_text, "start": word_info.start, "end": word_info.end})
+        except ImportError:
+            from pipeline.gemini import GeminiClient
+            print("[TTS] faster-whisper not installed; using Gemini word timestamps for take splitting...")
+            full_text = " ".join(str(s.get("narration") or "") for s in segments)
+            for w in GeminiClient().transcribe_word_timestamps(combined_path, full_text) or []:
+                w_text = str(w.get("text") or w.get("word") or "").strip()
+                if w_text and w.get("start") is not None and w.get("end") is not None:
+                    whisper_words.append({"text": w_text, "start": float(w["start"]), "end": float(w["end"])})
+        if not whisper_words:
+            raise RuntimeError("no word timestamps available")
         
         # Build script words list and map word indices back to segments
         script_words = []
