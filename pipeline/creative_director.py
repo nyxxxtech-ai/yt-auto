@@ -328,5 +328,12 @@ def direct(script: dict, topic: dict, fmt: dict, channel: str) -> dict:
     script = add_performance_markup(script, client=client)
     if not script.get("voice_style"):
         script["voice_style"] = pick_voice_style(channel)
+    if os.environ.get("V6_LOOK", "1") == "1" and not script.get("look"):
+        try:
+            from pipeline.look_engine import pick_look
+            script["look"] = pick_look(channel)
+            print(f"[CreativeDirector] Look: palette={script['look']['palette']['id']} captions={script['look']['caption_style']}")
+        except Exception as e:
+            print(f"[CreativeDirector] Look selection skipped: {e}")
     record_format(channel, fmt["id"], script.get("creative", {}).get("hook_archetype", ""))
     return script

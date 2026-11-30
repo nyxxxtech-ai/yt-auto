@@ -207,10 +207,18 @@ def _build_motion_vf(
     yuv_grade = _to_yuv_grade(color_curves)
     # Smooth 16-band micro-stepped caption scrim in pure YUV C (<1.3% opacity step = zero striping, zero PNG overhead)
     if h > w:
-        bands = [
-            f"drawbox=x=0:y=ih-{int(h * (0.31 - k * 0.015))}:w=iw:h={int(h * (0.31 - k * 0.015))}:color=black@0.013:t=fill"
-            for k in range(16)
-        ]
+        # V6 FIX: the old 16 OVERLAPPING alpha boxes re-blended the same pixels up to 16x; each
+        # yuv420 blend truncates U/V, so the bottom third drifted visibly GREEN (brown mud -> green).
+        # Non-overlapping bands blend every pixel exactly once with the cumulative alpha instead.
+        bands = []
+        for k in range(16):
+            top = int(h * (0.31 - k * 0.015))
+            bot = int(h * (0.31 - (k + 1) * 0.015)) if k < 15 else 0
+            band_h = top - bot
+            if band_h > 0:
+                bands.append(
+                    f"drawbox=x=0:y=ih-{top}:w=iw:h={band_h}:color=black@{0.013 * (k + 1):.3f}:t=fill"
+                )
         scrim = "," + ",".join(bands)
     else:
         scrim = ""
@@ -222,25 +230,29 @@ def _build_motion_vf(
     scale_mul = (1.42 if punch_in else 1.22) if (h > w) else (1.28 if punch_in else 1.12)
     up_shift = (120 if punch_in else 80) if (h > w) else 0
     mid = duration / 2.0
+    # V6: smoothstep-eased travel + sub-pixel organic drift (linear constant-speed pans read as
+    # "flight-simulator" machine motion). Same total travel as the old (t-mid)*speed terms.
+    from pipeline.look_engine import eased_offset as _eo
+    _E = lambda speed, ph: _eo(duration, speed * duration, ph)
     motion_table = {
         0: (
-            f"max(0, min(in_w-out_w, (in_w-out_w)/2 + (t-{mid:.3f})*20))",
-            f"max(0, min(in_h-out_h, (in_h-out_h)/2 - {up_shift} + (t-{mid:.3f})*18))",
+            f"max(0, min(in_w-out_w, (in_w-out_w)/2 + {_E(20, 0.9)}))",
+            f"max(0, min(in_h-out_h, (in_h-out_h)/2 - {up_shift} + {_E(18, 1.8)}))",
         ),
         1: (
             "(in_w-out_w)/2",
-            f"max(0, min(in_h-out_h, (in_h-out_h)/2 - {up_shift} + (t-{mid:.3f})*20))",
+            f"max(0, min(in_h-out_h, (in_h-out_h)/2 - {up_shift} + {_E(20, 2.7)}))",
         ),
         2: (
             "(in_w-out_w)/2",
-            f"max(0, min(in_h-out_h, (in_h-out_h)/2 - {up_shift} - (t-{mid:.3f})*16))",
+            f"max(0, min(in_h-out_h, (in_h-out_h)/2 - {up_shift} - {_E(16, 3.6)}))",
         ),
         3: (
-            f"max(0, min(in_w-out_w, (in_w-out_w)/2 + (t-{mid:.3f})*22))",
+            f"max(0, min(in_w-out_w, (in_w-out_w)/2 + {_E(22, 4.5)}))",
             f"max(0, min(in_h-out_h, (in_h-out_h)/2 - {up_shift}))",
         ),
         4: (
-            f"max(0, min(in_w-out_w, (in_w-out_w)/2 - (t-{mid:.3f})*22))",
+            f"max(0, min(in_w-out_w, (in_w-out_w)/2 - {_E(22, 5.4)}))",
             f"max(0, min(in_h-out_h, (in_h-out_h)/2 - {up_shift}))",
         ),
     }
@@ -328,6 +340,10 @@ def assemble_video(broll_files: list[str], tts_files: list[str], captions_ass: s
     w, h = (1080, 1920) if format_type == "short" else (1920, 1080)
     chan_niche = (script.get("channel") or os.environ.get("CHANNEL_NICHE", "science")).lower()
     chan_profile = get_channel_profile(chan_niche)
+    _v6_look = script.get("look") if format_type == "short" else None
+    if _v6_look:
+        from pipeline.look_engine import apply_look_to_profile
+        chan_profile = apply_look_to_profile(chan_profile, _v6_look)
     color_curves = chan_profile.get("color_curves", "eq=contrast=1.06:saturation=1.12:gamma=0.96")
     vignette_angle = 0.48 if chan_niche == "mystery" else 0.40
 
@@ -678,6 +694,8 @@ def assemble_video(broll_files: list[str], tts_files: list[str], captions_ass: s
             if format_type == "short" and s_idx == 0:
                 continue
             co_txt = str(seg.get("callout") or "").strip()
+            if _v6_look:
+                break  # V6: kinetic ASS stat cards are rendered by phase5 instead of static PNG cards
             if not co_txt or d_seg < 2.1 or cards_added >= 2:
                 continue
             st = round(t_seg + 0.25, 3)

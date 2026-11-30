@@ -1,0 +1,265 @@
+"""
+Look Engine (V6) — editorial colour, caption styling and ASS motion graphics.
+
+Research-driven rules (see PROJECT.md §9):
+* The loudest "AI video" tells are over-saturated synthetic colour, neon accents
+  (electric cyan / acid lime / acid yellow) and uniform machine-smooth motion. The previous
+  channel profiles used exactly those accents and every grade pushed saturation to 1.10-1.18.
+* Premium documentary houses use a restrained, print-derived palette: a near-black ink, an
+  off-white paper, ONE confident accent (signal red, ochre, brass, safety orange...), and a
+  slightly matte, desaturated grade so real footage from different sources reads as one film.
+* Visual identity must vary per video (YouTube Jul-2026 "template-based" rule), so every
+  channel owns 3 palettes x 3 caption styles that rotate without immediate repeats.
+
+Everything here is pure data + string builders: ASS is rendered by libass inside the existing
+single FFmpeg pass, so the motion graphics cost ~0 extra render time on GitHub runners.
+"""
+from __future__ import annotations
+
+import json
+import random
+import re
+from typing import Any
+
+STATE_PATH = "creative_state.json"
+
+# grade: YUV-native chain (eq + lutyuv) — no RGB round-trip, keeps the 4.7x render speedup.
+#   lutyuv y: lifts blacks (+~12) and rolls off highlights (x0.93) = filmic matte.
+#   eq saturation <= 1.0 kills the synthetic over-saturation tell.
+_MATTE = "lutyuv=y='clip(val*0.93+12,16,235)'"
+
+PALETTES: dict[str, list[dict[str, Any]]] = {
+    "science": [
+        {"id": "lab_signal", "ink": "#101215", "paper": "#F3EFE7", "accent": "#E5483B", "accent2": "#F2B544",
+         "grade": f"eq=contrast=1.05:saturation=0.94:gamma=0.97:gamma_b=1.02,{_MATTE}"},
+        {"id": "cobalt_print", "ink": "#0E1320", "paper": "#F1F2EE", "accent": "#3D6BF2", "accent2": "#F4C95D",
+         "grade": f"eq=contrast=1.06:saturation=0.92:gamma=0.96:gamma_b=1.03:gamma_r=0.99,{_MATTE}"},
+        {"id": "sodium_lamp", "ink": "#14110D", "paper": "#F5EFE2", "accent": "#F29F3D", "accent2": "#7FB7BE",
+         "grade": f"eq=contrast=1.05:saturation=0.95:gamma=0.97:gamma_r=1.02:gamma_b=0.99,{_MATTE}"},
+    ],
+    "nature": [
+        {"id": "field_ochre", "ink": "#12130E", "paper": "#F4EFE1", "accent": "#E0A526", "accent2": "#8DB580",
+         "grade": f"eq=contrast=1.04:saturation=0.96:gamma=0.97:gamma_r=1.01,{_MATTE}"},
+        {"id": "rust_moss", "ink": "#111310", "paper": "#F1EEE4", "accent": "#D1603D", "accent2": "#A7C4A0",
+         "grade": f"eq=contrast=1.05:saturation=0.94:gamma=0.97:gamma_g=1.01,{_MATTE}"},
+        {"id": "deep_tide", "ink": "#0B1416", "paper": "#EEF1EC", "accent": "#F2C14E", "accent2": "#4F9DA6",
+         "grade": f"eq=contrast=1.06:saturation=0.93:gamma=0.96:gamma_b=1.02,{_MATTE}"},
+    ],
+    "history": [
+        {"id": "oxblood_bone", "ink": "#140F0D", "paper": "#EDE6D6", "accent": "#A3271C", "accent2": "#C9A227",
+         "grade": f"eq=contrast=1.08:saturation=0.86:gamma=0.95:gamma_r=1.02:gamma_b=0.97,{_MATTE}"},
+        {"id": "brass_ledger", "ink": "#15120C", "paper": "#F0E8D5", "accent": "#C99A2E", "accent2": "#8C3B2E",
+         "grade": f"eq=contrast=1.07:saturation=0.84:gamma=0.95:gamma_r=1.02:gamma_b=0.97,{_MATTE}"},
+        {"id": "field_grey", "ink": "#121314", "paper": "#ECEAE4", "accent": "#C8553D", "accent2": "#9AA39A",
+         "grade": f"eq=contrast=1.08:saturation=0.80:gamma=0.95,{_MATTE}"},
+    ],
+    "engineering": [
+        {"id": "safety_orange", "ink": "#121416", "paper": "#F2F1EC", "accent": "#FF6B1A", "accent2": "#5B8DB8",
+         "grade": f"eq=contrast=1.07:saturation=0.93:gamma=0.96:gamma_b=1.01,{_MATTE}"},
+        {"id": "hazard_steel", "ink": "#101214", "paper": "#EFEFEA", "accent": "#F5C518", "accent2": "#E4572E",
+         "grade": f"eq=contrast=1.07:saturation=0.90:gamma=0.96:gamma_b=1.02,{_MATTE}"},
+        {"id": "blueprint", "ink": "#0D1522", "paper": "#EEF2F5", "accent": "#4C8BF5", "accent2": "#FFB238",
+         "grade": f"eq=contrast=1.06:saturation=0.92:gamma=0.96:gamma_b=1.03,{_MATTE}"},
+    ],
+    "business": [
+        {"id": "terminal_amber", "ink": "#0F0F10", "paper": "#F2EFE9", "accent": "#FB8B1E", "accent2": "#4FA37A",
+         "grade": f"eq=contrast=1.07:saturation=0.90:gamma=0.96,{_MATTE}"},
+        {"id": "salmon_ledger", "ink": "#16110F", "paper": "#FBEFE3", "accent": "#D9435B", "accent2": "#2E6F95",
+         "grade": f"eq=contrast=1.05:saturation=0.92:gamma=0.97:gamma_r=1.01,{_MATTE}"},
+        {"id": "mint_print", "ink": "#0E1311", "paper": "#F0F2EE", "accent": "#2FA36B", "accent2": "#E8B23A",
+         "grade": f"eq=contrast=1.06:saturation=0.90:gamma=0.96,{_MATTE}"},
+    ],
+}
+
+CAPTION_STYLES = ["marker", "editorial", "pop"]
+
+
+def hex_to_ass(hex_color: str, alpha: str = "00") -> str:
+    h = hex_color.lstrip("#")
+    r, g, b = h[0:2], h[2:4], h[4:6]
+    return f"&H{alpha}{b}{g}{r}&".upper().replace("&H", "&H", 1)
+
+
+def _load_state() -> dict:
+    try:
+        with open(STATE_PATH) as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+
+def pick_look(channel: str) -> dict:
+    """Pick palette + caption style, never repeating the previous video's combination."""
+    state = _load_state()
+    ch_state = state.get(channel, {})
+    recent_pal = ch_state.get("recent_palettes", [])[-1:]
+    recent_cap = ch_state.get("recent_captions", [])[-1:]
+    pals = PALETTES.get(channel) or PALETTES["science"]
+    pal = random.choice([p for p in pals if p["id"] not in recent_pal] or pals)
+    cap = random.choice([c for c in CAPTION_STYLES if c not in recent_cap] or CAPTION_STYLES)
+    ch_state["recent_palettes"] = (ch_state.get("recent_palettes", []) + [pal["id"]])[-8:]
+    ch_state["recent_captions"] = (ch_state.get("recent_captions", []) + [cap])[-8:]
+    state[channel] = ch_state
+    try:
+        with open(STATE_PATH, "w") as f:
+            json.dump(state, f, indent=1)
+    except Exception:
+        pass
+    return {"palette": pal, "caption_style": cap}
+
+
+def apply_look_to_profile(profile: dict, look: dict | None) -> dict:
+    """Return a copy of the channel profile with palette colours swapped in."""
+    if not look or not look.get("palette"):
+        return profile
+    p = look["palette"]
+    out = dict(profile)
+    out["c_base"] = hex_to_ass(p["paper"])
+    out["c_active"] = hex_to_ass(p["accent"])
+    out["c_power"] = hex_to_ass(p["accent"])
+    out["outline_color"] = hex_to_ass(p["ink"])
+    out["shadow_color"] = hex_to_ass(p["ink"], "80")
+    out["badge_border"] = p["accent"]
+    out["color_curves"] = p["grade"]
+    return out
+
+
+# ── Caption word renderers ──────────────────────────────────────────────────────
+
+def active_word_tags(style: str, look: dict, dur_ms: int, emphasis: bool) -> str:
+    """ASS override block for the currently spoken word."""
+    p = look["palette"]
+    ink, paper, acc = hex_to_ass(p["ink"]), hex_to_ass(p["paper"]), hex_to_ass(p["accent"])
+    in_ms = min(70, max(30, int(dur_ms * 0.3)))
+    if style == "marker":
+        # Ink letters on a solid accent marker: thick accent border fills the counters of the
+        # glyphs and reads as a highlighter block (CapCut/Vox-style) without per-glyph metrics.
+        return (
+            f"{{\\c{ink}\\3c{acc}\\bord15\\shad0\\blur0.6\\alpha&H00&"
+            f"\\fscx96\\fscy96\\t(0,{in_ms},0.6,\\fscx{104 if emphasis else 101}\\fscy{104 if emphasis else 101})}}"
+        )
+    if style == "editorial":
+        # Accent-coloured word, no bounce — confident, magazine-like.
+        return f"{{\\c{acc}\\3c{ink}\\bord6\\shad2\\4c{hex_to_ass(p['ink'], '60')}\\alpha&H00&}}"
+    # pop: restrained scale accent (≤ 108%, the old 112-118% read as cheap)
+    return (
+        f"{{\\c{acc}\\3c{ink}\\bord7\\alpha&H00&\\fscx94\\fscy94"
+        f"\\t(0,{in_ms},0.8,\\fscx{108 if emphasis else 104}\\fscy{108 if emphasis else 104})"
+        f"\\t({in_ms},{in_ms + 90},1,\\fscx100\\fscy100)}}"
+    )
+
+
+def idle_word_tags(style: str, look: dict, spoken: bool) -> str:
+    p = look["palette"]
+    alpha = "&H30&" if spoken else "&H00&"
+    return f"{{\\c{hex_to_ass(p['paper'])}\\3c{hex_to_ass(p['ink'])}\\bord{6 if style != 'marker' else 7}\\shad2\\alpha{alpha}\\fscx100\\fscy100}}"
+
+
+# ── Motion graphics (ASS) ────────────────────────────────────────────────────────
+
+def _fmt(t: float) -> str:
+    t = max(0.0, t)
+    h = int(t // 3600)
+    m = int((t % 3600) // 60)
+    s = t % 60
+    return f"{h}:{m:02d}:{s:05.2f}"
+
+
+_NUM_RE = re.compile(r"(?P<pre>[^\d\-]*?)(?P<num>-?\d[\d,]*(?:\.\d+)?)(?P<post>.*)")
+
+
+def stat_card_events(text: str, kicker: str, t0: float, t1: float, look: dict,
+                     res=(1080, 1920), y: int = 560) -> list[str]:
+    """Kinetic stat callout: kicker types on, accent rule wipes in, number counts up, holds, exits.
+
+    Number count-up = sequence of short events with eased values (libass has no text tweening).
+    """
+    p = look["palette"]
+    ink, paper, acc = hex_to_ass(p["ink"]), hex_to_ass(p["paper"]), hex_to_ass(p["accent"])
+    W = res[0]
+    cx = W // 2
+    text = re.sub(r"[{}\\]", "", str(text or "")).strip().upper()[:28]
+    kicker = re.sub(r"[{}\\]", "", str(kicker or "")).strip().upper()[:22]
+    if not text or t1 - t0 < 0.9:
+        return []
+    ev: list[str] = []
+    exit_ms = 220
+    dur_ms = int((t1 - t0) * 1000)
+
+    # 1) Accent rule: wipes left→right via animated \clip, retracts on exit
+    rule_w, rule_h = 360, 10
+    rx0 = cx - rule_w // 2
+    ev.append(
+        f"Dialogue: 6,{_fmt(t0)},{_fmt(t1)},MG,,0,0,0,,"
+        f"{{\\an7\\pos({rx0},{y - 92})\\p1\\c{acc}\\bord0\\shad0"
+        f"\\clip({rx0},{y - 100},{rx0},{y - 70})\\t(0,260,0.5,\\clip({rx0},{y - 100},{rx0 + rule_w},{y - 70}))"
+        f"\\t({dur_ms - exit_ms},{dur_ms},\\clip({rx0 + rule_w},{y - 100},{rx0 + rule_w},{y - 70}))}}"
+        f"m 0 0 l {rule_w} 0 {rule_w} {rule_h} 0 {rule_h}{{\\p0}}"
+    )
+    # 2) Kicker: letter-by-letter type-on above the rule
+    if kicker:
+        step = min(0.035, 0.4 / max(1, len(kicker)))
+        for i in range(1, len(kicker) + 1):
+            s = t0 + 0.08 + (i - 1) * step
+            e = (t0 + 0.08 + i * step) if i < len(kicker) else t1
+            ev.append(
+                f"Dialogue: 6,{_fmt(s)},{_fmt(e)},MGK,,0,0,0,,"
+                f"{{\\an2\\pos({cx},{y - 108})\\c{paper}\\3c{ink}\\bord1.6\\shad0\\fsp5"
+                + (f"\\t({int((e - s) * 1000) - exit_ms},{int((e - s) * 1000)},\\alpha&HFF&)" if i == len(kicker) else "")
+                + f"}}{kicker[:i]}"
+            )
+    # 3) Main figure: count-up if numeric, else slam-in
+    m = _NUM_RE.match(text)
+    base = f"{{\\an8\\pos({cx},{y - 60})\\c{paper}\\3c{ink}\\bord8\\shad3\\4c{hex_to_ass(p['ink'], '50')}"
+    if m and m.group("num"):
+        raw = m.group("num").replace(",", "")
+        try:
+            target = float(raw)
+        except ValueError:
+            target = None
+        if target is not None and abs(target) < 1e13:
+            decimals = len(raw.split(".")[1]) if "." in raw else 0
+            frames = 12
+            count_s = min(0.6, (t1 - t0) * 0.35)
+            for k in range(frames):
+                prog = (k + 1) / frames
+                eased = 1 - (1 - prog) ** 3  # easeOutCubic
+                val = target * eased
+                num_s = f"{val:,.{decimals}f}" if decimals else f"{int(round(val)):,}"
+                s = t0 + 0.12 + k * count_s / frames
+                e = t0 + 0.12 + (k + 1) * count_s / frames if k < frames - 1 else t1
+                tail = (
+                    f"\\t({int((e - s) * 1000) - exit_ms},{int((e - s) * 1000)},0.5,\\alpha&HFF&\\fscy40)"
+                    if k == frames - 1 else ""
+                )
+                ev.append(
+                    f"Dialogue: 7,{_fmt(s)},{_fmt(e)},MG,,0,0,0,,{base}{tail}}}"
+                    f"{m.group('pre')}{num_s}{{\\c{acc}}}{m.group('post')}"
+                )
+            return ev
+    ev.append(
+        f"Dialogue: 7,{_fmt(t0 + 0.1)},{_fmt(t1)},MG,,0,0,0,,{base}\\fscx130\\fscy130\\alpha&HFF&"
+        f"\\t(0,180,0.5,\\fscx100\\fscy100\\alpha&H00&)"
+        f"\\t({dur_ms - 100 - exit_ms},{dur_ms - 100},0.5,\\alpha&HFF&\\fscy40)}}{text}"
+    )
+    return ev
+
+
+def mg_styles(font_name: str, look: dict) -> list[str]:
+    p = look["palette"]
+    paper, ink = hex_to_ass(p["paper"]), hex_to_ass(p["ink"])
+    return [
+        f"Style: MG,{font_name},132,{paper},&H000000FF,{ink},&H80000000,-1,0,0,0,100,100,0,0,1,8,3,8,30,30,0,1",
+        f"Style: MGK,{font_name},44,{paper},&H000000FF,{ink},&H00000000,-1,0,0,0,100,100,5,0,1,1.6,0,2,30,30,0,1",
+    ]
+
+
+# ── Camera motion ───────────────────────────────────────────────────────────────
+
+def eased_offset(duration: float, span_px: float, phase: float = 0.0) -> str:
+    """FFmpeg crop-expression term: smoothstep ease-in-out travel of `span_px` across the shot,
+    plus a sub-pixel organic drift (two incommensurate sines) so moves never look robotic."""
+    d = max(0.5, float(duration))
+    p = f"min(1,max(0,t/{d:.3f}))"
+    ease = f"({p}*{p}*(3-2*{p}))"
+    return f"(({ease}-0.5)*{span_px:.1f}+2.2*sin(t*1.31+{phase:.2f})+1.4*sin(t*2.07+{phase * 1.7:.2f}))"

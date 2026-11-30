@@ -208,6 +208,12 @@ def _hex_bgr_from_ass(ass_color: str, fallback: str = "&H00FFE500&") -> str:
 def generate_captions(audio_files: List[str], script: Dict[str, Any], format_type: str = "short") -> str:
     niche = (script.get("channel") or os.environ.get("CHANNEL_NICHE", "science")).lower()
     preset = get_channel_profile(niche)
+    look = script.get("look") if format_type == "short" else None
+    if look:
+        from pipeline.look_engine import apply_look_to_profile, active_word_tags, idle_word_tags, stat_card_events, mg_styles
+        preset = apply_look_to_profile(preset, look)
+        cap_style = look.get("caption_style", "pop")
+        print(f"[Captions] V6 look: palette={look['palette']['id']} caption_style={cap_style}")
 
     font_name = resolve_installed_font(preset.get("subtitle_fonts", ["Bebas Neue"]))
     font_size_short = 98
@@ -375,6 +381,13 @@ def generate_captions(audio_files: List[str], script: Dict[str, Any], format_typ
                     clean_w = raw_w.strip(".,!?\"'()")
                     is_power = (clean_w in POWER_WORDS) or bool(re.search(r"\d", clean_w))
 
+                    if look:
+                        if idx == act_idx:
+                            part = active_word_tags(cap_style, look, dur_ms, is_power or clean_w in ALERT_WORDS) + f"{raw_w}{{\\r}}"
+                        else:
+                            part = idle_word_tags(cap_style, look, idx < act_idx) + f"{raw_w}{{\\r}}"
+                        line_parts.append(part)
+                        continue
                     if idx == act_idx:
                         if clean_w in ALERT_WORDS:
                             highlight_c = "&H004444EF&"  # Coral crimson (#EF4444 in ASS BGR)
@@ -402,7 +415,16 @@ def generate_captions(audio_files: List[str], script: Dict[str, Any], format_typ
                 full_text = " ".join(line_parts)
                 ass_events.append(f"Dialogue: 0,{fmt_time(start_t)},{fmt_time(end_t)},Default,,0,0,0,,{pos_tag}{full_text}")
 
-        # Native Pillow frosted-glass Callout Cards rendered cleanly in Phase 7 overlay pass
+        # V6 kinetic stat cards (ASS motion graphics) replace static PNG callout cards when a look is active
+        if look and i > 0 and str(seg.get("callout") or "").strip() and duration >= 2.0:
+            n_cards = sum(1 for e in ass_events if ",MG," in e and "\\p1" in e)
+            if n_cards < 2:
+                kicker = "THE NUMBER" if re.search(r"\d", str(seg.get("callout"))) else ("THE TWIST" if i == 2 else "KEY FACT")
+                ass_events.extend(stat_card_events(
+                    seg.get("callout"), kicker, time_offset + 0.25,
+                    time_offset + min(duration - 0.15, 2.7), look,
+                    res=(play_res_x, play_res_y), y=600,
+                ))
         segment_spans.append((time_offset, time_offset + duration))
         time_offset += duration
         print(f"Segment {seg.get('id', i)} duration: {duration:.2f}s, Cumulative offset: {time_offset:.2f}s")
@@ -432,6 +454,7 @@ def generate_captions(audio_files: List[str], script: Dict[str, Any], format_typ
     outline_w = min(7, int(preset.get("outline_w", 7)))
     shadow_d = min(3, int(preset.get("shadow_d", 2)))
 
+    mg_style_block = ("\n".join(mg_styles(font_name, look)) + "\n") if look else ""
     ass_header = f"""[Script Info]
 Title: 2026 Kinetic Documentary Typography ({niche.capitalize()})
 ScriptType: v4.00+
@@ -444,7 +467,7 @@ Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour,
 Style: Default,{font_name},{font_size},{preset['c_base']},&H000000FF,{outline_color},{shadow_color},-1,0,0,0,100,100,0,0,1,{outline_w},{shadow_d},5,30,30,0,1
 Style: Callout,{font_name},{callout_fs},&H00FFFFFF&,&H000000FF,{preset['c_active']},&HD8080A10&,-1,0,0,0,100,100,2,0,3,2,0,5,30,30,0,1
 Style: Bar,Arial,12,{preset['c_active']},&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,7,0,0,0,1
-
+{mg_style_block}
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
