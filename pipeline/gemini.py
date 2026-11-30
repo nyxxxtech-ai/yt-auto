@@ -338,6 +338,14 @@ def _extract_model_name(url_template: str) -> str:
     return m.group(1) if m else ""
 
 
+# V7.2: free-tier quota is per (project, MODEL) per day ("GenerateRequestsPerDayPerProjectPerModel"),
+# so every working flash model is extra daily capacity. Ordered best-first; overridable by env.
+VISION_MODELS = [m.strip() for m in os.environ.get(
+    "GEMINI_VISION_MODELS",
+    "gemini-3-flash-preview,gemini-3.5-flash,gemini-3.5-flash-lite,gemini-3.1-flash-lite,"
+    "gemini-flash-latest,gemini-3.8-flash,gemini-3.7-flash,gemini-flash-lite-latest").split(",") if m.strip()]
+
+
 def _post_with_rotation(
     url_template: str, payload: dict, timeout: int = 120, quick: bool = False
 ) -> requests.Response:
@@ -527,7 +535,8 @@ class GeminiClient:
         }
         if use_grounding:
             payload["tools"] = [{"google_search": {}}]
-            models_to_try = ["gemini-2.5-flash"]
+            # gemini-2.5-flash is closed to new projects (404 on the newer keys): cascade grounding too
+            models_to_try = ["gemini-2.5-flash", "gemini-3-flash-preview", "gemini-3.5-flash", "gemini-flash-latest"]
         else:
             models_to_try = [model_name]
             for m in [
@@ -537,6 +546,9 @@ class GeminiClient:
                 "gemini-flash-lite-latest",
                 "gemini-2.5-flash",
                 "gemini-3.8-flash",
+                "gemini-3.5-flash",
+                "gemini-3.7-flash",
+                "gemini-flash-latest",
             ]:
                 if m and m not in models_to_try:
                     models_to_try.append(m)

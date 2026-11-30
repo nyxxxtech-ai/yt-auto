@@ -452,10 +452,11 @@ Return JSON ONLY:
                     "generationConfig": {"temperature": 0.1, "responseMimeType": "application/json"}
                 }
                 resp = None
+                from pipeline.gemini import VISION_MODELS as _VM
                 for seg_model in list(dict.fromkeys([
-                    "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-flash-lite-latest",
-                    GEMINI_FLASH_BACKUP, GEMINI_FLASH,
-                ])):
+                    GEMINI_FLASH, "gemini-3.5-flash",   # V7.2: strongest eyes first (lite models passed CGI)
+                    "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-flash-lite-latest", GEMINI_FLASH_BACKUP,
+                ] + _VM)):
                     url = f"{self.base_url}/models/{seg_model}:generateContent?key={{key}}"
                     try:
                         cand_resp = _post_with_rotation(url, payload, timeout=25)
@@ -716,14 +717,11 @@ Output strictly valid JSON with this exact schema:
 """
             
             # 4. Generate Review Content (Production Flash models only)
+            from pipeline.gemini import VISION_MODELS
             models_to_try = list(dict.fromkeys([
-                "gemini-3.5-flash-lite",
-                "gemini-3.1-flash-lite",
-                "gemini-flash-lite-latest",
-                GEMINI_FLASH_BACKUP,
-                GEMINI_FLASH,
-                GEMINI_PRO,
-            ]))
+                GEMINI_FLASH, "gemini-3.5-flash", GEMINI_PRO,   # V7.2: strongest first for the final verdict
+                "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", GEMINI_FLASH_BACKUP,
+            ] + VISION_MODELS))
             response = None
             model_success = False
             last_model_err = None

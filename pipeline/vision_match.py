@@ -242,7 +242,8 @@ def vision_rank_broll_detailed(
         "generationConfig": {"temperature": 0.1, "maxOutputTokens": 1024, "responseMimeType": "application/json"},
     }
 
-    models_to_try = list(dict.fromkeys([GEMINI_FLASH, GEMINI_FLASH_BACKUP]))  # V6.1: 2 models, not 6 (quota is per project)
+    from pipeline.gemini import VISION_MODELS
+    models_to_try = list(dict.fromkeys([GEMINI_FLASH, GEMINI_FLASH_BACKUP] + VISION_MODELS))  # V7.2: quota is per MODEL
 
     resp = None
     last_err = None
@@ -436,7 +437,8 @@ def verify_video_frames(
         "generationConfig": {"temperature": 0.1, "maxOutputTokens": 1024, "responseMimeType": "application/json"},
     }
 
-    models_to_try = list(dict.fromkeys([GEMINI_FLASH, GEMINI_FLASH_BACKUP]))  # V6.1: 2 models, not 6 (quota is per project)
+    from pipeline.gemini import VISION_MODELS
+    models_to_try = list(dict.fromkeys([GEMINI_FLASH, GEMINI_FLASH_BACKUP] + VISION_MODELS))  # V7.2: quota is per MODEL
 
     resp = None
     last_err = None

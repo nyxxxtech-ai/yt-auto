@@ -224,7 +224,8 @@ def _vision_map(sheets: list[bytes], segments: list[dict], topic: str, subject: 
     payload = {"contents": [{"parts": parts}],
                "generationConfig": {"temperature": 0.1, "maxOutputTokens": 8192, "responseMimeType": "application/json",
                                     "thinkingConfig": {"thinkingBudget": 512}}}
-    for model in dict.fromkeys([GEMINI_FLASH, "gemini-3-flash-preview"]):
+    from pipeline.gemini import VISION_MODELS
+    for model in dict.fromkeys([GEMINI_FLASH] + VISION_MODELS):
         try:
             resp = _post_with_rotation(f"{GEMINI_API_BASE}/models/{model}:generateContent?key={{key}}", payload, timeout=90)
             if resp is not None and resp.status_code == 200:
