@@ -228,3 +228,19 @@ gh run list -R gurination1/yt-auto-ch5 --limit 5
 | **B-roll ranking: craft + 9:16 safety** | Vision ranker scored only subject relevance. Now also returns per-candidate craft score (focus, composition, light, watermark/compression, garish colour) and crop-safety; among candidates passing relevance ≥ 70 it picks max(0.7·relevance + 0.3·craft − 8 if not crop-safe). Live-tested. | `vision_match.py` |
 
 Env switches: `V6_LOOK` (default `1`), `SINGLE_TAKE_TTS`, `HOOK_TOURNAMENT`, `TTS_PERFORMANCE_MARKUP` (all default `1`), `YOUTUBE_LICENSE_MODE=cc|any|off` (default `cc`), `ALLOW_REDDIT_BROLL=0|1` (default `0`).
+
+## 10. V7 Real-Footage & Reliability Upgrade (2026-11-30)
+
+**Execution:** Oracle VM only (`/opt/yt-auto-fleet`, cron `dispatch.sh` every 20 min). GitHub Actions is disabled at repo level on the nyxxxtech-ai mirrors (prevents double posting). Every staged deploy (`staging/<repo>/` + `.ready`) forces a no-upload verification run; publishing resumes only after a human/agent review creates `.v6_verified`.
+
+| Area | V7 mechanism (file) |
+|---|---|
+| B-roll tier 0 | `yt_moments.py`: YouTube **Creative-Commons** search (yt-dlp via WARP + deno) → licence re-verified per video → keyframes → **local MobileCLIP** picks 20/48 (+ most-replayed heatmap bonus) → ONE Gemini contact-sheet call maps every line to a timestamp + subject position → cut (12 % tight crop) → frame inspection. ≤3 lines per source video (reused-content policy); ledger avoids reusing moments. |
+| B-roll tier 1 | `precision_broll.py`: Pexels/Pixabay (+NASA, **NASA SVS** for space), subject-literal text score, CGI/animation/simulation titles blocked, CLIP pre-rank → Gemini on top 5 → download + inspection; miss → subject-hold reuse; legacy engine last. |
+| Local AI | `clip_rank.py` MobileCLIP-S0 ONNX (fp32 vision 45 MB, int8 text 43 MB; pad id 0). `/opt/yt-auto-fleet/models/mobileclip_s0`. Released before captions. |
+| Sync | `word_align.py`: faster-whisper base.en (ffmpeg→numpy decode; PyAV too old) + difflib alignment → `output/word_timings.json` used by captions; ladder: prompt-free whisper → Gemini → proportional. Captions lead 70 ms. |
+| Editing | Per-video `edit_signature` (whip beats, hook anim rise/type/slam, hook y, card vs annotation); whip-pan transitions; word-snapped cuts; per-shot white-balance/levels match before the look grade; subject-anchored annotation callouts; no on-screen source badges/credit text/progress bar/generic kickers. |
+| Sound | `sfx.py` v7 procedural palette (air whoosh on rendered whips, sub boom on reveal, tick on cards). `phase6_music.py`: fresh CC0/CC-BY Openverse (Jamendo/ccMixter) track per video, credit auto-added. |
+| Quota | `gemini.VISION_MODELS`: free quota is per (project, model) → 8-model cascade; strongest models first in the Judge; grounding cascade (gemini-2.5-flash is closed to new projects). |
+| Gates | Judge runtime guard never approves; hard final gate (only a passing review of the final cut publishes); deterministic real-footage backstop (≥2 CGI segments → reject); grounded fact check of premise + title + lines. Thumbnail failures are non-fatal. |
+| Ops | Dispatcher: yt-dlp `--no-deps` update every 3 days with rollback, WARP probe, `yt_src`/`cache_music` purge, MAX_RUN 450m, failed deploy copies retried. |
