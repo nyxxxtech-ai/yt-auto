@@ -192,10 +192,12 @@ def fetch(query: str, format_type: str, segment_index, duration: float, narratio
             ok_cut, why_cut = pb._deep_inspect_video_frames(yp, query=query, narration=narration, topic=topic)
             if not ok_cut:
                 print(f"[YTMoments] Segment {segment_index} cut rejected by frame inspection: {why_cut}")
-                try:
-                    os.remove(yp)
-                except OSError:
-                    pass
+                # drop the rejected clip AND its credit/winner sidecars (else the description credits a clip we never used)
+                for _f in (yp, f"output/broll_{segment_index}_credit.json", f"output/broll_{segment_index}_winner.json"):
+                    try:
+                        os.remove(_f)
+                    except OSError:
+                        pass
                 yp = None
         if yp:
             pb._image_to_ken_burns_video(yp, out_path, w, h, duration, niche=channel, caption="")
