@@ -6,6 +6,7 @@ from pipeline.config import (
     CHANNEL_BOUNDARY,
     CHANNEL_SUBCLUSTERS,
     RICH_FALLBACK_TOPICS,
+    CHANNEL_NICHE,
 )
 from pipeline.gemini import GeminiClient, _robust_json_loads
 
@@ -70,6 +71,24 @@ def get_next_fallback_topic(format_type: str, current_subcluster: str, published
     Rotates through RICH_FALLBACK_TOPICS to find a fresh, non-duplicate topic.
     Guarantees no infinite repeating of a single topic.
     """
+    # V7: stock-verified FILMABLE pool first (every entry has a literal subject + >=3 shots that
+    # really exist on Pexels/Pixabay). The legacy abstract pool (quantum Zeno, time crystals...)
+    # produced unmatched B-roll whenever Gemini was down.
+    try:
+        import json as _json
+        _fp = os.path.join(os.path.dirname(os.path.abspath(__file__)), "filmable_topics.json")
+        with open(_fp) as _f:
+            _pool = _json.load(_f).get(os.environ.get("CHANNEL_NICHE") or CHANNEL_NICHE, [])
+        _fresh = [t for t in _pool if not is_duplicate(t["topic"], published)]
+        if _fresh:
+            import random as _r
+            pick = dict(_r.choice(_fresh))
+            pick.setdefault("subcluster", current_subcluster)
+            print(f"[Phase1] Filmable fallback pool -> {pick['topic'][:70]} (subject={pick['subject']})")
+            return pick, start_idx
+    except Exception as _fe:
+        print(f"[Phase1] filmable pool note: {_fe}")
+
     total = len(RICH_FALLBACK_TOPICS)
     for offset in range(total):
         idx = (start_idx + offset) % total
