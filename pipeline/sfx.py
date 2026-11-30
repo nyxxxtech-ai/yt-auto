@@ -560,3 +560,116 @@ def create_sfx_track_v6(seg_starts: list, seg_durations: list, total_duration: f
     print(f"[SFX v6] {events} cut whoosh(es), reveal riser+impact={'yes' if reveal_t else 'no'}, "
           f"{len(card_segments or [])} card cue(s); files: {sorted(used)}")
     return out_path
+
+
+# ── V7: procedural, coherent sound design ───────────────────────────────────────────────
+# The V6 CC0 library mixed "Metallic Horror Riser", "Crazy impact" and phone camera shutters:
+# random timbres that fought each other and the music. V7 synthesises ONE family of sounds per
+# video (air whoosh, sub boom, soft tick) with small random variation, and only places them on
+# motivated edit events: the two whip-pan cuts, the reveal cut and kinetic stat cards.
+
+def _v7_biquad_bp(x, fc_arr, q, sr):
+    """Time-varying band-pass (RBJ cookbook), per-sample coefficients."""
+    y = np.zeros_like(x)
+    x1 = x2 = y1 = y2 = 0.0
+    for n in range(len(x)):
+        w0 = 2 * np.pi * fc_arr[n] / sr
+        alpha = np.sin(w0) / (2 * q)
+        cw = np.cos(w0)
+        a0 = 1 + alpha
+        b0, b2 = alpha / a0, -alpha / a0
+        a1, a2 = -2 * cw / a0, (1 - alpha) / a0
+        yn = b0 * x[n] + b2 * x2 - a1 * y1 - a2 * y2
+        x2, x1 = x1, x[n]
+        y2, y1 = y1, yn
+        y[n] = yn
+    return y
+
+
+def _v7_whoosh(sr, rng, dur=None):
+    dur = dur or rng.uniform(0.55, 0.75)
+    n = int(dur * sr)
+    t = np.linspace(0, 1, n)
+    peak = rng.uniform(0.62, 0.72)                         # whoosh peaks on the cut, then tails
+    env = np.where(t < peak, (t / peak) ** 2.2, np.exp(-(t - peak) / (1 - peak) * 4.0))
+    f_lo, f_hi = rng.uniform(350, 500), rng.uniform(2200, 3200)
+    fc = np.where(t < peak, f_lo + (f_hi - f_lo) * (t / peak) ** 1.5,
+                  f_hi - (f_hi - f_lo) * 0.6 * ((t - peak) / (1 - peak)))
+    noise = rng.standard_normal(n)
+    air = _v7_biquad_bp(noise, fc, 1.1, sr)
+    body = _v7_biquad_bp(rng.standard_normal(n), fc * 0.35, 0.8, sr) * 0.6
+    sig = (air + body) * env
+    return sig, int(peak * n)
+
+
+def _v7_boom(sr, rng):
+    dur = 1.8
+    n = int(dur * sr)
+    tt = np.arange(n) / sr
+    f0, f1 = rng.uniform(62, 72), rng.uniform(34, 40)
+    freq = f1 + (f0 - f1) * np.exp(-tt / 0.18)
+    phase = 2 * np.pi * np.cumsum(freq) / sr
+    sub = np.sin(phase) * np.exp(-tt / rng.uniform(0.32, 0.42))
+    click_n = int(0.006 * sr)
+    click = np.zeros(n)
+    click[:click_n] = rng.standard_normal(click_n) * np.linspace(1, 0, click_n) * 0.35
+    sig = np.tanh((sub + click) * 1.6) / np.tanh(1.6)
+    return sig, int(0.004 * sr)
+
+
+def _v7_tick(sr, rng):
+    n = int(0.09 * sr)
+    tt = np.arange(n) / sr
+    ping = np.sin(2 * np.pi * rng.uniform(1700, 2100) * tt) * np.exp(-tt / 0.018)
+    burst = _v7_biquad_bp(rng.standard_normal(n), np.full(n, 3800.0), 2.0, sr) * np.exp(-tt / 0.004)
+    return 0.55 * ping + burst, 0
+
+
+def create_sfx_track_v7(seg_starts: list, seg_durations: list, total_duration: float,
+                        card_segments: list | None = None, sample_rate: int = 44100) -> str:
+    rng = np.random.default_rng()
+    total = int(total_duration * sample_rate) + sample_rate
+    track = np.zeros(total, dtype=np.float64)
+    prelap = float(os.environ.get("PRELAP_SECONDS", "0.15"))
+    log = []
+
+    def place(sig_peak, t_peak, gain_db):
+        sig, pk_idx = sig_peak
+        sig = sig / (float(np.max(np.abs(sig))) + 1e-9) * (10 ** (gain_db / 20.0))
+        fo = min(len(sig) // 4, int(0.06 * sample_rate))
+        if fo > 0:
+            sig = sig.copy()
+            sig[-fo:] *= np.linspace(1.0, 0.0, fo) ** 2  # release fade: no truncation click
+        start = int(t_peak * sample_rate) - pk_idx
+        if start < 0:
+            sig, start = sig[-start:], 0
+        end = min(total, start + len(sig))
+        if end > start:
+            track[start:end] += sig[: end - start]
+
+    # whip cuts = boundaries into beats 2 and 4 (same rule as phase7 WHIP_TRANSITIONS)
+    if os.environ.get("WHIP_TRANSITIONS", "1") == "1":
+        for si in (1, 3):
+            if si < len(seg_starts):
+                place(_v7_whoosh(sample_rate, rng), seg_starts[si] - prelap, -17.0)
+                log.append(f"whoosh@{seg_starts[si] - prelap:.2f}")
+    if len(seg_starts) >= 4 and seg_starts[2] > 1.5:
+        place(_v7_boom(sample_rate, rng), seg_starts[2] - prelap, -9.0)
+        log.append(f"boom@{seg_starts[2] - prelap:.2f}")
+    for si in (card_segments or [])[:2]:
+        if si < len(seg_starts):
+            place(_v7_tick(sample_rate, rng), seg_starts[si] + 0.25, -21.0)
+            log.append(f"tick@{seg_starts[si] + 0.25:.2f}")
+
+    # gentle fades so nothing clicks; normalise only if summed peaks exceed -1 dBFS
+    peak = float(np.max(np.abs(track))) or 1.0
+    if peak > 0.89:
+        track *= 0.89 / peak
+    out_path = "output/sfx_track.wav"
+    with wave.open(out_path, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sample_rate)
+        wf.writeframes((track[: int(total_duration * sample_rate)] * 32767).astype(np.int16).tobytes())
+    print(f"[SFX v7] procedural palette: {', '.join(log) or 'none'}")
+    return out_path

@@ -693,7 +693,7 @@ def assemble_video(broll_files: list[str], tts_files: list[str], captions_ass: s
     sfx_track_path = None
     if os.environ.get("SFX_V6", "1") == "1":
         try:
-            from pipeline.sfx import create_sfx_track_v6
+            from pipeline.sfx import create_sfx_track_v7 as create_sfx_track_v6  # V7 procedural palette
             # same selection rule as phase5 kinetic stat cards: segments i>0 with a callout, max 2
             card_segs = [i for i, sg in enumerate(segments) if i > 0 and str(sg.get("callout") or "").strip() and durations[i] >= 2.0][:2]
             sfx_track_path = create_sfx_track_v6(seg_starts, durations, total_tts_duration, card_segments=card_segs)

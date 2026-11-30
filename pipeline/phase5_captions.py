@@ -277,7 +277,9 @@ def generate_captions(audio_files: List[str], script: Dict[str, Any], format_typ
     _word_timings = {}
     try:
         _wt_path = "output/word_timings.json"
-        if os.path.exists(_wt_path) and all(os.path.getmtime(_wt_path) >= os.path.getmtime(a) - 5 for a in audio_files if os.path.exists(a)):
+        # phase3 deletes this file before every new TTS take, so existence == same take (wav mtimes
+        # change later in post-processing, so an mtime check wrongly discarded fresh timings)
+        if os.path.exists(_wt_path):
             with open(_wt_path) as _f:
                 _word_timings = json.load(_f)
             print(f"[Captions] Using take-level word timings for {len(_word_timings)} segments.")
