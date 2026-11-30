@@ -3292,6 +3292,16 @@ def _fetch_broll_core(query: str, format_type: str, segment_index: int, duration
             except Exception:
                 pass
 
+    # ── V7 precision engine first: literal licensed stock + vision strips + subject hold ──
+    try:
+        from pipeline import precision_broll
+        _pp = precision_broll.fetch(query, format_type, segment_index, duration, narration,
+                                    alt_queries, used_urls, channel, topic)
+        if _pp:
+            return _pp
+    except Exception as _pe:
+        print(f"[Precision] engine error seg {segment_index}: {_pe}")
+
     def budget_exceeded() -> bool:
         if time.monotonic() <= deadline:
             return False

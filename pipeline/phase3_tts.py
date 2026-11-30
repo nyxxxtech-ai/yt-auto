@@ -45,67 +45,25 @@ def split_combined_audio(combined_path: str, segments: list[dict]):
     # First, try word alignment: local faster-whisper if installed, else Gemini audio word
     # timestamps (zero local RAM — required on the 1 GB Oracle runner, which has no faster-whisper).
     try:
-        whisper_words = []
-        try:
-            from faster_whisper import WhisperModel
-            print("[TTS] Loading faster-whisper 'base' model on CPU for segmentation...")
-            model = WhisperModel("base", device="cpu", compute_type="int8", cpu_threads=1, num_workers=1)
-            segments_out, info = model.transcribe(combined_path, word_timestamps=True)
-            for whisper_seg in segments_out:
-                if whisper_seg.words:
-                    for word_info in whisper_seg.words:
-                        w_text = word_info.word.strip()
-                        if w_text:
-                            whisper_words.append({"text": w_text, "start": word_info.start, "end": word_info.end})
-        except ImportError:
-            from pipeline.gemini import GeminiClient
-            print("[TTS] faster-whisper not installed; using Gemini word timestamps for take splitting...")
-            full_text = " ".join(str(s.get("narration") or "") for s in segments)
-            for w in GeminiClient().transcribe_word_timestamps(combined_path, full_text) or []:
-                w_text = str(w.get("text") or w.get("word") or "").strip()
-                if w_text and w.get("start") is not None and w.get("end") is not None:
-                    whisper_words.append({"text": w_text, "start": float(w["start"]), "end": float(w["end"])})
-        if not whisper_words:
-            raise RuntimeError("no word timestamps available")
-        
-        # Build script words list and map word indices back to segments
+        from pipeline.word_align import whisper_words as _ww, align as _align
         script_words = []
         seg_word_counts = []
         for seg in segments:
             words = seg["narration"].split()
             script_words.extend(words)
             seg_word_counts.append(len(words))
-            
-        aligned_words = []
-        ns = len(script_words)
-        nw = len(whisper_words)
-        if ns > 0 and nw > 0:
-            w_idx = 0
-            for s_idx, s_word in enumerate(script_words):
-                best_w_idx = w_idx
-                best_score = 0
-                for candidate_idx in range(max(0, w_idx - 4), min(nw, w_idx + 15)):
-                    w_word = whisper_words[candidate_idx]["text"].strip(".,!?\"'()").upper()
-                    s_word_clean = s_word.strip(".,!?\"'()").upper()
-                    if w_word == s_word_clean:
-                        score = 3
-                    elif w_word in s_word_clean or s_word_clean in w_word:
-                        score = 2
-                    else:
-                        score = 0
-                    if score > best_score:
-                        best_score = score
-                        best_w_idx = candidate_idx
-                if best_score > 0:
-                    w_idx = best_w_idx
-                clamped_w_idx = min(max(0, w_idx), nw - 1)
-                aligned_words.append({
-                    "word": s_word,
-                    "start": whisper_words[clamped_w_idx]["start"],
-                    "end": whisper_words[clamped_w_idx]["end"]
-                })
-                w_idx = clamped_w_idx + 1
-        
+        asr = _ww(combined_path, " ".join(script_words))
+        if not asr:
+            from pipeline.gemini import GeminiClient
+            print("[TTS] Local whisper unavailable; using Gemini word timestamps for take splitting (imprecise)...")
+            for w in GeminiClient().transcribe_word_timestamps(combined_path, " ".join(script_words)) or []:
+                w_text = str(w.get("text") or w.get("word") or "").strip()
+                if w_text and w.get("start") is not None and w.get("end") is not None:
+                    asr.append({"text": w_text, "start": float(w["start"]), "end": float(w["end"])})
+        aligned_words = _align(script_words, asr, get_wav_duration(combined_path))
+        if not aligned_words:
+            raise RuntimeError("word alignment found too few anchors")
+        print(f"[TTS] Aligned {len(aligned_words)} script words to {len(asr)} ASR words.")
         if len(aligned_words) == len(script_words):
             word_offset = 0
             total_duration = get_wav_duration(combined_path)
@@ -148,6 +106,7 @@ def split_combined_audio(combined_path: str, segments: list[dict]):
             data, sr = sf.read(combined_path)
             total_samples = len(data)
 
+            _timings = {}
             for i, seg in enumerate(segments):
                 start_time = slice_starts[i]
                 end_time = slice_ends[i]
@@ -158,8 +117,15 @@ def split_combined_audio(combined_path: str, segments: list[dict]):
                     end_sample = min(total_samples, start_sample + int(0.5 * sr))
                     
                 out_path = f"output/tts_segment_{seg['id']}.wav"
+                _wo = sum(seg_word_counts[:i])
+                _timings[str(seg['id'])] = [
+                    {"word": w["word"], "start": round(w["start"] - start_sample / sr, 3), "end": round(w["end"] - start_sample / sr, 3)}
+                    for w in aligned_words[_wo:_wo + seg_word_counts[i]]
+                ]
                 print(f"[TTS] Slicing Segment {seg['id']}: {start_time:.3f}s -> {end_time:.3f}s ({end_sample - start_sample} samples)")
                 sf.write(out_path, data[start_sample:end_sample], sr)
+            with open("output/word_timings.json", "w") as _f:
+                json.dump(_timings, _f)
             return
     except Exception as e:
         print(f"[TTS] Word alignment split failed: {e}. Falling back to proportional split.")
@@ -198,6 +164,10 @@ def generate_audio(script: dict) -> list[str]:
     """
     gemini_client = GeminiClient()
     os.makedirs("output", exist_ok=True)
+    try:
+        os.remove("output/word_timings.json")  # stale timings from a previous take must never drive captions
+    except OSError:
+        pass
 
     channel_niche = script.get("channel") or os.environ.get("CHANNEL_NICHE", "science")
     profile = get_channel_profile(channel_niche)

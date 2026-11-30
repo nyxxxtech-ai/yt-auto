@@ -1,0 +1,248 @@
+"""V7 precision B-roll: literal, verified, licensed stock only.
+
+Why: the legacy engine fans out to ~12 sources (Archive.org, Wikimedia, DVIDS, Pollinations AI
+images, textured cards). On real runs it surfaced bodycam footage and a Club Med ad for a
+Leidenfrost video, and filled misses with AI stills. This engine:
+
+  1. searches only Pexels + Pixabay video (+ NASA for space) with the segment query, its alt
+     queries and the topic's verified literal shots,
+  2. text-prescores by SUBJECT words in slug/tags (a clip that is not of the subject is never
+     shown to vision unless nothing is),
+  3. lets Gemini vision rank 3-frame strips (start/mid/end of the clip) against the exact line,
+  4. downloads + deep-inspects the winner,
+  5. on a miss, HOLDS on the subject: reuses a runner-up that already scored >= HOLD_MIN for an
+     earlier segment of this video (never an AI image, never a random archive file).
+Returns the normalized clip path or None (caller then runs the legacy engine).
+"""
+from __future__ import annotations
+
+import io
+import json
+import os
+import re
+import time
+from concurrent.futures import ThreadPoolExecutor
+
+import requests
+
+ACCEPT_MIN = int(os.environ.get("PRECISION_ACCEPT_MIN", "72"))
+HOLD_MIN = int(os.environ.get("PRECISION_HOLD_MIN", "62"))
+_SEARCH_CACHE: dict[tuple, list] = {}
+_RESERVE: list[dict] = []  # verified-relevant runner-ups from earlier segments of this video
+
+_STOP = set("""a an the of in on at to for from with by and or but is are was were be been being this that these
+those it its into over under than then as up down out off very just how why what when where who which
+your you we our they their them he she his her not no can will would could should has have had do does did
+shot close closeup macro slow motion footage video clip view scene background cinematic 4k hd""".split())
+
+
+def _words(s: str) -> set[str]:
+    return {w for w in re.findall(r"[a-z]{3,}", str(s).lower()) if w not in _STOP}
+
+
+def _stem(w: str) -> str:
+    for suf in ("ing", "es", "s", "ed"):
+        if w.endswith(suf) and len(w) - len(suf) >= 4:
+            return w[: -len(suf)]
+    return w
+
+
+def _stems(s) -> set[str]:
+    if isinstance(s, (list, tuple, set)):
+        s = " ".join(map(str, s))
+    return {_stem(w) for w in _words(s)}
+
+
+def _topic_meta() -> dict:
+    try:
+        with open("output/topic.json") as f:
+            return json.load(f) or {}
+    except Exception:
+        return {}
+
+
+def _search(fn, *args):
+    key = (fn.__name__,) + tuple(args)
+    if key not in _SEARCH_CACHE:
+        try:
+            _SEARCH_CACHE[key] = fn(*args) or []
+        except Exception as e:
+            print(f"[Precision] search {fn.__name__}{args[:1]} failed: {e}")
+            _SEARCH_CACHE[key] = []
+    return _SEARCH_CACHE[key]
+
+
+def _strip(cand: dict) -> bytes | None:
+    from PIL import Image
+    hdr = {"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/124 Safari/537.36"}
+    pics = [u for u in (cand.get("preview_pics") or []) if u]
+    urls = [pics[0], pics[len(pics) // 2], pics[-1]] if len(pics) >= 3 else [cand.get("thumb_url")]
+    frames = []
+    for u in urls:
+        if not u:
+            continue
+        try:
+            r = requests.get(u, headers=hdr, timeout=8)
+            r.raise_for_status()
+            im = Image.open(io.BytesIO(r.content)).convert("RGB")
+            im.thumbnail((360, 360))
+            frames.append(im)
+        except Exception:
+            continue
+    if not frames:
+        return None
+    hgt = min(f.height for f in frames)
+    frames = [f.resize((max(1, int(f.width * hgt / f.height)), hgt)) for f in frames]
+    strip = Image.new("RGB", (sum(f.width for f in frames) + 8 * (len(frames) - 1), hgt))
+    x = 0
+    for f in frames:
+        strip.paste(f, (x, 0))
+        x += f.width + 8
+    buf = io.BytesIO()
+    strip.save(buf, "JPEG", quality=85)
+    return buf.getvalue()
+
+
+def _finalize(pb, cand: dict, segment_index, out_path, w, h, duration, channel, used_urls, label: str,
+              query: str, narration: str, topic: str) -> bool:
+    tmp = f"output/temp_precision_{segment_index}.mp4"
+    if not pb._download_video_robust(cand["video_url"], tmp, segment_index, candidate_info=cand,
+                                     query=query, narration=narration, topic=topic):
+        return False
+    pb._mark_used_url(cand["video_url"], used_urls)
+    pb._mark_used_url(pb._candidate_fingerprint(cand), used_urls)
+    pb._save_broll_source_meta(segment_index, f"{str(cand.get('source', 'STOCK')).upper()} // FOOTAGE", cand["video_url"])
+    try:
+        with open(f"output/broll_{segment_index}_winner.json", "w") as wf:
+            json.dump({"matched_query": cand.get("title") or query, "source": cand.get("source", ""),
+                       "engine": "precision_v7", "mode": label, "vscore": cand.get("_vscore")}, wf)
+        if not os.path.exists(f"output/broll_{segment_index}_credit.json"):
+            with open(f"output/broll_{segment_index}_credit.json", "w") as cf:
+                json.dump({"source": cand.get("source", ""), "video_url": cand.get("page_url") or cand["video_url"],
+                           "title": cand.get("title", ""), "uploader_name": cand.get("source", "")}, cf)
+    except Exception:
+        pass
+    pb._image_to_ken_burns_video(tmp, out_path, w, h, duration, niche=channel, caption="")
+    try:
+        os.remove(tmp)
+    except OSError:
+        pass
+    ok = os.path.exists(out_path) and os.path.getsize(out_path) > 10_000
+    if ok:
+        print(f"[Precision] Segment {segment_index}: {label} {cand.get('source')} '{cand.get('title', '')[:50]}' vscore={cand.get('_vscore')}")
+    return ok
+
+
+def fetch(query: str, format_type: str, segment_index, duration: float, narration: str,
+          alt_queries: list[str] | None, used_urls: set | None, channel: str, topic: str) -> str | None:
+    if os.environ.get("PRECISION_BROLL", "1") == "0":
+        return None
+    from pipeline import phase4_broll as pb
+    from pipeline.vision_match import vision_rank_broll_detailed
+
+    t0 = time.monotonic()
+    orientation = "portrait" if format_type == "short" else "landscape"
+    w, h = (1080, 1920) if format_type == "short" else (1920, 1080)
+    out_path = f"output/broll_{segment_index}.mp4"
+    meta = _topic_meta()
+    subject = _stems(meta.get("subject") or "")
+    shots = [s for s in (meta.get("verified_shots") or meta.get("shot_list") or []) if isinstance(s, str)]
+    space = pb.is_space_topic(query=query, topic=topic, channel=channel)
+
+    queries: list[str] = []
+    for q in [query] + list(alt_queries or [])[:2] + shots[:2]:
+        q = re.sub(r"\s+", " ", str(q or "")).strip()[:70]
+        if q and q.lower() not in {x.lower() for x in queries}:
+            queries.append(q)
+    queries = queries[:5]
+
+    jobs = []
+    for q in queries:
+        jobs.append((pb._pexels_candidates, q, orientation, 10))
+        if orientation == "portrait":
+            jobs.append((pb._pexels_candidates, q, "landscape", 6))  # landscape crops well to 9:16 centre
+        jobs.append((pb._pixabay_candidates, q, 8))
+        if space:
+            jobs.append((pb._nasa_candidates, q, 4, topic, channel))
+    with ThreadPoolExecutor(max_workers=3) as ex:
+        results = list(ex.map(lambda j: _search(j[0], *j[1:]), jobs))
+
+    ledger = pb._ledger_load()
+    used = set(used_urls or ())
+    seen, pool = set(), []
+    for res in results:
+        for c in res:
+            fp = pb._candidate_fingerprint(c)
+            if fp in seen or fp in ledger or fp in used or c.get("video_url") in used:
+                continue
+            seen.add(fp)
+            pool.append(c)
+    if not pool:
+        print(f"[Precision] Segment {segment_index}: no stock candidates for {queries[:2]}")
+        return _hold(pb, segment_index, out_path, w, h, duration, channel, used_urls, query, narration, topic)
+
+    line = _stems(narration)
+    qwords = _stems(" ".join(queries[:2]))
+    for c in pool:
+        meta_words = _stems(f"{c.get('title', '')} {' '.join(c.get('tags') or [])}")
+        s_hit = len(subject & meta_words)
+        q_hit = len(qwords & meta_words)
+        n_hit = len(line & meta_words)
+        sc = 40 * min(s_hit, 2) + 12 * min(q_hit, 3) + 6 * min(n_hit, 3)
+        try:
+            d = float(c.get("duration") or 0)
+            if d and d < max(4.0, duration * 0.8):
+                sc -= 25  # too short to cover the beat without looping
+        except Exception:
+            pass
+        if (c.get("width") or 0) and (c.get("height") or 0) and max(c["width"], c["height"]) < 1280:
+            sc -= 20
+        c["_tscore"] = sc
+    pool.sort(key=lambda c: c["_tscore"], reverse=True)
+    if subject and any(subject & _stems(f"{c.get('title', '')} {' '.join(c.get('tags') or [])}") for c in pool):
+        pool = [c for c in pool if c["_tscore"] >= 40] or pool
+    short = pool[:8]
+
+    with ThreadPoolExecutor(max_workers=4) as ex:
+        strips = list(ex.map(_strip, short))
+    cands = [c for c, s in zip(short, strips) if s]
+    thumbs = [s for s in strips if s]
+    if not cands:
+        return _hold(pb, segment_index, out_path, w, h, duration, channel, used_urls, query, narration, topic)
+
+    best_idx, ok, scores = vision_rank_broll_detailed(thumbs, narration, query, topic=topic)
+    for c, s in zip(cands, scores or []):
+        c["_vscore"] = int(s or 0)
+    ranked = sorted(cands, key=lambda c: (c.get("_vscore", 0), c["_tscore"]), reverse=True)
+    print(f"[Precision] Segment {segment_index}: vision scores " +
+          ", ".join(f"{c.get('source')}:{c.get('_vscore', 0)}" for c in ranked[:6]))
+
+    for c in ranked[:3]:
+        if c.get("_vscore", 0) < ACCEPT_MIN:
+            break
+        if _finalize(pb, c, segment_index, out_path, w, h, duration, channel, used_urls, "MATCH",
+                     query, narration, topic):
+            for r in ranked:
+                if r is not c and r.get("_vscore", 0) >= HOLD_MIN:
+                    _RESERVE.append(r)
+            print(f"[Precision] Segment {segment_index} done in {time.monotonic() - t0:.0f}s")
+            return out_path
+    for r in ranked:
+        if HOLD_MIN <= r.get("_vscore", 0) < ACCEPT_MIN:
+            _RESERVE.append(r)
+    return _hold(pb, segment_index, out_path, w, h, duration, channel, used_urls, query, narration, topic)
+
+
+def _hold(pb, segment_index, out_path, w, h, duration, channel, used_urls, query, narration, topic):
+    """Subject hold: best unused runner-up already verified as on-subject for this video."""
+    used = set(used_urls or ())
+    _RESERVE.sort(key=lambda c: c.get("_vscore", 0), reverse=True)
+    while _RESERVE:
+        c = _RESERVE.pop(0)
+        if c.get("video_url") in used or pb._candidate_fingerprint(c) in used:
+            continue
+        if _finalize(pb, c, segment_index, out_path, w, h, duration, channel, used_urls, "SUBJECT-HOLD",
+                     query, narration, topic):
+            return out_path
+    print(f"[Precision] Segment {segment_index}: no verified match; deferring to legacy engine.")
+    return None

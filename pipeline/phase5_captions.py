@@ -1,4 +1,5 @@
 import os
+import json
 import re
 import soundfile as sf
 import subprocess
@@ -210,7 +211,7 @@ def generate_captions(audio_files: List[str], script: Dict[str, Any], format_typ
     preset = get_channel_profile(niche)
     look = script.get("look") if format_type == "short" else None
     if look:
-        from pipeline.look_engine import apply_look_to_profile, active_word_tags, idle_word_tags, stat_card_events, mg_styles
+        from pipeline.look_engine import apply_look_to_profile, active_word_tags, idle_word_tags, stat_card_events, mg_styles, hex_to_ass
         preset = apply_look_to_profile(preset, look)
         cap_style = look.get("caption_style", "pop")
         print(f"[Captions] V6 look: palette={look['palette']['id']} caption_style={cap_style}")
@@ -273,6 +274,16 @@ def generate_captions(audio_files: List[str], script: Dict[str, Any], format_typ
             whisper_model = False
         return whisper_model
 
+    _word_timings = {}
+    try:
+        _wt_path = "output/word_timings.json"
+        if os.path.exists(_wt_path) and all(os.path.getmtime(_wt_path) >= os.path.getmtime(a) - 5 for a in audio_files if os.path.exists(a)):
+            with open(_wt_path) as _f:
+                _word_timings = json.load(_f)
+            print(f"[Captions] Using take-level word timings for {len(_word_timings)} segments.")
+    except Exception as _e:
+        print(f"[Captions] word_timings.json unreadable: {_e}")
+
     segment_spans = []
     for i, (audio_path, seg) in enumerate(zip(audio_files, script.get("segments", []))):
         if not os.path.exists(audio_path):
@@ -294,6 +305,18 @@ def generate_captions(audio_files: List[str], script: Dict[str, Any], format_typ
 
         script_words = seg["narration"].split()
         aligned_words = []
+
+        # Primary 0: exact timings produced when the single take was split (local whisper + difflib).
+        _wt = _word_timings.get(str(seg.get("id")))
+        if _wt and len(_wt) == len(script_words):
+            aligned_words = [dict(w) for w in _wt]
+        elif script_words:
+            # Primary 0b: local faster-whisper on this segment (precise, ~40 ms), robust aligner
+            try:
+                from pipeline.word_align import whisper_words as _ww, align as _al
+                aligned_words = _al(script_words, _ww(audio_path, seg["narration"]), duration)
+            except Exception as _e:
+                print(f"[Captions] local align note seg {i}: {_e}")
 
         # Primary 1a: Optional Groq Whisper-Large-v3-Turbo (<0.4s millisecond precision)
         if script_words and os.environ.get("GROQ_API_KEY"):
@@ -429,7 +452,7 @@ def generate_captions(audio_files: List[str], script: Dict[str, Any], format_typ
         if look and i > 0 and str(seg.get("callout") or "").strip() and duration >= 2.0:
             n_cards = sum(1 for e in ass_events if ",MG," in e and "\\p1" in e)
             if n_cards < 2:
-                kicker = "THE NUMBER" if re.search(r"\d", str(seg.get("callout"))) else ("THE TWIST" if i == 2 else "KEY FACT")
+                kicker = ""  # V7: generic "KEY FACT"/"THE TWIST" labels read as template filler
                 ass_events.extend(stat_card_events(
                     seg.get("callout"), kicker, time_offset + 0.25,
                     time_offset + min(duration - 0.15, 2.7), look,
@@ -439,24 +462,55 @@ def generate_captions(audio_files: List[str], script: Dict[str, Any], format_typ
         time_offset += duration
         print(f"Segment {seg.get('id', i)} duration: {duration:.2f}s, Cumulative offset: {time_offset:.2f}s")
 
-    # Clean hairline timeline track + glowing accent progress scrubber safely under caption belt (Layer 2)
     total_dur = max(1.0, time_offset)
-    accent_bar_c = _hex_bgr_from_ass(preset.get("c_active", "&H00FFE500&"))
-    bar_y = (play_res_y - margin_v + 115) if format_type == "short" else (play_res_y - 12)
-    bar_x0 = 150 if format_type == "short" else 0
-    bar_max_w = (play_res_x - 300) if format_type == "short" else play_res_x
-    ass_events.append(
-        f"Dialogue: 1,{fmt_time(0.0)},{fmt_time(total_dur)},Bar,,0,0,0,,"
-        f"{{\\an7\\pos({bar_x0},{bar_y})\\p1\\c&H00FFFFFF&\\alpha&HC8&}}m 0 0 l {bar_max_w} 0 {bar_max_w} 6 0 6{{\\p0}}"
-    )
-    # V6: one continuously growing bar (animated \\clip) instead of 30 visible 1.2s jumps
-    dur_ms_total = int(total_dur * 1000)
-    ass_events.append(
-        f"Dialogue: 2,{fmt_time(0.0)},{fmt_time(total_dur)},Bar,,0,0,0,,"
-        f"{{\\an7\\pos({bar_x0},{bar_y})\\p1\\c{accent_bar_c}\\alpha&H20&"
-        f"\\clip({bar_x0},{bar_y - 2},{bar_x0},{bar_y + 8})\\t(0,{dur_ms_total},\\clip({bar_x0},{bar_y - 2},{bar_x0 + bar_max_w},{bar_y + 8}))}}"
-        f"m 0 0 l {bar_max_w} 0 {bar_max_w} 6 0 6{{\\p0}}"
-    )
+    # V7 kinetic hook title (replaces the PNG pill+headline stamp): words rise in with a blur-to-sharp
+    # stagger in the upper third, the key word takes the accent, and the lockup wipes out at ~2.6s.
+    hook_txt = re.sub(r"[{}\\]", "", str(script.get("hook_text") or "")).strip()
+    if look and format_type == "short" and hook_txt:
+        _p = look["palette"]
+        _paper, _ink, _acc = hex_to_ass(_p["paper"]), hex_to_ass(_p["ink"]), hex_to_ass(_p["accent"])
+        hw = hook_txt.upper().split()[:7]
+        # two balanced lines
+        cut = max(1, (len(hw) + 1) // 2) if len(" ".join(hw)) > 16 else len(hw)
+        lines = [hw[:cut], hw[cut:]] if cut < len(hw) else [hw]
+        key = max(range(len(hw)), key=lambda k: (bool(re.search(r"\d", hw[k])), len(hw[k].strip(".,!?"))))
+        t_end = min(2.6, segment_spans[0][1] if segment_spans else 2.6)
+        y0, lh = 450, 134
+        k = 0
+        for li, ln in enumerate(lines):
+            parts = []
+            for wi, wd in enumerate(ln):
+                d0 = 40 + k * 70
+                col = _acc if k == key else _paper
+                parts.append(
+                    f"{{\\alpha&HFF&\\c{col}\\blur6\\fscy70\\t({d0},{d0 + 220},0.5,\\alpha&H00&\\blur0\\fscy100)}}{wd}"
+                )
+                k += 1
+            dur_ms = int(t_end * 1000)
+            ev = (f"Dialogue: 8,{fmt_time(0.0)},{fmt_time(t_end)},MG,,0,0,0,,"
+                  f"{{\\an8\\pos({play_res_x // 2},{y0 + li * lh})\\fs112\\bord7\\shad2\\3c{_ink}"
+                  f"\\clip(0,0,{play_res_x},{play_res_y})"
+                  f"\\t({dur_ms - 200},{dur_ms},0.6,\\clip({play_res_x},0,{play_res_x},{play_res_y}))}}" + " ".join(parts))
+            ass_events.append(ev)
+
+    # Progress bar only on request (V7: reads as a retention gimmick on a premium channel)
+    if os.environ.get("PROGRESS_BAR") == "1":
+        accent_bar_c = _hex_bgr_from_ass(preset.get("c_active", "&H00FFE500&"))
+        bar_y = (play_res_y - margin_v + 115) if format_type == "short" else (play_res_y - 12)
+        bar_x0 = 150 if format_type == "short" else 0
+        bar_max_w = (play_res_x - 300) if format_type == "short" else play_res_x
+        ass_events.append(
+            f"Dialogue: 1,{fmt_time(0.0)},{fmt_time(total_dur)},Bar,,0,0,0,,"
+            f"{{\\an7\\pos({bar_x0},{bar_y})\\p1\\c&H00FFFFFF&\\alpha&HC8&}}m 0 0 l {bar_max_w} 0 {bar_max_w} 6 0 6{{\\p0}}"
+        )
+        # V6: one continuously growing bar (animated \\clip) instead of 30 visible 1.2s jumps
+        dur_ms_total = int(total_dur * 1000)
+        ass_events.append(
+            f"Dialogue: 2,{fmt_time(0.0)},{fmt_time(total_dur)},Bar,,0,0,0,,"
+            f"{{\\an7\\pos({bar_x0},{bar_y})\\p1\\c{accent_bar_c}\\alpha&H20&"
+            f"\\clip({bar_x0},{bar_y - 2},{bar_x0},{bar_y + 8})\\t(0,{dur_ms_total},\\clip({bar_x0},{bar_y - 2},{bar_x0 + bar_max_w},{bar_y + 8}))}}"
+            f"m 0 0 l {bar_max_w} 0 {bar_max_w} 6 0 6{{\\p0}}"
+        )
 
     outline_color = preset.get("outline_color", "&H00100505&")
     shadow_color = preset.get("shadow_color", "&H80000000&")

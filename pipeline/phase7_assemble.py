@@ -412,7 +412,8 @@ def assemble_video(broll_files: list[str], tts_files: list[str], captions_ass: s
                     })
                 clean_display = str(display_tag).replace("\\", "").replace("'", "").replace(":", "\\:").replace("%", "\\%")
                 attr_y = 132 if format_type == "short" else 44
-                drawtext_chain = f",drawtext=text='Credit\\: {clean_display}':x=44:y={attr_y}:fontsize=20:fontcolor=white@0.75:shadowcolor=black@0.85:shadowx=2:shadowy=2:enable='between(t,0.2,2.2)'"
+                if os.environ.get("ONSCREEN_CREDITS") == "1":  # V7: credits live in the description; on-screen tags read as template slop
+                    drawtext_chain = f",drawtext=text='Credit\\: {clean_display}':x=44:y={attr_y}:fontsize=20:fontcolor=white@0.75:shadowcolor=black@0.85:shadowx=2:shadowy=2:enable='between(t,0.2,2.2)'"
                 print(f"[Assemble] Burning clean on-screen attribution badge for segment {i}: Footage: {display_tag}")
             except Exception as cerr:
                 print(f"[Assemble] Warning: Could not parse credit file {credit_file}: {cerr}")
@@ -492,6 +493,34 @@ def assemble_video(broll_files: list[str], tts_files: list[str], captions_ass: s
             if cur["seg_idx"] != prev["seg_idx"] and prev["logical_dur"] - PRELAP >= 1.0:
                 prev["logical_dur"] = round(prev["logical_dur"] - PRELAP, 3)
                 cur["logical_dur"] = round(cur["logical_dur"] + PRELAP, 3)
+
+    # V7 word-snapped intra-segment cuts: a cut that lands mid-word looks like an accident; snap each
+    # inside-a-sentence cut to the nearest word onset (take-level whisper timings) within +-0.6 s.
+    try:
+        with open("output/word_timings.json") as _wtf:
+            _wt = json.load(_wtf)
+        _segs = script.get("segments", [])
+        for k in range(1, len(clip_specs)):
+            cur, prev = clip_specs[k], clip_specs[k - 1]
+            if cur["seg_idx"] != prev["seg_idx"]:
+                continue
+            si = cur["seg_idx"]
+            words = _wt.get(str(_segs[si].get("id"))) if si < len(_segs) else None
+            if not words:
+                continue
+            cut = sum(c["logical_dur"] for c in clip_specs[:k] if c["seg_idx"] == si) - (PRELAP if si > 0 else 0.0)
+            onsets = [float(w["start"]) - 0.04 for w in words[1:]]
+            best = min(onsets, key=lambda o: abs(o - cut), default=None)
+            if best is None or abs(best - cut) > 0.6:
+                continue
+            delta = round(best - cut, 3)
+            if prev["logical_dur"] + delta >= 1.2 and cur["logical_dur"] - delta >= 1.2:
+                prev["logical_dur"] = round(prev["logical_dur"] + delta, 3)
+                cur["logical_dur"] = round(cur["logical_dur"] - delta, 3)
+    except FileNotFoundError:
+        pass
+    except Exception as _ws_err:
+        print(f"[Assemble] word-snap note: {_ws_err}")
 
     # V5 Fast Direct-Concat Architecture: zero-CPU concat demuxer eliminates multi-batch xfade H.264 re-encodes
     use_xfade = os.environ.get("ENABLE_XFADE_BATCHES", "0") == "1"
@@ -665,7 +694,7 @@ def assemble_video(broll_files: list[str], tts_files: list[str], captions_ass: s
         accent_hex = chan_profile.get("badge_border", "#00E5FF")
         fonts = chan_profile.get("subtitle_fonts", ["Barlow Condensed", "Bebas Neue", "Montserrat"])
 
-        if format_type == "short":
+        if format_type == "short" and os.environ.get("HOOK_STAMP_PNG") == "1":  # V7: hook title is kinetic ASS (phase5)
             hook_line = ""
             if segments:
                 # V6: prefer the tournament-selected on-screen hook (adds info the voice does not say)
@@ -685,7 +714,7 @@ def assemble_video(broll_files: list[str], tts_files: list[str], captions_ass: s
                 })
 
         # Add compact archival provenance pills inside safe frame above callouts (skip Seg 0 on Shorts & YouTube-credited clips)
-        badges_added = 0
+        badges_added = 0 if os.environ.get("ONSCREEN_CREDITS") == "1" else 99  # V7: no "PEXELS // FOOTAGE" pills
         for s_idx, (t_seg, d_seg) in enumerate(zip(seg_starts, durations)):
             if badges_added >= 3:
                 break
