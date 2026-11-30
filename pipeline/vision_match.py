@@ -211,12 +211,18 @@ def vision_rank_broll_detailed(
         f"   - 85-100: exact physical subject or highly specific real-world match (authentic archival clip, real scientific apparatus, documentary specimen, or precise 3D engineering render)\n"
         f"   - 75-84: strong contextual/thematic physical or documentary match of the main subject\n"
         f"   - 0-74: generic stock filler, symbolic placeholder, talking heads, blank wall, cartoon analogy, or unrelated topic (REJECT)\n"
-        f"4. Set match_found=false whenever the best candidate scores below 70 or triggers any ban rule.\n\n"
+        f"4. Set match_found=false whenever the best candidate scores below 70 or triggers any ban rule.\n"
+        f"5. CRAFT (separate from relevance): give each candidate a craft score 0-100 judged like a documentary DP: sharp focus, "
+        f"deliberate composition, natural motivated lighting, clean professional camera work and real motion = high; visible watermarks/logos, "
+        f"heavy compression or upscaling mush, shaky phone footage, garish over-saturated/HDR colour, dark noisy frames = low.\n"
+        f"6. CROP SAFETY: crop_safe=true if the main subject stays fully visible when the frame is cropped to a centred 9:16 vertical window.\n\n"
         f"Return ONLY valid JSON (no markdown):\n"
         f'{{"best_index": <int or null>, '
         f'"match_found": <bool>, '
         f'"confidence": <0-100 int>, '
         f'"candidate_scores": [<0-100 int for each candidate>], '
+        f'"craft_scores": [<0-100 int for each candidate>], '
+        f'"crop_safe": [<bool for each candidate>], '
         f'"reject_reason": \"<why rejected, or empty string if accepted>\"}}\n\n'
         f"Set match_found=true only if confidence >= 70 and ban rules are completely clear."
     )
@@ -283,16 +289,28 @@ def vision_rank_broll_detailed(
         if reason:
             print(f"[VisionMatch] Note: {reason} (confidence={confidence})")
 
-        # Find highest scoring candidate with score >= 70 from candidate_scores list
+        # V6: relevance (>=70) is the hard gate; among passing candidates pick by
+        # 0.7*relevance + 0.3*craft, minus a penalty when the subject would be cropped out of 9:16.
+        craft = data.get("craft_scores") if isinstance(data.get("craft_scores"), list) else []
+        crop_ok = data.get("crop_safe") if isinstance(data.get("crop_safe"), list) else []
         best_candidate_idx = None
         highest_score = 0
+        best_combined = -1.0
         if norm_scores:
             for s_idx, score in enumerate(norm_scores):
                 if s_idx >= len(thumbnails):
                     break
-                if score >= 70 and score > highest_score:
+                if score < 70:
+                    continue
+                c = craft[s_idx] if s_idx < len(craft) and isinstance(craft[s_idx], (int, float)) else score
+                penalty = 8 if (s_idx < len(crop_ok) and crop_ok[s_idx] is False) else 0
+                combined = 0.7 * score + 0.3 * float(c) - penalty
+                if combined > best_combined:
+                    best_combined = combined
                     highest_score = score
                     best_candidate_idx = s_idx
+            if craft:
+                print(f"[VisionMatch] Craft scores: {craft} | crop_safe: {crop_ok}")
 
         if best_candidate_idx is not None:
             quality = "flawless" if highest_score >= 85 else "strong"

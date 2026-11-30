@@ -517,6 +517,16 @@ def main():
             except Exception as fc_err:
                 print(f"[Generate] Warning: Could not append footage credits to description: {fc_err}")
 
+        # V6: licence-required music attribution (CC-BY) in the description
+        if os.path.exists("output/music_credit.json"):
+            try:
+                with open("output/music_credit.json", "r") as mc_file:
+                    mc_line = str(json.load(mc_file).get("credit") or "").strip()
+                if mc_line and "MUSIC" not in description_text:
+                    description_text = description_text.rstrip() + "\n\n--- MUSIC ---\n" + mc_line
+            except Exception as mc_err:
+                print(f"[Generate] Warning: music credit note: {mc_err}")
+
         # Append enterprise portfolio link to description
         enterprise_cta = "\n\n🚀 Work with us / Bespoke Web Design & Content Automation:\n• Dream Heights 3D: https://dreamheights-source.vercel.app\n• BioPrac Health SaaS: https://myhealthprac.vercel.app\n• DM 'BUILD' or Tap link in bio"
         if "dreamheights" not in description_text.lower():
@@ -547,7 +557,8 @@ def main():
             "topic.json",
             "script.json",
             "judge_report.json",
-            "footage_credits.json"
+            "footage_credits.json",
+            "music_credit.json"
         ]
         # Retain TTS audio segments so downstream stages never encounter missing audio files
         for f_cand in os.listdir("output"):

@@ -7,6 +7,7 @@ If a FREESOUND_API_KEY is set, tries Freesound CC0 ambient tracks first,
 then falls back to the procedural generator on any failure.
 """
 import json
+import time
 import os
 import random
 import shutil
@@ -307,6 +308,90 @@ NICHE_TRACK_METADATA = {
 }
 
 
+
+# ── V6: licence-compliant attribution + original Lyria score ───────────────────
+def _write_music_credit(line: str) -> None:
+    """CC-BY tracks (e.g. Kevin MacLeod / incompetech) REQUIRE this exact-style credit in the
+    description. Until V6 no credit was written anywhere, so every upload was out of licence."""
+    try:
+        os.makedirs("output", exist_ok=True)
+        with open("output/music_credit.json", "w") as cf:
+            json.dump({"credit": line}, cf)
+    except Exception:
+        pass
+
+
+def _incompetech_credit(url_or_name: str) -> str:
+    import urllib.parse as _up
+    base = _up.unquote(os.path.basename(url_or_name)).rsplit(".", 1)[0]
+    title = base.replace("_", " ").title()
+    return (f'"{title}" Kevin MacLeod (incompetech.com)\n'
+            "Licensed under Creative Commons: By Attribution 4.0 License\n"
+            "http://creativecommons.org/licenses/by/4.0/")
+
+
+_LYRIA_DISABLED = False
+
+_LYRIA_MOODS = {
+    "science": "curious, precise, quietly awe-struck; felt piano ostinato, plucked synth arpeggio, soft cello pulse",
+    "nature": "organic, warm, vast; marimba and kalimba patterns, airy strings, light hand percussion",
+    "history": "grave, tense, cinematic; low strings ostinato, frame drum and taiko, distant brass swell",
+    "mystery": "uneasy, investigative; detuned piano, sub drone, ticking percussion, sparse bowed metal",
+    "engineering": "driving, industrial, confident; muted guitar chug, analog synth bass, metallic percussion",
+    "business": "sleek, tense, clever; staccato strings, minimal electronic pulse, clean piano stabs",
+}
+
+
+def _lyria_music(topic: str, duration_seconds: int, niche: str, out_wav: str) -> bool:
+    """Original instrumental cue per video via Gemini Lyria (no stock-library repetition, no Content ID
+    collisions). Needs Lyria quota on the Gemini project (free tier returned 429 on 2026-11-30);
+    fails soft and disables itself for the run on quota/permission errors."""
+    global _LYRIA_DISABLED
+    if _LYRIA_DISABLED or os.environ.get("MUSIC_ENGINE", "auto") not in ("auto", "lyria"):
+        return False
+    try:
+        import base64 as _b64
+        import requests
+        keys = [k.strip() for k in (os.environ.get("GEMINI_API_KEYS") or os.environ.get("GEMINI_API_KEY") or "").split(",") if k.strip()]
+        if not keys:
+            return False
+        bpm = random.choice([84, 90, 96, 104, 110])
+        mood = _LYRIA_MOODS.get(niche, _LYRIA_MOODS["science"])
+        prompt = (
+            f"Instrumental documentary underscore, about {int(duration_seconds)} seconds, {bpm} BPM. Mood: {mood}. "
+            f"Subject: {topic[:120]}. Starts immediately (no long intro), keeps a steady pulse, a brief 1-bar "
+            "breakdown about a third of the way in, then builds to a confident resolved ending. Mid-range kept sparse "
+            "so a narrator sits on top. No vocals, no lyrics, no EDM drops, no risers longer than one bar."
+        )
+        for model in [os.environ.get("LYRIA_MODEL", "lyria-3.5"), "lyria-3-clip-preview"]:
+            for key in random.sample(keys, len(keys)):
+                r = requests.post(
+                    f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+                    headers={"x-goog-api-key": key}, json={"contents": [{"parts": [{"text": prompt}]}]}, timeout=240,
+                )
+                if r.status_code in (403, 404):
+                    break
+                if r.status_code == 429:
+                    continue
+                if r.status_code != 200:
+                    continue
+                for part in r.json()["candidates"][0]["content"]["parts"]:
+                    inl = part.get("inlineData")
+                    if inl and str(inl.get("mimeType", "")).startswith("audio"):
+                        raw = f"output/lyria_raw.{ 'mp3' if 'mpeg' in inl['mimeType'] else 'wav'}"
+                        with open(raw, "wb") as f:
+                            f.write(_b64.b64decode(inl["data"]))
+                        subprocess.run(["ffmpeg", "-y", "-i", raw, "-ar", "44100", "-ac", "1", out_wav],
+                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+                        print(f"[Music] Original Lyria score generated ({model}, {bpm} BPM).")
+                        return os.path.exists(out_wav) and os.path.getsize(out_wav) > 100_000
+        print("[Music] Lyria unavailable (quota/permission). Falling back to library.")
+    except Exception as e:
+        print(f"[Music] Lyria note: {str(e)[:160]}")
+    _LYRIA_DISABLED = True
+    return False
+
+
 def generate_music(topic: str, duration_seconds: int = 35) -> str:
     out_path = "output/music.wav"
     if os.path.exists(out_path) and os.path.getsize(out_path) > 1000:
@@ -358,6 +443,12 @@ def generate_music(topic: str, duration_seconds: int = 35) -> str:
         except Exception:
             pass
         return out_path
+
+    # 0. V6: original per-video Lyria score (auto-enabled once the Gemini project has Lyria quota)
+    _lyria_wav = "output/lyria_score.wav"
+    if _lyria_music(topic, duration_seconds, niche, _lyria_wav):
+        _write_music_credit("Original score generated for this video (Google Lyria).")
+        return _finalize_music_bed(_lyria_wav, f"lyria_{int(time.time())}")
 
     # 1a. Cached fresh Freesound stems (rotating non-repeating tracks)
     cached_fs = [
@@ -442,13 +533,20 @@ def generate_music(topic: str, duration_seconds: int = 35) -> str:
 
     if os.path.exists(local_track_path) and os.path.getsize(local_track_path) > 100000:
         print(f"[Music] Selected fallback track ({niche}): {best_track_name} -> {out_path}")
+        if "incompetech.com" in best_url:
+            _write_music_credit(_incompetech_credit(best_url))
         return _finalize_music_bed(local_track_path, best_track_name)
 
     local_wavs = [os.path.join(cache_dir, f) for f in os.listdir(cache_dir) if f.endswith(".wav") and os.path.getsize(os.path.join(cache_dir, f)) > 100000]
     if local_wavs:
         chosen = random.choice(local_wavs)
         print(f"[Music] Using cached wav fallback: {chosen}")
-        return _finalize_music_bed(chosen, os.path.basename(chosen))
+        _cname = os.path.basename(chosen)
+        for _tracks in NICHE_TRACK_METADATA.values():
+            if _cname in _tracks and "incompetech.com" in _tracks[_cname][0]:
+                _write_music_credit(_incompetech_credit(_tracks[_cname][0]))
+                break
+        return _finalize_music_bed(chosen, _cname)
 
     # ── Fallback: procedural ambient generation ──────────────────────────────
     print(f"Generating procedural ambient background music ({duration_seconds}s)...")
