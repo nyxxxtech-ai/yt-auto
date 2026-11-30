@@ -663,6 +663,36 @@ def _subject_canvas(ln, m, w, h, zh, vert):
     return [round(max(0, min(w, x))), round(max(0, min(h, y)))]
 
 
+
+def _scene_cuts(path: str, start: float, length: float) -> list[float]:
+    """Hard cuts (absolute seconds) inside [start, start+length]; cheap 160 px scan."""
+    try:
+        r = subprocess.run(["ffmpeg", "-v", "info", "-nostats", "-ss", f"{start:.2f}", "-i", path, "-t", f"{length:.2f}",
+                            "-vf", "scale=160:-2,select='gt(scene,0.38)',showinfo", "-an", "-f", "null", "-"],
+                           capture_output=True, text=True, timeout=90)
+        return [start + float(x) for x in re.findall(r"pts_time:([\d.]+)", r.stderr)]
+    except Exception:
+        return []
+
+
+def _scene_bounds(path: str, start: float, need: float, t: float, dur: float) -> tuple[float, float]:
+    """V8.5: the 2x-length cut must not run into the NEXT scene of the source video (a gibbon after molten
+    metal). Start after the last cut before t, end before the first cut after t (never shorter than the line)."""
+    if os.environ.get("YTM_SCENE_TRIM", "1") != "1":
+        return start, need
+    cuts = _scene_cuts(path, start, need)
+    if not cuts:
+        return start, need
+    before = [c for c in cuts if c <= t + 0.2]
+    s2 = max(before) + 0.05 if before else start
+    after = [c for c in cuts if c > max(t + 0.2, s2 + 0.3)]
+    e2 = min(after) - 0.05 if after else start + need
+    if e2 - s2 >= dur + 0.3:
+        if (s2, e2) != (start, start + need):
+            print(f"[YTMoments] scene-trimmed cut {start:.1f}+{need:.1f}s -> {s2:.1f}+{e2 - s2:.1f}s")
+        return s2, e2 - s2
+    return start, need
+
 def clip_for_segment(segment_index, duration: float, out_path: str, w: int, h: int) -> str | None:
     """Cut the planned moment for this segment, cropped to the canvas around the subject."""
     try:
@@ -691,6 +721,7 @@ def clip_for_segment(segment_index, duration: float, out_path: str, w: int, h: i
     _room = m["duration"] - max(0.0, ln["t"] - 0.4) - 0.2
     need = max(float(duration) + 0.8, min(2 * float(duration) + 1.0, _room))
     start = max(0.0, min(ln["t"] - 0.4, max(0.0, m["duration"] - need - 0.2)))
+    start, need = _scene_bounds(m["path"], start, need, float(ln["t"]), float(duration))
     sx = ln.get("subject_x", 0.5)
     vert = h > w
     # V7.3: 12% tighter than a plain fill so corner logos and burned-in subtitle bands fall outside the frame
