@@ -57,7 +57,9 @@ _STOCK = re.compile(r"\b(free (stock )?(footage|video)|stock (footage|video)|gre
 _BAN = re.compile(r"\b(podcast|lecture|explained|explains|reaction|reacts|review|tutorial|lesson|class|"
                   r"interview|news|livestream|live stream|minecraft|roblox|fortnite|gta|game|gameplay|"
                   r"animation|animated|3d|cgi|blender|render|cartoon|meme|asmr|music video|lyrics|"
-                  r"trailer|full movie|vlog|unboxing|top 10|top ten|compilation|ai generated)\b", re.I)
+                  r"trailer|full movie|vlog|unboxing|top 10|top ten|compilation|ai generated|original mix|remix|mix|"
+                  r"official|song|music|beats?|lofi|meditation|consciousness|spiritual|healing|frequency|"
+                  r"prophecy|conspiracy|motivation(al)?|sermon|astrology|horoscope|nightcore)\b", re.I)
 
 
 def _proxy() -> str:
