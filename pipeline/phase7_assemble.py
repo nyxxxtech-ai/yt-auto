@@ -196,6 +196,8 @@ def _build_motion_vf(
     is_preframed: bool = False,
     punch_in: bool = False,
     optical_pulse: bool = False,
+    whip_in: bool = False,
+    whip_out: bool = False,
 ) -> str:
     """
     Pure-YUV grading + native C vignette + soft caption contrast scrim (replaces full-screen RGBA overlay_plate).
@@ -260,6 +262,19 @@ def _build_motion_vf(
         ),
     }
     x_expr, y_expr = motion_table[motion_idx % 5]
+    # V7 whip-pan transition: the outgoing shot accelerates sideways and the incoming shot lands
+    # from the same direction (ease-in / ease-out over 0.14 s) with a 3-frame horizontal motion blur.
+    whip_blur = ""
+    if whip_in or whip_out:
+        terms = []
+        if whip_in:
+            terms.append("(in_w-out_w)*0.5*pow(max(0,1-t/0.14),2)")
+            whip_blur += ",avgblur=sizeX=34:sizeY=1:enable='lt(t,0.10)'"
+        if whip_out:
+            t0 = max(0.0, duration - 0.14)
+            terms.append(f"(in_w-out_w)*0.5*pow(max(0,(t-{t0:.3f})/0.14),2)")
+            whip_blur += f",avgblur=sizeX=34:sizeY=1:enable='gt(t,{max(0.0, duration - 0.10):.3f})'"
+        x_expr = f"max(0, min(in_w-out_w, ({x_expr}) + {' + '.join(terms)}))"
     if optical_pulse:
         z = "(1+0.16*pow(max(0,1-t/0.28),3))"
         scale_part = (f"scale=w='trunc({w}*{scale_mul}*{z}/2)*2':h='trunc({h}*{scale_mul}*{z}/2)*2'"
@@ -268,7 +283,7 @@ def _build_motion_vf(
         scale_part = f"scale=trunc({w}*{scale_mul}/2)*2:trunc({h}*{scale_mul}/2)*2:force_original_aspect_ratio=increase,"
     return (
         scale_part +
-        f"crop={w}:{h}:'{x_expr}':'{y_expr}':exact=1,"
+        f"crop={w}:{h}:'{x_expr}':'{y_expr}':exact=1{whip_blur},"
         f"{grade_tail}"
     )
 
@@ -494,6 +509,15 @@ def assemble_video(broll_files: list[str], tts_files: list[str], captions_ass: s
                 prev["logical_dur"] = round(prev["logical_dur"] - PRELAP, 3)
                 cur["logical_dur"] = round(cur["logical_dur"] + PRELAP, 3)
 
+    # V7: whip-pan into the 2nd and 4th beats (the reveal beat keeps its zoom-punch); hard cuts elsewhere.
+    if os.environ.get("WHIP_TRANSITIONS", "1") == "1":
+        for k in range(1, len(clip_specs)):
+            cur, prev = clip_specs[k], clip_specs[k - 1]
+            if cur["seg_idx"] != prev["seg_idx"] and cur["seg_idx"] in (1, 3):
+                if not (cur.get("is_img") or prev.get("is_img") or cur.get("preframed") or prev.get("preframed")):
+                    prev["whip_out"] = True
+                    cur["whip_in"] = True
+
     # V7 word-snapped intra-segment cuts: a cut that lands mid-word looks like an accident; snap each
     # inside-a-sentence cut to the nearest word onset (take-level whisper timings) within +-0.6 s.
     try:
@@ -545,6 +569,7 @@ def assemble_video(broll_files: list[str], tts_files: list[str], captions_ass: s
                 w, h, render_dur, sp["motion"], chan_niche, color_curves, vignette_angle,
                 sp["drawtext"], is_preframed=sp.get("preframed", False),
                 punch_in=sp.get("punch", False), optical_pulse=sp.get("pulse", False),
+                whip_in=sp.get("whip_in", False), whip_out=sp.get("whip_out", False),
             )
             print(f"Normalizing segment {i} ({sp['sub']}) to {render_dur:.3f}s (logical={sp['logical_dur']:.3f}s, offset={ss_eff:.3f}s, preframed={sp.get('preframed', False)})...")
 
