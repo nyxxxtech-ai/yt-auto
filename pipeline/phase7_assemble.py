@@ -510,10 +510,15 @@ def assemble_video(broll_files: list[str], tts_files: list[str], captions_ass: s
                 cur["logical_dur"] = round(cur["logical_dur"] + PRELAP, 3)
 
     # V7: whip-pan into the 2nd and 4th beats (the reveal beat keeps its zoom-punch); hard cuts elsewhere.
+    try:
+        from pipeline.look_engine import edit_signature as _esig
+        _whip_beats = _esig(script, len(segments))["whip_beats"]
+    except Exception:
+        _whip_beats = [1, 3]
     if os.environ.get("WHIP_TRANSITIONS", "1") == "1":
         for k in range(1, len(clip_specs)):
             cur, prev = clip_specs[k], clip_specs[k - 1]
-            if cur["seg_idx"] != prev["seg_idx"] and cur["seg_idx"] in (1, 3):
+            if cur["seg_idx"] != prev["seg_idx"] and cur["seg_idx"] in _whip_beats:
                 if not (cur.get("is_img") or prev.get("is_img") or cur.get("preframed") or prev.get("preframed")):
                     prev["whip_out"] = True
                     cur["whip_in"] = True
@@ -696,7 +701,12 @@ def assemble_video(broll_files: list[str], tts_files: list[str], captions_ass: s
             from pipeline.sfx import create_sfx_track_v7 as create_sfx_track_v6  # V7 procedural palette
             # same selection rule as phase5 kinetic stat cards: segments i>0 with a callout, max 2
             card_segs = [i for i, sg in enumerate(segments) if i > 0 and str(sg.get("callout") or "").strip() and durations[i] >= 2.0][:2]
-            sfx_track_path = create_sfx_track_v6(seg_starts, durations, total_tts_duration, card_segments=card_segs)
+            try:
+                from pipeline.look_engine import edit_signature as _esig2
+                _wb = _esig2(script, len(segments))["whip_beats"]
+            except Exception:
+                _wb = [1, 3]
+            sfx_track_path = create_sfx_track_v6(seg_starts, durations, total_tts_duration, card_segments=card_segs, whip_beats=_wb)
         except Exception as sfx_err:
             print(f"[SFX v6] falling back to legacy SFX: {sfx_err}")
     if not sfx_track_path:

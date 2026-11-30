@@ -481,7 +481,19 @@ def main():
 
         print("[Phase 8] Generating thumbnail...")
         thumb_text = script.get("thumbnail_text") or script.get("title") or "SECRET REVEALED"
-        thumbnail = phase8.generate_thumbnail(final_video, thumb_text, topic_prompt=script.get("title", ""), channel=channel_niche, look=script.get("look"))
+        try:
+            thumbnail = phase8.generate_thumbnail(final_video, thumb_text, topic_prompt=script.get("title", ""), channel=channel_niche, look=script.get("look"))
+        except Exception as th_err:
+            # V7: the thumbnail is cosmetic; a finished, judge-approved video must still ship
+            print(f"[Phase 8] Thumbnail failed ({th_err}); falling back to a plain frame.")
+            thumbnail = "output/thumbnail.jpg"
+            try:
+                subprocess.run(["ffmpeg", "-y", "-ss", "1.5", "-i", final_video, "-frames:v", "1",
+                                "-vf", "scale=1280:720:force_original_aspect_ratio=increase,crop=1280:720", "-q:v", "2", thumbnail],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=180)
+            except Exception as th2:
+                print(f"[Phase 8] Fallback frame failed too ({th2}); publishing without custom thumbnail.")
+                thumbnail = None
         
         # Append footage credits to description if footage_credits.json exists
         description_text = script["description"]
@@ -550,7 +562,7 @@ def main():
         # Extract 1 representative review frame per segment for inspection
         keep_files = [
             os.path.basename(final_video),
-            os.path.basename(thumbnail),
+            os.path.basename(thumbnail or "thumbnail.jpg"),
             "captions.ass",
             "music.wav",
             "metadata.json",

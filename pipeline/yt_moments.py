@@ -1,0 +1,349 @@
+"""V7 YouTube CC moment retrieval — the specific footage stock libraries do not have.
+
+Stock sites carry generic shots ("water splash"); the exact phenomenon a Short is about (a
+Leidenfrost droplet skating on a pan, a mantis shrimp strike) usually exists only as a real
+experiment / field recording on YouTube, often under CC BY. Pipeline:
+
+  1. search YouTube with the Creative-Commons filter for the topic SUBJECT (yt-dlp, no API key)
+  2. text-rank results: subject words in title, sane length, no lecture/podcast/game/CGI titles
+  3. download the best 2-3 (through the WARP proxy; deno JS runtime), licence re-verified from
+     the video's own metadata — anything not "Creative Commons" is discarded
+  4. keyframes -> one numbered contact sheet per video
+  5. ONE Gemini vision call maps every narration line to the best tile (+ where the subject sits
+     horizontally, so the 9:16 crop keeps it in frame)
+  6. cut only those seconds; credit uploader + link (CC BY) in the description
+
+Plan is cached in output/yt_moments.json; per-segment calls just cut from it.
+"""
+from __future__ import annotations
+
+import base64
+import io
+import json
+import os
+import re
+import subprocess
+import time
+
+PLAN = "output/yt_moments.json"
+CACHE = "output/yt_src"
+CC_FILTER = "EgIwAQ%253D%253D"
+_STOCK = re.compile(r"\b(free (stock )?(footage|video)|stock (footage|video)|green ?screen|no copyright|copyright free|"
+                    r"royalty free|background (video|loop)|screensaver|overlay)\b", re.I)
+_BAN = re.compile(r"\b(podcast|lecture|explained|explains|reaction|reacts|review|tutorial|lesson|class|"
+                  r"interview|news|livestream|live stream|minecraft|roblox|fortnite|gta|game|gameplay|"
+                  r"animation|animated|3d|cgi|blender|render|cartoon|meme|asmr|music video|lyrics|"
+                  r"trailer|full movie|vlog|unboxing|top 10|top ten|compilation|ai generated)\b", re.I)
+
+
+def _proxy() -> str:
+    p = os.environ.get("YT_PROXY") or os.environ.get("WARP_SOCKS_PROXY", "socks5h://127.0.0.1:40000")
+    return p.replace("socks5h://", "socks5://")
+
+
+def _ytdlp() -> list[str]:
+    from pipeline.phase4_broll import _get_ytdlp_bin
+    return _get_ytdlp_bin()
+
+
+def _stems(s: str) -> set[str]:
+    from pipeline.precision_broll import _stems as st
+    return st(s)
+
+
+def _search(q: str, n: int = 12) -> list[dict]:
+    url = f"https://www.youtube.com/results?search_query={q.replace(' ', '+')}&sp={CC_FILTER}"
+    try:
+        out = subprocess.run(_ytdlp() + ["--flat-playlist", "--playlist-end", str(n), "--print",
+                                         "%(id)s\t%(duration)s\t%(channel)s\t%(title)s", url],
+                             capture_output=True, text=True, timeout=90).stdout
+    except Exception as e:
+        print(f"[YTMoments] search failed '{q}': {e}")
+        return []
+    res = []
+    for line in out.splitlines():
+        p = line.split("\t")
+        if len(p) == 4 and re.fullmatch(r"[\w-]{11}", p[0]):
+            try:
+                dur = float(p[1])
+            except ValueError:
+                dur = 0.0
+            res.append({"id": p[0], "duration": dur, "channel": p[2], "title": p[3]})
+    return res
+
+
+def _download(vid: str) -> dict | None:
+    os.makedirs(CACHE, exist_ok=True)
+    out = os.path.join(CACHE, f"{vid}.mp4")
+    meta_f = os.path.join(CACHE, f"{vid}.json")
+    if os.path.exists(out) and os.path.exists(meta_f):
+        return json.load(open(meta_f))
+    cmd = _ytdlp() + [
+        "--proxy", _proxy(), "--no-playlist", "--no-warnings",
+        "--match-filter", "license*='Creative Commons'",
+        "-S", "res:1440,vcodec:h264,ext:mp4", "-f", "bv*[height>=720]/b[height>=720]",
+        "--max-filesize", "150M", "-o", out,
+        "--print", "after_move:%(license)s\t%(uploader)s\t%(channel_url)s\t%(width)s\t%(height)s\t%(duration)s\t%(title)s",
+        f"https://www.youtube.com/watch?v={vid}",
+    ]
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=240)
+    except Exception as e:
+        print(f"[YTMoments] download timeout {vid}: {e}")
+        return None
+    line = next((l for l in r.stdout.splitlines() if "\t" in l), "")
+    p = line.split("\t")
+    if len(p) < 7 or "creative commons" not in p[0].lower() or not os.path.exists(out):
+        print(f"[YTMoments] {vid} skipped (licence/format): {(r.stderr or r.stdout)[-160:].strip()}")
+        try:
+            os.remove(out)
+        except OSError:
+            pass
+        return None
+    meta = {"id": vid, "license": p[0], "uploader": p[1], "channel_url": p[2],
+            "width": int(float(p[3] or 0)), "height": int(float(p[4] or 0)),
+            "duration": float(p[5] or 0), "title": p[6], "path": out}
+    json.dump(meta, open(meta_f, "w"))
+    print(f"[YTMoments] got {vid} {meta['width']}x{meta['height']} {meta['duration']:.0f}s '{meta['title'][:50]}' [{meta['license'][:30]}]")
+    return meta
+
+
+def _keyframes(path: str, duration: float, max_n: int = 20) -> list[tuple[float, bytes]]:
+    """Decode keyframes only (cheap on 1/8 OCPU) and keep max_n spread across the body."""
+    from PIL import Image
+    tmpd = path + "_kf"
+    os.makedirs(tmpd, exist_ok=True)
+    try:
+        r = subprocess.run(["ffmpeg", "-v", "info", "-skip_frame", "nokey", "-i", path,
+                            "-vf", "scale=320:-2,showinfo", "-fps_mode", "vfr", "-q:v", "4",
+                            os.path.join(tmpd, "k_%04d.jpg")], capture_output=True, text=True, timeout=240)
+    except Exception:
+        return []
+    times = [float(m) for m in re.findall(r"pts_time:([\d.]+)", r.stderr)]
+    files = sorted(f for f in os.listdir(tmpd) if f.endswith(".jpg"))
+    pairs = [(t, os.path.join(tmpd, f)) for t, f in zip(times, files)]
+    lo, hi = duration * 0.03, duration * 0.95
+    pairs = [p for p in pairs if lo <= p[0] <= hi] or pairs
+    if len(pairs) > max_n:
+        step = len(pairs) / max_n
+        pairs = [pairs[int(i * step)] for i in range(max_n)]
+    out = []
+    for t, f in pairs:
+        im = Image.open(f).convert("RGB")
+        buf = io.BytesIO()
+        im.save(buf, "JPEG", quality=80)
+        out.append((t, buf.getvalue()))
+    subprocess.run(["rm", "-rf", tmpd])
+    return out
+
+
+def _sheet(tiles: list[tuple[str, bytes]]) -> bytes:
+    from PIL import Image, ImageDraw
+    ims = [Image.open(io.BytesIO(b)).convert("RGB") for _, b in tiles]
+    tw = 320
+    th = max(int(im.height * tw / im.width) for im in ims)
+    cols = 5
+    rows = (len(ims) + cols - 1) // cols
+    sheet = Image.new("RGB", (cols * tw, rows * (th + 4)), (0, 0, 0))
+    d = ImageDraw.Draw(sheet)
+    for i, ((label, _), im) in enumerate(zip(tiles, ims)):
+        im = im.resize((tw, int(im.height * tw / im.width)))
+        x, y = (i % cols) * tw, (i // cols) * (th + 4)
+        sheet.paste(im, (x, y))
+        d.rectangle([x, y, x + 64, y + 22], fill=(0, 0, 0))
+        d.text((x + 4, y + 4), label, fill=(255, 255, 0))
+    buf = io.BytesIO()
+    sheet.save(buf, "JPEG", quality=82)
+    return buf.getvalue()
+
+
+def _vision_map(sheets: list[bytes], segments: list[dict], topic: str, subject: str) -> list[dict]:
+    from pipeline.config import GEMINI_API_BASE, GEMINI_FLASH
+    from pipeline.gemini import _post_with_rotation
+    seg_lines = "\n".join(f"{i}: \"{s.get('narration', '')}\"" for i, s in enumerate(segments))
+    prompt = (
+        f"VIDEO TOPIC: {topic}\nSUBJECT: {subject}\n\nNARRATION LINES (index: text):\n{seg_lines}\n\n"
+        "The images are contact sheets of keyframes from real Creative-Commons YouTube videos. Each tile has a "
+        "yellow label like V2-07 (video 2, tile 7).\n"
+        "For EACH narration line choose the single tile whose footage would make the best B-roll for that exact "
+        "line: it must LITERALLY show the subject / action the line describes, filmed for real.\n"
+        "REJECT (never choose): a person talking to camera, presenters, faces as the main content, title cards, "
+        "on-screen text/subtitles/logos/watermarks covering the frame, screen recordings, slides, diagrams, "
+        "CGI/animation, black or blurry frames, intros/outros.\n"
+        "Prefer different tiles for different lines (variety), close-ups of the subject, clear action.\n"
+        "score = how well that tile matches the line (0-100). If no tile fits a line, give score 0.\n"
+        "subject_x = horizontal centre of the main subject in the tile, 0.0 (left) .. 1.0 (right).\n"
+        'Return JSON: {"lines":[{"line":0,"tile":"V1-03","score":88,"subject_x":0.45,"why":"..."}]}'
+    )
+    parts = [{"text": prompt}] + [{"inlineData": {"mimeType": "image/jpeg", "data": base64.b64encode(s).decode()}}
+                                  for s in sheets]
+    payload = {"contents": [{"parts": parts}],
+               "generationConfig": {"temperature": 0.1, "maxOutputTokens": 8192, "responseMimeType": "application/json",
+                                    "thinkingConfig": {"thinkingBudget": 512}}}
+    for model in dict.fromkeys([GEMINI_FLASH, "gemini-3-flash-preview"]):
+        try:
+            resp = _post_with_rotation(f"{GEMINI_API_BASE}/models/{model}:generateContent?key={{key}}", payload, timeout=90)
+            if resp is not None and resp.status_code == 200:
+                parts_out = resp.json()["candidates"][0]["content"].get("parts", [])
+                txt = "".join(p.get("text", "") for p in parts_out if not p.get("thought"))
+                i0 = txt.find("{")
+                if i0 < 0:
+                    print(f"[YTMoments] vision map {model}: no JSON in reply ({txt[:120]!r})")
+                    continue
+                obj, _ = json.JSONDecoder().raw_decode(txt[i0:])  # tolerate trailing text/objects
+                return obj.get("lines", []) if isinstance(obj, dict) else []
+        except Exception as e:
+            print(f"[YTMoments] vision map {model} failed: {e}")
+    return []
+
+
+def build_plan() -> dict:
+    if os.path.exists(PLAN):
+        return json.load(open(PLAN))
+    plan = {"lines": {}, "videos": {}}
+    if os.environ.get("YT_MOMENTS", "1") != "1":
+        return plan
+    t0 = time.monotonic()
+    try:
+        script = json.load(open("output/script.json"))
+        meta = json.load(open("output/topic.json")) if os.path.exists("output/topic.json") else {}
+    except Exception:
+        return plan
+    segments = script.get("segments", [])
+    subject = str(meta.get("subject") or "").strip()
+    topic = str(meta.get("topic") or script.get("title") or "")
+    if not subject or not segments:
+        json.dump(plan, open(PLAN, "w"))
+        return plan
+    head = re.split(r"[:\-–—(]", re.sub(r"^(the|how|why|what)\s+", "", topic.strip(), flags=re.I))[0]
+    hw = re.sub(r"[^\w\s']", " ", head).split()
+    caps = []
+    for wd in hw:  # leading run of Capitalised words = the named phenomenon ("Leidenfrost Effect")
+        if wd[:1].isupper() and len(caps) < 3:
+            caps.append(wd)
+        else:
+            break
+    head = " ".join(caps if len(caps) >= 1 and len(" ".join(caps)) >= 5 else hw[:3])
+    head_st, subj_st = _stems(head), _stems(subject)
+    subj = subj_st | head_st
+    queries = [q for q in dict.fromkeys([head, subject, f"{subject} slow motion", f"{subject} close up"]) if q]
+    for s in (meta.get("verified_shots") or [])[:1]:
+        queries.append(s)
+    found: dict[str, dict] = {}
+    for q in queries[:4]:
+        if time.monotonic() - t0 > 240:
+            break
+        for r in _search(q):
+            found.setdefault(r["id"], r)
+    ranked = []
+    for r in found.values():
+        tst = _stems(r["title"])
+        hits = len(subj & tst)
+        if not hits or _BAN.search(r["title"]) or _STOCK.search(r["title"]) or not (12 <= r["duration"] <= 1500):
+            continue
+        # the named phenomenon outweighs the generic subject noun
+        sc = 45 * min(len(head_st & tst), 2) + 15 * min(len(subj_st & tst), 2) + \
+            (15 if 25 <= r["duration"] <= 600 else 0) + (10 if "#short" in r["title"].lower() else 0)
+        ranked.append((sc, r))
+    ranked.sort(key=lambda x: -x[0])
+    print(f"[YTMoments] {len(found)} CC results, {len(ranked)} on-subject: " +
+          "; ".join(r['title'][:40] for _, r in ranked[:4]))
+    vids = []
+    for _, r in ranked[:5]:
+        if len(vids) >= 3 or time.monotonic() - t0 > 420:
+            break
+        m = _download(r["id"])
+        if m:
+            vids.append(m)
+    if not vids:
+        json.dump(plan, open(PLAN, "w"))
+        return plan
+    sheets, index = [], {}
+    for vi, m in enumerate(vids, 1):
+        kfs = _keyframes(m["path"], m["duration"], max_n=20)
+        tiles = []
+        for k, (t, b) in enumerate(kfs, 1):
+            lab = f"V{vi}-{k:02d}"
+            index[lab] = {"id": m["id"], "t": t}
+            tiles.append((lab, b))
+        if tiles:
+            sheets.append(_sheet(tiles))
+        plan["videos"][m["id"]] = m
+    lines = _vision_map(sheets, segments, topic, subject) if sheets else []
+    used_tiles = set()
+    per_vid: dict[str, int] = {}
+    max_per_vid = int(os.environ.get("YT_MOMENT_MAX_PER_SOURCE", "3"))  # reused-content policy: never build a Short from one creator's video
+    def _sc(l):
+        try:
+            return -float(l.get("score") or 0)
+        except (TypeError, ValueError):
+            return 0.0
+    lines = sorted((l for l in lines if isinstance(l, dict)), key=_sc)
+    for ln in lines:
+        try:
+            li, tile, sc = int(ln.get("line")), str(ln.get("tile")), int(ln.get("score") or 0)
+        except Exception:
+            continue
+        if tile in index and sc >= int(os.environ.get("YT_MOMENT_MIN", "75")) and tile not in used_tiles \
+                and per_vid.get(index[tile]["id"], 0) < max_per_vid and str(li) not in plan["lines"]:
+            used_tiles.add(tile)
+            per_vid[index[tile]["id"]] = per_vid.get(index[tile]["id"], 0) + 1
+            plan["lines"][str(li)] = {**index[tile], "tile": tile, "score": sc,
+                                      "subject_x": max(0.0, min(1.0, float(ln.get("subject_x") or 0.5))),
+                                      "why": str(ln.get("why", ""))[:160]}
+    print(f"[YTMoments] plan: {len(plan['lines'])}/{len(segments)} lines mapped to real CC footage "
+          f"in {time.monotonic() - t0:.0f}s: " + ", ".join(f"{k}->{v['tile']}({v['score']})" for k, v in plan["lines"].items()))
+    json.dump(plan, open(PLAN, "w"))
+    return plan
+
+
+def clip_for_segment(segment_index, duration: float, out_path: str, w: int, h: int) -> str | None:
+    """Cut the planned moment for this segment, cropped to the canvas around the subject."""
+    try:
+        idx = int(str(segment_index).split("_")[0])
+    except ValueError:
+        return None
+    plan = build_plan()
+    ln = plan.get("lines", {}).get(str(idx))
+    if not ln:
+        return None
+    # serve each planned moment ONCE: a judge-repair re-fetch must get a different clip, not the rejected one
+    served = set(plan.get("served", []))
+    if str(segment_index) in served:
+        return None
+    plan["served"] = sorted(served | {str(segment_index)})
+    try:
+        json.dump(plan, open(PLAN, "w"))
+    except Exception:
+        pass
+    m = plan["videos"].get(ln["id"])
+    if not m or not os.path.exists(m["path"]):
+        return None
+    need = float(duration) + 0.8
+    start = max(0.0, min(ln["t"] - 0.4, max(0.0, m["duration"] - need - 0.2)))
+    sx = ln.get("subject_x", 0.5)
+    vert = h > w
+    if vert and m["width"] > m["height"]:
+        vf = f"scale=-2:{h}:flags=lanczos,crop={w}:{h}:x='(iw-{w})*{sx:.3f}':y=0,setsar=1"
+    else:
+        vf = f"scale={w}:{h}:force_original_aspect_ratio=increase:flags=lanczos,crop={w}:{h},setsar=1"
+    tmp = out_path.replace(".mp4", "_ytm.mp4")
+    try:
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-ss", f"{start:.2f}", "-i", m["path"], "-t", f"{need:.2f}",
+                        "-vf", vf, "-an", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "16", "-pix_fmt", "yuv420p", tmp],
+                       check=True, timeout=300)
+    except Exception as e:
+        print(f"[YTMoments] cut failed seg {idx}: {e}")
+        return None
+    try:
+        with open(f"output/broll_{segment_index}_credit.json", "w") as cf:
+            json.dump({"source": "YouTube", "uploader_name": m["uploader"], "uploader_handle": m["uploader"],
+                       "channel_url": m["channel_url"], "video_url": f"https://www.youtube.com/watch?v={m['id']}",
+                       "title": m["title"], "license": m["license"]}, cf)
+        with open(f"output/broll_{segment_index}_winner.json", "w") as wf:
+            json.dump({"matched_query": m["title"], "source": "YouTube CC", "engine": "yt_moments",
+                       "tile": ln["tile"], "t": ln["t"], "vscore": ln["score"], "why": ln.get("why")}, wf)
+    except Exception:
+        pass
+    print(f"[YTMoments] Segment {segment_index}: {m['title'][:45]} @ {ln['t']:.1f}s score={ln['score']} ({ln.get('why', '')[:70]})")
+    return tmp

@@ -148,10 +148,14 @@ def generate_thumbnail(final_video_path: str, thumbnail_text: str, topic_prompt:
         if os.path.exists(raw_jpg) and os.path.getsize(raw_jpg) > 10_000:
             cand_paths.append((raw_jpg, True))
         elif os.path.exists(raw_mp4) and os.path.getsize(raw_mp4) > 20_000:
-            subprocess.run(
-                ["ffmpeg", "-y", "-threads", "2", "-ss", "1.10", "-i", raw_mp4, "-frames:v", "1", "-q:v", "2", cand_f],
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=12,
-            )
+            try:
+                subprocess.run(
+                    ["ffmpeg", "-y", "-threads", "2", "-ss", "1.10", "-i", raw_mp4, "-frames:v", "1", "-q:v", "2", cand_f],
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=90,
+                )
+            except Exception as _te:  # V7: one slow frame grab must never kill a finished video
+                print(f"[Thumbnail] candidate {seg_i} skipped: {_te}")
+                continue
             if os.path.exists(cand_f) and os.path.getsize(cand_f) > 10_000:
                 cand_paths.append((cand_f, True))
 
@@ -163,7 +167,7 @@ def generate_thumbnail(final_video_path: str, thumbnail_text: str, topic_prompt:
             try:
                 dur_probe = float(subprocess.check_output(
                     ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", hero_source],
-                    text=True, timeout=6
+                    text=True, timeout=45
                 ).strip())
             except Exception:
                 pass
@@ -172,7 +176,7 @@ def generate_thumbnail(final_video_path: str, thumbnail_text: str, topic_prompt:
                 ts_f = max(0.3, min(dur_probe - 0.4, dur_probe * frac))
                 subprocess.run(
                     ["ffmpeg", "-y", "-threads", "2", "-ss", f"{ts_f:.2f}", "-i", hero_source, "-frames:v", "1", "-q:v", "2", cand_f],
-                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=12,
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=90,
                 )
                 if os.path.exists(cand_f) and os.path.getsize(cand_f) > 10_000:
                     cand_paths.append((cand_f, using_clean))
@@ -259,16 +263,18 @@ def generate_thumbnail(final_video_path: str, thumbnail_text: str, topic_prompt:
             return ImageFont.load_default()
 
         draw = ImageDraw.Draw(comp)
-        # Top-left accent badge pill
+        # Top-left accent badge pill (V7: off by default — "QUANTUM LAB" pills read as template slop)
+        _show_badge = os.environ.get("THUMB_BADGE") == "1"
         badge_font = _load_font(28)
         bbox_b = draw.textbbox((0, 0), badge_text, font=badge_font)
         bw_txt, bh_txt = bbox_b[2] - bbox_b[0], bbox_b[3] - bbox_b[1]
         px, py = 54, 46
-        draw.rounded_rectangle(
-            [px, py, px + bw_txt + 36, py + bh_txt + 22],
-            radius=10, fill=badge_bg + "E8", outline=badge_border, width=3
-        )
-        draw.text((px + 18, py + 8), badge_text, font=badge_font, fill=badge_border)
+        if _show_badge:
+            draw.rounded_rectangle(
+                [px, py, px + bw_txt + 36, py + bh_txt + 22],
+                radius=10, fill=badge_bg + "E8", outline=badge_border, width=3
+            )
+            draw.text((px + 18, py + 8), badge_text, font=badge_font, fill=badge_border)
 
         # Auto-fit 1 or 2 lines inside 86% width (1100px)
         max_tw = int(W * 0.86)

@@ -149,6 +149,24 @@ def fetch(query: str, format_type: str, segment_index, duration: float, narratio
     orientation = "portrait" if format_type == "short" else "landscape"
     w, h = (1080, 1920) if format_type == "short" else (1920, 1080)
     out_path = f"output/broll_{segment_index}.mp4"
+    # V7 tier 0: the exact moment from real Creative-Commons YouTube footage of the subject
+    try:
+        from pipeline import yt_moments
+        yp = yt_moments.clip_for_segment(segment_index, duration, out_path, w, h)
+        if yp:
+            pb._image_to_ken_burns_video(yp, out_path, w, h, duration, niche=channel, caption="")
+            try:
+                os.remove(yp)
+            except OSError:
+                pass
+            if os.path.exists(out_path) and os.path.getsize(out_path) > 10_000:
+                ln = yt_moments.build_plan()["lines"].get(str(segment_index).split("_")[0], {})
+                pb._mark_used_url(f"yt:{ln.get('id')}@{int(ln.get('t', 0))}", used_urls)
+                pb._save_broll_source_meta(segment_index, "YOUTUBE CC // FOOTAGE", f"https://youtu.be/{ln.get('id')}")
+                return out_path
+    except Exception as e:
+        print(f"[YTMoments] segment {segment_index} error: {e}")
+
     meta = _topic_meta()
     subject = _stems(meta.get("subject") or "")
     shots = [s for s in (meta.get("verified_shots") or meta.get("shot_list") or []) if isinstance(s, str)]

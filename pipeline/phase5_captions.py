@@ -477,16 +477,24 @@ def generate_captions(audio_files: List[str], script: Dict[str, Any], format_typ
         lines = [hw[:cut], hw[cut:]] if cut < len(hw) else [hw]
         key = max(range(len(hw)), key=lambda k: (bool(re.search(r"\d", hw[k])), len(hw[k].strip(".,!?"))))
         t_end = min(2.6, segment_spans[0][1] if segment_spans else 2.6)
-        y0, lh = 450, 134
+        from pipeline.look_engine import edit_signature as _esig
+        _sig = _esig(script)
+        y0, lh = _sig["hook_y"], 134
+        _anim = _sig["hook_anim"]
         k = 0
         for li, ln in enumerate(lines):
             parts = []
             for wi, wd in enumerate(ln):
                 d0 = 40 + k * 70
                 col = _acc if k == key else _paper
-                parts.append(
-                    f"{{\\alpha&HFF&\\c{col}\\blur6\\fscy70\\t({d0},{d0 + 220},0.5,\\alpha&H00&\\blur0\\fscy100)}}{wd}"
-                )
+                if _anim == "type":      # hard type-on, word by word
+                    d0 = 30 + k * 110
+                    tag = f"\\alpha&HFF&\\c{col}\\t({d0},{d0 + 1},\\alpha&H00&)"
+                elif _anim == "slam":    # oversize -> settle, quick
+                    tag = f"\\alpha&HFF&\\c{col}\\fscx150\\fscy150\\t({d0},{d0 + 140},0.6,\\alpha&H00&\\fscx100\\fscy100)"
+                else:                    # rise: blur-to-sharp, vertical settle
+                    tag = f"\\alpha&HFF&\\c{col}\\blur6\\fscy70\\t({d0},{d0 + 220},0.5,\\alpha&H00&\\blur0\\fscy100)"
+                parts.append(f"{{{tag}}}{wd}")
                 k += 1
             dur_ms = int(t_end * 1000)
             ev = (f"Dialogue: 8,{fmt_time(0.0)},{fmt_time(t_end)},MG,,0,0,0,,"

@@ -626,7 +626,8 @@ def _v7_tick(sr, rng):
 
 
 def create_sfx_track_v7(seg_starts: list, seg_durations: list, total_duration: float,
-                        card_segments: list | None = None, sample_rate: int = 44100) -> str:
+                        card_segments: list | None = None, sample_rate: int = 44100,
+                        whip_beats: list | None = None) -> str:
     rng = np.random.default_rng()
     total = int(total_duration * sample_rate) + sample_rate
     track = np.zeros(total, dtype=np.float64)
@@ -649,7 +650,7 @@ def create_sfx_track_v7(seg_starts: list, seg_durations: list, total_duration: f
 
     # whip cuts = boundaries into beats 2 and 4 (same rule as phase7 WHIP_TRANSITIONS)
     if os.environ.get("WHIP_TRANSITIONS", "1") == "1":
-        for si in (1, 3):
+        for si in (whip_beats if whip_beats is not None else [1, 3]):
             if si < len(seg_starts):
                 place(_v7_whoosh(sample_rate, rng), seg_starts[si] - prelap, -17.0)
                 log.append(f"whoosh@{seg_starts[si] - prelap:.2f}")

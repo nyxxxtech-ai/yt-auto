@@ -1,4 +1,5 @@
 import os
+import glob
 import re
 import json
 import time
@@ -205,6 +206,40 @@ def delete_file_from_gemini(file_name: str, api_key: str):
                 print(f"Warning: Failed to delete temporary file {file_name}: {e}")
             time.sleep(3)
 
+
+_CGI_TITLE_RE = re.compile(r"\b(animation|animated|3d|render(ed|ing)?|cgi|abstract|digital art|wallpaper|illustration|"
+                           r"motion graphics?|visuali[sz]er|particles?|hologram|screensaver|cartoon|generated)\b", re.I)
+
+
+def _real_footage_backstop(report: dict) -> dict:
+    """V7 deterministic guard: the LLM judge passed an all-CGI plasma video at 92. Real filmed
+    footage is the channel's promise, so >=2 segments sourced from CGI/animation stock force a
+    rejection and a re-fetch of exactly those segments, whatever the model said."""
+    try:
+        if not isinstance(report, dict):
+            return report
+        cgi = []
+        for f in sorted(glob.glob("output/broll_*_winner.json")):
+            m = re.match(r"output/broll_(\d+)_winner\.json$", f)
+            if not m:
+                continue
+            try:
+                w = json.load(open(f))
+            except Exception:
+                continue
+            if _CGI_TITLE_RE.search(str(w.get("matched_query") or "")):
+                cgi.append(int(m.group(1)))
+        if len(cgi) >= 2:
+            report = dict(report)
+            report["status"] = "REJECTED"
+            report["score"] = min(int(report.get("score") or 0), 64)
+            report["failed_segments"] = sorted(set(report.get("failed_segments") or []) | set(cgi))
+            report["reason"] = f"Real-footage backstop: segments {cgi} use CGI/animation stock. " + str(report.get("reason", ""))
+            print(f"[Judge AI] Real-footage backstop REJECTED: CGI/animation stock in segments {cgi}")
+    except Exception as e:
+        print(f"[Judge AI] backstop note: {e}")
+    return report
+
 class JudgeClient:
     def __init__(self):
         self.base_url = GEMINI_API_BASE
@@ -396,7 +431,7 @@ CRITICAL REJECTION RULES (Mark mismatch_detected=true or slop_detected=true if v
 3. CHEAP PROPS & TOYS: Strictly reject miniature toy purses, faux leather 4-inch props held in hands, plastic desk toys, or amateur mockups.
 4. ANACHRONISMS IN HISTORY: Strictly reject modern civilian clothing (t-shirts, jeans, hoodies), modern living rooms, or DIY craft tables in ancient/medieval history.
 5. METALLURGY / RUBBLE: Strictly reject blurry piles of gravel or dirt clods when narration describes weapons, metallurgy, or engineering.
-6. FANTASY / AI SLOP / CGI: Strictly reject fantasy art, anime, CGI wizards/monsters, or static illustrations with watermarks.
+6. FANTASY / AI SLOP / CGI: Strictly reject fantasy art, anime, CGI wizards/monsters, or static illustrations with watermarks. ALSO reject CGI / 3D renders / glowing motion-graphics "energy" loops / digital-art visualizers: this channel only uses REAL camera footage, even when the animation looks on-topic.
 7. SLIDES & TEXT: Strictly reject PowerPoint slides, text documents, or software tutorials.
 8. TALKING HEADS: Strictly reject vloggers, facecams, or podcast hosts.
 9. BAKED-IN SUBTITLES & WATERMARKS: Strictly reject any source footage that has pre-existing English subtitles, hardcoded caption banners, news channel ticker bars, or creator watermark text burned into the video frame.
@@ -495,6 +530,10 @@ Return JSON ONLY:
         }
 
     def review_video(self, video_path: str, metadata: dict) -> dict:
+        report = self._review_video_core(video_path, metadata)
+        return _real_footage_backstop(report)
+
+    def _review_video_core(self, video_path: str, metadata: dict) -> dict:
         # Priority 1: Rigorous forensic per-segment visual audit & deterministic duplicate detection
         try:
             print("[Judge AI] Initiating Forensic Per-Segment Visual & Alignment Audit...")
@@ -658,6 +697,10 @@ Please watch the video and evaluate it against these rubrics:
     - **Core Breakthrough Payoff**: Must deliver the verified real answer before the ending (no cliffhanger cop-outs).
     - **Seamless Infinite Loop**: Final segment must redeal tension and bridge back to the opening hook without spoken social media spam ("subscribe", "link in bio").
     - Scripts that read like flat textbook lectures lacking storytelling tension or prediction errors MUST score <= 70 and fail!
+
+12. **REAL FILMED FOOTAGE MANDATE (CRITICAL)**:
+    - This channel promises REAL footage. CGI, 3D renders, motion-graphics loops, glowing "energy" animations, digital art and synthetic visualizers are NOT acceptable B-roll, however pretty or on-topic they look.
+    - If 2 or more segments are CGI/animation instead of real camera footage, score MUST be <= 64, status="REJECTED", and list those segments in failed_segments.
 
 Output strictly valid JSON with this exact schema:
 {{

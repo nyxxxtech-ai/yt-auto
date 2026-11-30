@@ -38,8 +38,9 @@ def main():
         if os.path.exists(fallback_thumb):
             thumbnail_path = fallback_thumb
         else:
-            print(f"Error: Thumbnail file not found. Checked: {thumbnail_path} and {fallback_thumb}")
-            sys.exit(1)
+            # V7: a missing thumbnail is cosmetic; YouTube auto-picks a frame. Never drop a finished video.
+            print(f"Warning: Thumbnail not found ({thumbnail_path}); uploading without custom thumbnail.")
+            thumbnail_path = None
 
     # --- STRICT BLACK-SCREEN VERIFICATION CHECK ---
     import subprocess

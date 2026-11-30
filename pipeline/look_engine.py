@@ -267,3 +267,20 @@ def eased_offset(duration: float, span_px: float, phase: float = 0.0) -> str:
     ease = f"(1-pow(1-{p},2))"
     span = max(float(span_px), 45.0 * d)
     return f"(({ease}-0.5)*{span:.1f})"
+
+
+# ── V7 per-video edit signature ─────────────────────────────────────────────────
+def edit_signature(script: dict, n_segments: int | None = None) -> dict:
+    """Deterministic per video (seeded by its title/topic) so captions, assembly and SFX agree,
+    but different between videos: which cuts whip, how the hook title animates, where it sits."""
+    import hashlib
+    key = str(script.get("title") or script.get("topic") or "") + str(len(script.get("segments", [])))
+    rng = random.Random(int(hashlib.sha1(key.encode()).hexdigest()[:12], 16))
+    n = n_segments if n_segments is not None else len(script.get("segments", []))
+    cand = [b for b in (1, 3, 4) if b < n]          # beat 2 = reveal keeps its zoom-punch
+    whips = sorted(rng.sample(cand, min(2, len(cand)))) if cand else []
+    return {
+        "whip_beats": whips,
+        "hook_anim": rng.choice(["rise", "type", "slam"]),
+        "hook_y": rng.choice([430, 470, 520]),
+    }

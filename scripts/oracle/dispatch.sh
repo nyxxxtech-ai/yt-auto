@@ -49,6 +49,21 @@ done
 for c in "${CHANNELS[@]}"; do find "$FLEET_DIR/$c/output" -maxdepth 1 -name "*.part" -mmin +60 -delete 2>/dev/null; done
 find /tmp -maxdepth 1 -user ubuntu \( -name "*.mp3" -o -name "*.wav" -o -name "*.mp4" -o -name "tmp*" -o -name "freesound_*" \) -mmin +240 -exec rm -rf {} + 2>/dev/null
 
+# ── Keep yt-dlp current (YouTube breaks old versions every few weeks; idle-only, every 3 days) ──
+YTDLP_MARK="$FLEET_DIR/.ytdlp_updated"
+if [ ! -f "$YTDLP_MARK" ] || [ -n "$(find "$YTDLP_MARK" -mmin +4320 2>/dev/null)" ]; then
+  before=$("$FLEET_DIR/venv/bin/yt-dlp" --version 2>/dev/null)
+  timeout 300 nice -n 19 "$FLEET_DIR/venv/bin/pip" install -q -U --pre "yt-dlp[default]" >/dev/null 2>&1 \
+    && touch "$YTDLP_MARK"
+  log "yt-dlp ${before:-?} -> $("$FLEET_DIR/venv/bin/yt-dlp" --version 2>/dev/null)"
+fi
+# WARP proxy health (YouTube CC footage needs it; pipeline falls back to stock if it is down)
+if ! timeout 20 curl -s -o /dev/null -x socks5h://127.0.0.1:40000 https://www.youtube.com/generate_204; then
+  log "WARP socks proxy not answering; YouTube CC tier will fall back to stock this run"
+fi
+# big per-run caches (source videos for moment cuts) are never needed after a run
+for c in "${CHANNELS[@]}"; do rm -rf "$FLEET_DIR/$c/output/yt_src" 2>/dev/null; done
+
 # ── Staged code deploys (applied only while the fleet is idle) ──────────────────
 for stg in "$FLEET_DIR"/staging/*/; do
   [ -d "$stg" ] || continue

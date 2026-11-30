@@ -103,7 +103,7 @@ def upload_to_youtube(video_path: str, thumbnail_path: str, metadata: dict) -> s
     
     # Set thumbnail
     print(f"Setting thumbnail {thumbnail_path} for video {video_id}...")
-    for attempt in range(1, 4):
+    for attempt in (range(1, 4) if thumbnail_path else []):
         try:
             youtube.thumbnails().set(
                 videoId=video_id,
