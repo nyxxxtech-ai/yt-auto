@@ -268,7 +268,7 @@ def _build_motion_vf(
     if whip_in or whip_out:
         terms = []
         if whip_in:
-            terms.append("-(in_w-out_w)*0.5*pow(max(0,1-t/0.14),2)")  # same travel direction as whip-out (camera keeps panning)
+            terms.append("(0-(in_w-out_w)*0.5*pow(max(0,1-t/0.14),2))")  # same direction as whip-out; "0-" because ffmpeg eval rejects "+-("
             whip_blur += ",avgblur=sizeX=34:sizeY=1:enable='lt(t,0.10)'"
         if whip_out:
             t0 = max(0.0, duration - 0.14)
