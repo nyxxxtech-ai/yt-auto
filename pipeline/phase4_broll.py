@@ -2985,7 +2985,12 @@ def _deep_inspect_video_frames(
             mean_lum = float(np.mean(gray))
             std_lum = float(np.std(gray))
             if std_lum < 12.0 or (mean_lum < 48.0 and std_lum < 14.0):
-                return False, f"Blank or dark featureless screen at t={ts:.2f}s (mean={mean_lum:.1f}, std={std_lum:.1f})"
+                # V7.2: backlit high-speed footage (white field, small sharp subject) has low std but strong
+                # edges; a truly blank/flat frame has none. Only reject when edges are absent too.
+                _g = gray.astype(np.int16)
+                _edges = (np.abs(np.diff(_g, axis=1))[:-1, :] + np.abs(np.diff(_g, axis=0))[:, :-1]) > 30
+                if float(_edges.mean()) < 0.0015 or std_lum < 3.0:
+                    return False, f"Blank or dark featureless screen at t={ts:.2f}s (mean={mean_lum:.1f}, std={std_lum:.1f})"
 
             frac_white = float(np.mean(gray > 225))
             if (mean_lum > 205.0 and std_lum < 35.0) or frac_white > 0.55:
