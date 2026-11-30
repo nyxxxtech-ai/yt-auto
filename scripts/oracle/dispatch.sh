@@ -38,6 +38,27 @@ exec 8>"$LOCK_FILE.probe"
 if ! flock -n 8; then exit 0; fi
 if ! flock -n "$LOCK_FILE" true; then exit 0; fi
 
+# ── Staged code deploys (applied only while the fleet is idle) ──────────────────
+for stg in "$FLEET_DIR"/staging/*/; do
+  [ -d "$stg" ] || continue
+  c=$(basename "$stg")
+  if [ -d "$FLEET_DIR/$c" ]; then
+    cp -r "$stg"/. "$FLEET_DIR/$c/" && rm -rf "$FLEET_DIR/$c/pipeline/__pycache__" "$stg" && log "applied staged deploy -> $c"
+  fi
+done
+
+# ── V6 verification gate: first run is a no-upload test; publishing resumes only
+#    after a human/agent review creates $FLEET_DIR/.v6_verified ─────────────────
+if [ ! -f "$FLEET_DIR/.v6_verified" ]; then
+  [ -f "$FLEET_DIR/.v6_test_done" ] && exit 0
+  log "V6 verification run (no upload) -> yt-auto"
+  touch "$FLEET_DIR/.v6_test_done"
+  flock -u 8
+  PUBLISH_ENABLED=false DISABLE_YT_UPLOAD=1 timeout --kill-after=2m "$MAX_RUN" "$FLEET_DIR/run_slot.sh" yt-auto short
+  log "V6 verification run finished rc=$?"
+  exit 0
+fi
+
 # ── Pick the channel that has waited longest and is under today's cap ─────────
 pick=$(python3 - "$STATE" "$DAILY_CAP" "${CHANNELS[@]}" <<'PY'
 import json, sys, time, datetime
