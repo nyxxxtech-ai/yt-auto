@@ -60,7 +60,24 @@ def split_combined_audio(combined_path: str, segments: list[dict]):
                 w_text = str(w.get("text") or w.get("word") or "").strip()
                 if w_text and w.get("start") is not None and w.get("end") is not None:
                     asr.append({"text": w_text, "start": float(w["start"]), "end": float(w["end"])})
-        aligned_words = _align(script_words, asr, get_wav_duration(combined_path))
+        _tot = get_wav_duration(combined_path)
+        aligned_words = _align(script_words, asr, _tot)
+        if not aligned_words:
+            # V7.2 ladder: prompt-free whisper (an initial_prompt can derail decoding), then Gemini
+            print(f"[TTS] Alignment weak ({len(asr)} ASR words); retrying whisper without prompt...")
+            asr = _ww(combined_path, "")
+            aligned_words = _align(script_words, asr, _tot)
+        if not aligned_words:
+            try:
+                from pipeline.gemini import GeminiClient
+                g = [{"text": str(w.get("text") or w.get("word") or ""), "start": float(w["start"]), "end": float(w["end"])}
+                     for w in (GeminiClient().transcribe_word_timestamps(combined_path, " ".join(script_words)) or [])
+                     if w.get("start") is not None and w.get("end") is not None]
+                aligned_words = _align(script_words, g, _tot)
+                if aligned_words:
+                    print("[TTS] Aligned with Gemini timestamps (less precise).")
+            except Exception as _ge:
+                print(f"[TTS] Gemini timestamp fallback failed: {_ge}")
         try:
             from pipeline.word_align import release as _rel
             _rel()
