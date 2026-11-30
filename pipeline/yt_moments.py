@@ -85,12 +85,57 @@ def _note_bot_block(text: str) -> None:
     burn minutes on doomed downloads and the exit IP can recover (blocks usually lift within hours)."""
     if "not a bot" in (text or "") or "Sign in to confirm" in (text or ""):
         try:
+            try:
+                st = json.load(open(_block_file()))
+            except Exception:
+                st = {}
+            st.update({"until": time.time() + float(os.environ.get("YT_BLOCK_BACKOFF_S", "21600")),
+                       "noted": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())})
             with open(_block_file(), "w") as f:
-                json.dump({"until": time.time() + float(os.environ.get("YT_BLOCK_BACKOFF_S", "43200")),
-                           "noted": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}, f)
-            print("[YTMoments] YouTube bot-check on this IP; YouTube tier paused 12 h (other real-footage sources continue).")
+                json.dump(st, f)
+            print("[YTMoments] YouTube bot-check on this IP; rotation exhausted; YouTube tier paused 6 h (Commons/Archive continue).")
         except Exception:
             pass
+
+
+def _rotate_warp() -> bool:
+    """V7.4: YouTube flags an exit IP, not a client. A NEW Cloudflare WARP registration gets a new exit IPv6
+    and clears the bot wall (verified 2026-11-30). Max YT_MAX_ROTATIONS per UTC day; state in the block file."""
+    import shutil
+    if not shutil.which("warp-cli"):
+        return False
+    st = {}
+    try:
+        st = json.load(open(_block_file()))
+    except Exception:
+        pass
+    day = time.strftime("%Y-%m-%d", time.gmtime())
+    rot = st.get("rotations", {}) if isinstance(st.get("rotations"), dict) else {}
+    if int(rot.get(day, 0)) >= int(os.environ.get("YT_MAX_ROTATIONS", "3")):
+        return False
+    w = ["warp-cli", "--accept-tos"]
+    try:
+        for args in (["disconnect"], ["registration", "delete"], ["registration", "new"], ["mode", "proxy"],
+                     ["proxy", "port", "40000"], ["connect"]):
+            subprocess.run(w + args, capture_output=True, timeout=60)
+        ok = False
+        for _ in range(15):
+            time.sleep(3)
+            r = subprocess.run(["curl", "-s", "-m", "8", "-o", "/dev/null", "-w", "%{http_code}", "-x",
+                                "socks5h://127.0.0.1:40000", "https://www.youtube.com/generate_204"],
+                               capture_output=True, text=True, timeout=15)
+            if r.stdout.strip() == "204":
+                ok = True
+                break
+        rot[day] = int(rot.get(day, 0)) + 1
+        st["rotations"] = {day: rot[day]}
+        with open(_block_file(), "w") as f:
+            json.dump(st, f)
+        print(f"[YTMoments] WARP identity rotated ({rot[day]} today) -> {'ok' if ok else 'proxy not up'}")
+        return ok
+    except Exception as e:
+        print(f"[YTMoments] WARP rotation failed: {e}")
+        return False
 
 
 def _ytdlp() -> list[str]:
@@ -124,7 +169,7 @@ def _search(q: str, n: int = 12) -> list[dict]:
     return res
 
 
-def _download(vid: str) -> dict | None:
+def _download(vid: str, _retry: bool = True) -> dict | None:
     os.makedirs(CACHE, exist_ok=True)
     out = os.path.join(CACHE, f"{vid}.mp4")
     meta_f = os.path.join(CACHE, f"{vid}.json")
@@ -144,7 +189,12 @@ def _download(vid: str) -> dict | None:
     except Exception as e:
         print(f"[YTMoments] download timeout {vid}: {e}")
         return None
-    _note_bot_block(r.stderr + r.stdout)
+    _out = r.stderr + r.stdout
+    if "not a bot" in _out or "Sign in to confirm" in _out:
+        if _retry and _rotate_warp():
+            return _download(vid, _retry=False)   # same video, fresh exit IP
+        _note_bot_block(_out)                     # rotation exhausted/failed -> back off
+        return None
     line = next((l for l in r.stdout.splitlines() if "\t" in l), "")
     p = line.split("\t")
     if len(p) < 7 or "creative commons" not in p[0].lower() or not os.path.exists(out):
