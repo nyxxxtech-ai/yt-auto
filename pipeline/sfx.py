@@ -531,7 +531,7 @@ def create_sfx_track_v6(seg_starts: list, seg_durations: list, total_duration: f
             continue
         if events >= 3:
             break
-        place(pick("whoosh"), t_cut, -9.0)
+        place(pick("whoosh"), t_cut - float(os.environ.get("PRELAP_SECONDS", "0.15")), -9.0)  # on the pre-lapped picture cut
         events += 1
     # 2) Riser that peaks on the reveal cut, impact landing on it.
     if reveal_t is not None and reveal_t > 1.5:

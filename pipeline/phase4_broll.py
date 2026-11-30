@@ -509,6 +509,10 @@ def _pexels_candidates(query: str, orientation: str, n: int = 8) -> list[dict]:
                     "width": chosen_vf.get("width"),
                     "height": chosen_vf.get("height"),
                     "thumb_url": image_url,
+                    # V6.1: frames across the clip so vision judges the clip, not just its poster frame
+                    "preview_pics": [p.get("picture") for p in (video.get("video_pictures") or []) if p.get("picture")],
+                    "duration": video.get("duration"),
+                    "page_url": v_page_url,
                     "title": slug_clean,
                     "tags": tags_list,
                     "source": "Pexels"
@@ -3059,12 +3063,43 @@ def _candidate_fingerprint(item: dict) -> str:
     return url.split("?")[0].rstrip("/")
 
 
+MEDIA_LEDGER_PATH = os.environ.get("MEDIA_LEDGER_PATH", "media_ledger.json")
+MEDIA_LEDGER_KEEP = 400
+
+
+def _ledger_load() -> set[str]:
+    """V6.1: per-channel clip ledger that SURVIVES runs (output/ is wiped every run), so a channel
+    never reuses a clip from its last ~400 picks. Lives in the channel dir, not output/."""
+    try:
+        with open(MEDIA_LEDGER_PATH, "r") as f:
+            return set(json.load(f))
+    except Exception:
+        return set()
+
+
+def _ledger_add(fp: str) -> None:
+    if not fp or not re.match(r"^(pexels|pixabay|yt|coverr|nasa|title):", fp):
+        return
+    try:
+        cur = []
+        if os.path.exists(MEDIA_LEDGER_PATH):
+            with open(MEDIA_LEDGER_PATH, "r") as f:
+                cur = json.load(f)
+        if fp not in cur:
+            cur = (cur + [fp])[-MEDIA_LEDGER_KEEP:]
+            with open(MEDIA_LEDGER_PATH, "w") as f:
+                json.dump(cur, f)
+    except Exception:
+        pass
+
+
 def _mark_used_url(u: str, used_urls: set[str] | None = None):
     if not u or not isinstance(u, str):
         return
     u = u.strip()
     if not u:
         return
+    _ledger_add(u)
     if used_urls is not None:
         used_urls.add(u)
     try:
@@ -3449,14 +3484,17 @@ def _fetch_broll_core(query: str, format_type: str, segment_index: int, duration
     for src in sources:
         print(f"[B-roll] Source '{src}' returned {source_counts[src]} unique candidates.")
 
-    # Apply de-duplication: filter out candidates that have already been used
-    if used_urls:
+    # Apply de-duplication: filter out candidates already used in this video OR in this channel's ledger
+    if used_urls is None:
+        used_urls = set()
+    if True:
         original_count = len(candidates)
         filtered_cands = []
+        _ledger = _ledger_load()
         for c in candidates:
             vurl = c.get("video_url", "")
             fp = _candidate_fingerprint(c)
-            if vurl in used_urls or fp in used_urls:
+            if vurl in used_urls or fp in used_urls or fp in _ledger:
                 continue
             filtered_cands.append(c)
         candidates = filtered_cands
@@ -3566,10 +3604,29 @@ def _fetch_broll_core(query: str, format_type: str, segment_index: int, duration
                 "Accept": "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*",
             }
             try:
-                r_thumb = requests.get(t_url, headers=headers, timeout=6)
-                r_thumb.raise_for_status()
                 from PIL import Image
                 import io
+                pics = [u for u in (cand.get("preview_pics") or []) if u]
+                if len(pics) >= 3:
+                    # V6.1: 3-frame strip (start / middle / end) -> vision sees what the clip actually shows
+                    picks = [pics[0], pics[len(pics) // 2], pics[-1]]
+                    frames = []
+                    for pu in picks:
+                        rp = requests.get(pu, headers=headers, timeout=6)
+                        rp.raise_for_status()
+                        im = Image.open(io.BytesIO(rp.content)).convert("RGB")
+                        im.thumbnail((360, 360))
+                        frames.append(im)
+                    hgt = min(f.height for f in frames)
+                    frames = [f.resize((max(1, int(f.width * hgt / f.height)), hgt)) for f in frames]
+                    strip = Image.new("RGB", (sum(f.width for f in frames) + 8 * (len(frames) - 1), hgt), (0, 0, 0))
+                    x = 0
+                    for f in frames:
+                        strip.paste(f, (x, 0)); x += f.width + 8
+                    buf = io.BytesIO(); strip.save(buf, "JPEG", quality=85)
+                    return (idx, cand, buf.getvalue(), None)
+                r_thumb = requests.get(t_url, headers=headers, timeout=6)
+                r_thumb.raise_for_status()
                 Image.open(io.BytesIO(r_thumb.content)).verify()
                 return (idx, cand, r_thumb.content, None)
             except Exception as e:

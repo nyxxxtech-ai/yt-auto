@@ -484,6 +484,15 @@ def assemble_video(broll_files: list[str], tts_files: list[str], captions_ass: s
                 "punch": False, "is_img": False, "pulse": (i == 2),
             })
 
+    # V6.1 pre-lap: the picture cuts PRELAP seconds before each new sentence starts (eye leads ear).
+    PRELAP = float(os.environ.get("PRELAP_SECONDS", "0.15"))
+    if PRELAP > 0:
+        for k in range(1, len(clip_specs)):
+            cur, prev = clip_specs[k], clip_specs[k - 1]
+            if cur["seg_idx"] != prev["seg_idx"] and prev["logical_dur"] - PRELAP >= 1.0:
+                prev["logical_dur"] = round(prev["logical_dur"] - PRELAP, 3)
+                cur["logical_dur"] = round(cur["logical_dur"] + PRELAP, 3)
+
     # V5 Fast Direct-Concat Architecture: zero-CPU concat demuxer eliminates multi-batch xfade H.264 re-encodes
     use_xfade = os.environ.get("ENABLE_XFADE_BATCHES", "0") == "1"
     batch_size = 3 if use_xfade else max(1, len(clip_specs))
@@ -754,6 +763,40 @@ def assemble_video(broll_files: list[str], tts_files: list[str], captions_ass: s
     escaped_ass = captions_ass.replace("\\", "/").replace(":", "\\:").replace("'", "\\'")
     lowram_in = ["-analyzeduration", "500000", "-probesize", "500000"]
 
+    def _audio_graph_core(tts_idx: int, mus_idx: int, sfx_idx: int) -> str:
+        """Premix graph ending in [premix] at 48 kHz stereo (no loudness stage)."""
+        return _audio_fc(tts_idx, mus_idx, sfx_idx).replace(
+            ",loudnorm=I=-14.0:TP=-1.0:LRA=6[audio_final]", ",aresample=48000,aformat=channel_layouts=stereo[premix]")
+
+    _loud_cache: dict = {}
+
+    def _measured_gain_chain() -> str:
+        """V6.1 two-pass loudness: measure the premix (ebur128), apply exact gain to -14 LUFS plus a
+        -1 dBTP limiter. Single-pass dynamic loudnorm missed target (-14.9) and pumped (LRA 1.9).
+        Verified offline: -14.8 premix -> -14.2 LUFS out, peak -1.0 dBFS."""
+        if "f" in _loud_cache:
+            return _loud_cache["f"]
+        chain = "loudnorm=I=-14.0:TP=-1.0:LRA=11"
+        try:
+            meas = subprocess.run(
+                ["ffmpeg", "-hide_banner", "-nostats", "-i", tts_combined_path, "-i", music_path, "-i", sfx_track_path,
+                 "-filter_complex", _audio_graph_core(0, 1, 2) + ";[premix]ebur128[o]",
+                 "-map", "[o]", "-t", f"{total_tts_duration + 0.08:.3f}", "-f", "null", "-"],
+                capture_output=True, text=True, timeout=180,
+            )
+            vals = re.findall(r"^\s+I:\s+(-?[0-9.]+) LUFS", meas.stderr, re.M)
+            if vals:
+                gain = max(-12.0, min(12.0, -14.0 - float(vals[-1])))
+                chain = f"volume={gain:.2f}dB,alimiter=limit=0.891:attack=2:release=60:level=0"
+                print(f"[Assemble] Two-pass loudness: premix {vals[-1]} LUFS -> {gain:+.2f} dB + -1 dBTP limiter")
+        except Exception as e:
+            print(f"[Assemble] Loudness measurement note ({e}); using single-pass loudnorm.")
+        _loud_cache["f"] = chain
+        return chain
+
+    def _audio_fc_final(tts_idx: int, mus_idx: int, sfx_idx: int) -> str:
+        return _audio_graph_core(tts_idx, mus_idx, sfx_idx) + f";[premix]{_measured_gain_chain()}[audio_final]"
+
     def _audio_fc(tts_idx: int, mus_idx: int, sfx_idx: int) -> str:
         rel_ms = max(340, int(duck.get("release", 380)))
         rat_v = max(3.5, min(5.0, float(duck.get("ratio", 3.8))))
@@ -767,7 +810,7 @@ def assemble_video(broll_files: list[str], tts_files: list[str], captions_ass: s
             drop_filter = f",volume='if(between(t,{d_start},{d_end}),0.06,1.0)':eval=frame"
         return (
             f"[{tts_idx}:a]highpass=f=85,volume=1.65,asplit=2[tts1][tts2];"
-            f"[{mus_idx}:a]volume={duck['music_vol']},firequalizer=gain_entry='entry(250,0);entry(1000,-7);entry(2800,-8);entry(5000,-3)',aloop=loop=-1:size=2147483647[music_loop];"
+            f"[{mus_idx}:a]volume={duck['music_vol']},firequalizer=gain_entry='entry(250,0);entry(1000,-7);entry(2800,-8);entry(5000,-3)',aloop=loop=-1:size=2147483647,afade=t=in:d=0.08,afade=t=out:st={max(0.0, total_tts_duration - 0.45):.2f}:d=0.45[music_loop];"
             f"[{sfx_idx}:a]highpass=f=60,volume={duck['sfx_vol']}[sfx];"
             f"[music_loop][tts1]sidechaincompress=threshold={thr_v}:ratio={rat_v}:attack={att_ms}:release={rel_ms}{drop_filter}[music_ducked];"
             f"[tts2][music_ducked][sfx]amix=inputs=3:duration=first:normalize=0,loudnorm=I=-14.0:TP=-1.0:LRA=6[audio_final]"
@@ -801,12 +844,12 @@ def assemble_video(broll_files: list[str], tts_files: list[str], captions_ass: s
         for ov in overlay_specs:
             cmd_fin.extend(["-i", ov["path"]])
         cmd_fin.extend([
-            "-filter_complex", f"{full_video_fc};{_audio_fc(m, m + 1, m + 2)}",
+            "-filter_complex", f"{full_video_fc};{_audio_fc_final(m, m + 1, m + 2)}",
             "-map", "[v_final]",
             "-map", "[audio_final]",
             "-t", f"{total_tts_duration + 0.08:.3f}",
             "-c:v", "libx264", "-preset", "veryfast", "-x264-params", "rc-lookahead=10:ref=1:bframes=2", "-crf", "18", "-pix_fmt", "yuv420p", "-threads", "2",
-            "-c:a", "aac", "-b:a", "192k", "-ar", "48000",
+            "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
             "-metadata", f"title={vid_title}",
             "-metadata", f"artist={artist}",
             "-metadata", f"album_artist={artist}",

@@ -427,11 +427,35 @@ def generate_music(topic: str, duration_seconds: int = 35) -> str:
         except Exception:
             recent_history = []
 
+    def _energy_offset(path: str) -> float:
+        """V6.1: start the bed where the track has energy (skip slow intros / silence)."""
+        try:
+            import soundfile as _sf
+            data, sr = _sf.read(path, always_2d=False)
+            if getattr(data, "ndim", 1) > 1:
+                data = data.mean(axis=1)
+            win = int(sr * 0.5)
+            n = len(data) // win
+            if n < 8:
+                return 0.0
+            rms = np.sqrt(np.mean(data[: n * win].reshape(n, win) ** 2, axis=1))
+            thr = 0.6 * float(np.percentile(rms, 90))
+            limit = max(1, int(n * 0.35))
+            for i in range(limit):
+                if rms[i] >= thr:
+                    return round(i * 0.5, 2)
+            return round(limit * 0.5, 2)
+        except Exception:
+            return 0.0
+
     def _finalize_music_bed(src_wav: str, track_id: str) -> str:
         os.makedirs("output", exist_ok=True)
+        off = _energy_offset(src_wav)
+        if off > 0:
+            print(f"[Music] Skipping {off:.1f}s low-energy intro.")
         try:
             subprocess.run(
-                ["ffmpeg", "-y", "-i", src_wav, "-af", "loudnorm=I=-18:TP=-2.0:LRA=7", "-ar", "44100", "-ac", "1", out_path],
+                ["ffmpeg", "-y", "-ss", f"{off:.2f}", "-i", src_wav, "-af", "loudnorm=I=-18:TP=-2.0:LRA=7", "-ar", "44100", "-ac", "1", out_path],
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True,
             )
         except Exception:
