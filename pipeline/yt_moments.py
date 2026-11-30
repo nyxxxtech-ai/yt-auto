@@ -110,6 +110,7 @@ def _download(vid: str) -> dict | None:
         "-S", "vcodec:h264,res:1080,ext:mp4", "-f", "bv*[height>=720]/b[height>=720]",
         "--max-filesize", "150M", "-o", out,
         "--print", "after_move:%(license)s\t%(uploader)s\t%(channel_url)s\t%(width)s\t%(height)s\t%(duration)s\t%(title)s",
+        "--print-to-file", "after_move:%(heatmap)j", os.path.join(CACHE, f"{vid}.heat.json"),
         f"https://www.youtube.com/watch?v={vid}",
     ]
     try:
@@ -181,7 +182,17 @@ def _keyframes(path: str, duration: float, max_n: int = 20) -> list[tuple[float,
     return out
 
 
-def _clip_select(kfs: list[tuple[float, bytes]], texts: list[str], keep: int = 20) -> list[tuple[float, bytes]]:
+def _heat(vid: str) -> list[tuple[float, float, float]]:
+    """YouTube 'most replayed' segments [(start, end, value 0..1)]; [] when the video has none."""
+    try:
+        h = json.load(open(os.path.join(CACHE, f"{vid}.heat.json")))
+        return [(float(x["start_time"]), float(x["end_time"]), float(x["value"])) for x in (h or [])]
+    except Exception:
+        return []
+
+
+def _clip_select(kfs: list[tuple[float, bytes]], texts: list[str], keep: int = 20,
+                 heat: list | None = None) -> list[tuple[float, bytes]]:
     """V7.3: local MobileCLIP picks WHICH keyframes reach the (quota-limited) Gemini contact sheet:
     best match to any narration line / the subject, >=2 s apart, then back in time order."""
     if len(kfs) <= keep:
@@ -194,7 +205,11 @@ def _clip_select(kfs: list[tuple[float, bytes]], texts: list[str], keep: int = 2
     if sim is None:  # no CLIP: uniform sampling as before
         step = len(kfs) / keep
         return [kfs[int(i * step)] for i in range(keep)]
-    score = sim.max(axis=1)
+    score = sim.max(axis=1).astype(float)
+    if heat:  # most-replayed moments are usually the spectacular shot: small, bounded bonus
+        for i, (t, _) in enumerate(kfs):
+            v = max((hv for hs, he, hv in heat if hs - 1 <= t <= he + 1), default=0.0)
+            score[i] += 0.03 * v
     order = sorted(range(len(kfs)), key=lambda i: -float(score[i]))
     chosen = []
     for i in order:
@@ -365,7 +380,7 @@ def _build_plan_inner() -> dict:
         kfs = _keyframes(m["path"], m["duration"], max_n=48)
         tiles = []
         kfs = [(t, b) for t, b in kfs if not _used_before(m["id"], t)]
-        kfs = _clip_select(kfs, line_texts, keep=20)
+        kfs = _clip_select(kfs, line_texts, keep=20, heat=_heat(m["id"]))
         for k, (t, b) in enumerate(kfs, 1):
             lab = f"V{vi}-{k:02d}"
             index[lab] = {"id": m["id"], "t": t}
