@@ -17,6 +17,19 @@ def _shrink(img_bytes: bytes, max_dim: int = 768) -> bytes:
     return buf.getvalue()
 
 
+import re as _re_mod
+# V7.5: subjects that are MEANT to be dark / smooth / mostly-empty sky. Daylight-tuned blur, sludge and
+# flat-wall heuristics vetoed vision-verified aurora footage (scored 85-95) on 2026-11-30.
+DARK_SUBJECT_RE = _re_mod.compile(
+    r"\b(aurora|auroras|northern lights|southern lights|night sky|starry|stars?|milky way|galax\w*|nebula\w*|"
+    r"space|orbit\w*|astronaut\w*|iss|planet\w*|moon|lunar|eclipse|meteor\w*|comet|telescope|cosmos|cosmic|"
+    r"deep sea|abyss\w*|bioluminesc\w*|firefl\w*|glow\w*|lightning|lava|volcan\w*|neon|night)\b", _re_mod.I)
+
+
+def is_dark_subject(text: str) -> bool:
+    return bool(DARK_SUBJECT_RE.search(text or ""))
+
+
 def _heuristic_frame_check(frames: list[bytes], topic: str = "", narration: str = "", query: str = "") -> tuple[bool, str]:
     """
     Performs fast local PIL/NumPy heuristic check on frame bytes:
@@ -28,6 +41,7 @@ def _heuristic_frame_check(frames: list[bytes], topic: str = "", narration: str 
         import re as _re
         import numpy as np
         combined_text = f"{topic} {narration} {query}".lower()
+        dark_ok = is_dark_subject(combined_text)
         is_wildlife = bool(_re.search(
             r"\b(?:rat|rodent|beetle|ant|ants|snake|worm|shark|squid|spider|bird|fish|animal|mammal|predator|insect|frog|elephant|hyena|creature|organism)\b",
             combined_text,
@@ -48,7 +62,8 @@ def _heuristic_frame_check(frames: list[bytes], topic: str = "", narration: str 
                          if _gh and _gw and _edge[_r*_gh:(_r+1)*_gh, _c*_gw:(_c+1)*_gw].mean() > 0.004)
             structured = float(_edge.mean()) >= 0.01 and _cells >= 3
             # 1. Pure black or flat solid/gradient blank screen (low variance / featureless plate)
-            if (std_lum < 12.5 or (mean_lum < 48.0 and std_lum < 15.0)) and not (structured and std_lum >= 6 and mean_lum >= 10):
+            if ((std_lum < 4.0 or mean_lum < 6.0) if dark_ok else
+                    ((std_lum < 12.5 or (mean_lum < 48.0 and std_lum < 15.0)) and not (structured and std_lum >= 6 and mean_lum >= 10))):
                 return False, f"Heuristic reject: Flat solid/blank screen in frame {idx} (mean={mean_lum:.1f}, std={std_lum:.1f})"
             if mean_lum < 10.0:
                 return False, f"Heuristic reject: Pure black screen in frame {idx} (mean={mean_lum:.1f})"
@@ -89,7 +104,7 @@ def _heuristic_frame_check(frames: list[bytes], topic: str = "", narration: str 
                             lum_blk = arr[r_i * bh_g:(r_i + 1) * bh_g, c_i * bw_g:(c_i + 1) * bw_g]
                             if float(blk.mean()) < 5.5 and float(lum_blk.std()) < 8.5:
                                 flat_blocks += 1
-                    if flat_blocks / total_blocks >= 0.80:  # V7: 0.62 rejected clean studio/backdrop product shots
+                    if flat_blocks / total_blocks >= (0.96 if dark_ok else 0.80):  # V7: 0.62 rejected clean studio/backdrop product shots
                         return False, f"Heuristic reject: Blank/featureless background wall in frame {idx} ({flat_blocks}/64 flat blocks)"
 
             # 3. Murky low-contrast dark frame & out-of-focus dark sludge rejection
@@ -101,9 +116,9 @@ def _heuristic_frame_check(frames: list[bytes], topic: str = "", narration: str 
                     4.0 * c_arr[1:-1, 1:-1] - c_arr[:-2, 1:-1] - c_arr[2:, 1:-1] - c_arr[1:-1, :-2] - c_arr[1:-1, 2:]
                 ).mean()
                 dark_frac = float(np.mean(arr < 36))
-                if dark_frac > 0.66 and float(lap) < 5.0 and mean_lum < 60.0:
+                if not dark_ok and dark_frac > 0.66 and float(lap) < 5.0 and mean_lum < 60.0:
                     return False, f"Heuristic reject: Dark out-of-focus sludge in frame {idx} (dark={dark_frac:.2f}, lap={lap:.2f})"
-                if float(lap) < 2.2:
+                if float(lap) < (0.7 if dark_ok else 2.2):
                     return False, f"Heuristic reject: Severely blurry/low-detail frame {idx} (lap={lap:.2f})"
             if is_wildlife and contrast < 40.0 and mean_lum < 80.0:
                 return False, f"Heuristic reject: Murky low-contrast empty frame {idx} (contrast={contrast:.1f}) for wildlife topic"

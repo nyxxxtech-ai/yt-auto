@@ -2107,8 +2107,8 @@ def _download_video_robust(
             return False
 
         cl = r.headers.get("Content-Length")
-        if cl and cl.isdigit() and int(cl) > 38 * 1024 * 1024:
-            print(f"[B-roll] Content-Length {cl} exceeds 38MB cap. Rejecting to prevent runner timeout.")
+        if cl and cl.isdigit() and int(cl) > int(os.environ.get("BROLL_MAX_MB", "120")) * 1024 * 1024:
+            print(f"[B-roll] Content-Length {cl} exceeds {os.environ.get('BROLL_MAX_MB', '120')}MB cap. Rejecting to prevent runner timeout.")
             return False
 
         parsed = urllib.parse.urlparse(url)
@@ -2999,7 +2999,12 @@ def _deep_inspect_video_frames(
                 # edges; a truly blank/flat frame has none. Only reject when edges are absent too.
                 _g = gray.astype(np.int16)
                 _edges = (np.abs(np.diff(_g, axis=1))[:-1, :] + np.abs(np.diff(_g, axis=0))[:, :-1]) > 30
-                if float(_edges.mean()) < 0.006 or std_lum < 3.0:
+                try:
+                    from pipeline.vision_match import is_dark_subject as _ids
+                    _dark_ok = _ids(f"{topic} {narration} {query}")
+                except Exception:
+                    _dark_ok = False
+                if (std_lum < 3.0 or mean_lum < 6.0) if _dark_ok else (float(_edges.mean()) < 0.006 or std_lum < 3.0):
                     return False, f"Blank or dark featureless screen at t={ts:.2f}s (mean={mean_lum:.1f}, std={std_lum:.1f})"
 
             frac_white = float(np.mean(gray > 225))

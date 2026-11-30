@@ -692,14 +692,20 @@ def assemble_video(broll_files: list[str], tts_files: list[str], captions_ass: s
                     import numpy as _np
                     with _PImg.open(chk_img) as _im:
                         _g = _np.array(_im.convert("L"))
-                        if float(_g.std()) < 11.5 or (float(_g.mean()) < 45.0 and float(_g.std()) < 14.0):
+                        try:
+                            from pipeline.vision_match import is_dark_subject as _ids
+                            _dk = _ids(f"{script.get('title', '')} {(segments[i] if i < len(segments) else {}).get('narration', '')}")
+                        except Exception:
+                            _dk = False
+                        if (float(_g.std()) < 4.0 or float(_g.mean()) < 6.0) if _dk else \
+                                (float(_g.std()) < 11.5 or (float(_g.mean()) < 45.0 and float(_g.std()) < 14.0)):
                             is_flat_void = True
                     try: os.remove(chk_img)
                     except Exception: pass
             except Exception:
                 pass
             if any(bd > 0.6 for bd in black_durs) or is_flat_void:
-                print(f"[Assemble] Warning: Segment {i} ({sp['sub']}) has black frames ({max(black_durs):.2f}s). Trying time shift...")
+                print(f"[Assemble] Warning: Segment {i} ({sp['sub']}) has black frames ({max(black_durs or [0.0]):.2f}s; flat_void={is_flat_void}). Trying time shift...")
                 shift_success = False
                 src_dur = get_video_duration(broll_path)
                 black_ends = [float(d) for d in re.findall(r"black_end:([0-9.]+)", res_chk.stderr or "")]
