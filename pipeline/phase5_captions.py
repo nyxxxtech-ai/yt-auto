@@ -362,7 +362,9 @@ def generate_captions(audio_files: List[str], script: Dict[str, Any], format_typ
         for w in aligned_words:
             w_st = max(last_t, min(duration - 0.08, float(w["start"])))
             w_en = max(w_st + 0.08, min(duration, float(w["end"])))
-            w["start"] = time_offset + w_st
+            # V7.2 caption lead: text lands ~70 ms before the syllable (eye leads ear), never before 0
+            _lead = float(os.environ.get("CAPTION_LEAD_S", "0.07"))
+            w["start"] = max(0.0, time_offset + w_st - _lead)
             w["end"] = time_offset + w_en
             last_t = w_en
 
@@ -455,11 +457,31 @@ def generate_captions(audio_files: List[str], script: Dict[str, Any], format_typ
             n_cards = sum(1 for e in ass_events if ",MG," in e and "\\p1" in e)
             if n_cards < 2:
                 kicker = ""  # V7: generic "KEY FACT"/"THE TWIST" labels read as template filler
-                ass_events.extend(stat_card_events(
-                    seg.get("callout"), kicker, time_offset + 0.25,
-                    time_offset + min(duration - 0.15, 2.7), look,
-                    res=(play_res_x, play_res_y), y=600,
-                ))
+                from pipeline.look_engine import edit_signature as _es2, annotation_events as _ann
+                _sg = _es2(script)
+                _anchor = None
+                try:  # only annotate when we KNOW where the subject is on screen (YouTube moment planner)
+                    _wj = json.load(open(f"output/broll_{i}_winner.json"))
+                    if _wj.get("subject_canvas"):
+                        _ax, _ay = _wj["subject_canvas"]
+                        # phase7 scales B-roll 1.22x about the centre and lifts it ~80 px
+                        _ax = play_res_x / 2 + (_ax - play_res_x / 2) * 1.22
+                        _ay = play_res_y / 2 + (_ay - play_res_y / 2) * 1.22 - 80
+                        if 140 < _ax < play_res_x - 140 and 520 < _ay < play_res_y - 760:  # clear of hook + captions
+                            _anchor = (int(_ax), int(_ay))
+                except Exception:
+                    pass
+                if _anchor and _sg.get("callout_style") == "annotation" and not re.search(r"\d", str(seg.get("callout"))):
+                    _side = 1 if _anchor[0] < play_res_x / 2 else -1  # leader points into open space
+                    ass_events.extend(_ann(seg.get("callout"), time_offset + 0.3,
+                                           time_offset + min(duration - 0.15, 2.1), look,  # short: real subjects move
+                                           res=(play_res_x, play_res_y), anchor=_anchor, side=_side))
+                else:
+                    ass_events.extend(stat_card_events(
+                        seg.get("callout"), kicker, time_offset + 0.25,
+                        time_offset + min(duration - 0.15, 2.7), look,
+                        res=(play_res_x, play_res_y), y=600,
+                    ))
         segment_spans.append((time_offset, time_offset + duration))
         time_offset += duration
         print(f"Segment {seg.get('id', i)} duration: {duration:.2f}s, Cumulative offset: {time_offset:.2f}s")

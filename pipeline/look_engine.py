@@ -283,4 +283,69 @@ def edit_signature(script: dict, n_segments: int | None = None) -> dict:
         "whip_beats": whips,
         "hook_anim": rng.choice(["rise", "type", "slam"]),
         "hook_y": rng.choice([430, 470, 520]),
+        "callout_style": rng.choice(["card", "annotation"]),
+        "annot_side": rng.choice([1, -1]),
     }
+
+
+def annotation_events(text: str, t0: float, t1: float, look: dict, res=(1080, 1920),
+                      anchor=(540, 980), side: int = 1) -> list[str]:
+    """V7.2 explainer-style annotation: ring draws around the subject (clip wipe), a hairline leader
+    extends diagonally, the label types on at its end; everything retracts in reverse on exit."""
+    p = look["palette"]
+    ink, paper, acc = hex_to_ass(p["ink"]), hex_to_ass(p["paper"]), hex_to_ass(p["accent"])
+    text = re.sub(r"[{}\\]", "", str(text or "")).strip().upper()[:26]
+    if not text or t1 - t0 < 1.2:
+        return []
+    ax, ay = anchor
+    r = 74
+    dur = int((t1 - t0) * 1000)
+    ex = 220
+    ev = []
+    # ring: two stacked circles (outer accent, inner cut-out) revealed by an expanding clip
+    ring = (f"m {-r} 0 b {-r} {-r * 0.55:.0f} {-r * 0.55:.0f} {-r} 0 {-r} b {r * 0.55:.0f} {-r} {r} {-r * 0.55:.0f} {r} 0 "
+            f"b {r} {r * 0.55:.0f} {r * 0.55:.0f} {r} 0 {r} b {-r * 0.55:.0f} {r} {-r} {r * 0.55:.0f} {-r} 0")
+    ev.append(
+        f"Dialogue: 6,{_fmt(t0)},{_fmt(t1)},MG,,0,0,0,,"
+        f"{{\\an7\\pos({ax},{ay})\\p1\\bord5\\3c{acc}\\1a&HFF&\\shad0\\blur0.6"
+        f"\\clip({ax},{ay},{ax},{ay})\\t(0,260,0.4,\\clip({ax - r - 10},{ay - r - 10},{ax + r + 10},{ay + r + 10}))"
+        f"\\t({dur - ex},{dur},\\alpha&HFF&)}}{ring}{{\\p0}}"
+    )
+    # leader line from ring edge to label
+    lx0, ly0 = ax + side * int(r * 0.72), ay - int(r * 0.72)
+    lx1, ly1 = ax + side * 250, ay - 300
+    lx1 = max(60, min(res[0] - 60, lx1))
+    ly1 = max(260, ly1)
+    x_lo, x_hi = min(lx0, lx1), max(lx0, lx1)
+    grow_from = lx0
+    ev.append(
+        f"Dialogue: 6,{_fmt(t0 + 0.22)},{_fmt(t1)},MG,,0,0,0,,"
+        f"{{\\an7\\pos(0,0)\\p1\\bord0\\shad0\\c{paper}"
+        f"\\clip({grow_from},{ly1 - 6},{grow_from},{ly0 + 6})"
+        f"\\t(0,240,0.5,\\clip({x_lo - 4},{ly1 - 6},{x_hi + 4},{ly0 + 6}))\\t({dur - 220 - ex},{dur - 220},\\alpha&HFF&)}}"
+        f"m {lx0} {ly0} l {lx1} {ly1} {lx1 + 4} {ly1 + 4} {lx0 + 4} {ly0 + 4}{{\\p0}}"
+    )
+    # dot at the elbow + type-on label
+    ev.append(
+        f"Dialogue: 7,{_fmt(t0 + 0.44)},{_fmt(t1)},MG,,0,0,0,,"
+        f"{{\\an5\\pos({lx1},{ly1})\\p1\\bord0\\c{acc}\\fscx0\\fscy0\\t(0,140,0.5,\\fscx100\\fscy100)"
+        f"\\t({dur - 440 - ex},{dur - 440},\\alpha&HFF&)}}m -7 0 b -7 -9 7 -9 7 0 b 7 9 -7 9 -7 0{{\\p0}}"
+    )
+    align = 4 if side > 0 else 6
+    est_w = int(len(text) * 64 * 0.52)  # condensed caps ~0.52 em
+    if side > 0 and lx1 + 18 + est_w > res[0] - 40:
+        align, side_lbl = 6, -1          # no room on the right: hang the label to the left of the elbow
+    elif side < 0 and lx1 - 18 - est_w < 40:
+        align, side_lbl = 4, 1
+    else:
+        side_lbl = side
+    step = min(0.03, 0.35 / max(1, len(text)))
+    for i in range(1, len(text) + 1):
+        s = t0 + 0.5 + (i - 1) * step
+        e = (t0 + 0.5 + i * step) if i < len(text) else t1
+        fade = f"\\t({int((e - s) * 1000) - ex},{int((e - s) * 1000)},\\alpha&HFF&)" if i == len(text) else ""
+        ev.append(
+            f"Dialogue: 7,{_fmt(s)},{_fmt(e)},MGK,,0,0,0,,"
+            f"{{\\an{align}\\pos({lx1 + side_lbl * 18},{ly1 - 4})\\fs64\\c{paper}\\3c{ink}\\bord3\\shad1{fade}}}{text[:i]}"
+        )
+    return ev

@@ -216,8 +216,8 @@ def _vision_map(sheets: list[bytes], segments: list[dict], topic: str, subject: 
         "CGI/animation, black or blurry frames, intros/outros.\n"
         "Prefer different tiles for different lines (variety), close-ups of the subject, clear action.\n"
         "score = how well that tile matches the line (0-100). If no tile fits a line, give score 0.\n"
-        "subject_x = horizontal centre of the main subject in the tile, 0.0 (left) .. 1.0 (right).\n"
-        'Return JSON: {"lines":[{"line":0,"tile":"V1-03","score":88,"subject_x":0.45,"why":"..."}]}'
+        "subject_x / subject_y = centre of the main subject in the tile, 0.0 (left/top) .. 1.0 (right/bottom).\n"
+        'Return JSON: {"lines":[{"line":0,"tile":"V1-03","score":88,"subject_x":0.45,"subject_y":0.6,"why":"..."}]}'
     )
     parts = [{"text": prompt}] + [{"inlineData": {"mimeType": "image/jpeg", "data": base64.b64encode(s).decode()}}
                                   for s in sheets]
@@ -367,6 +367,7 @@ def _build_plan_inner() -> dict:
             per_vid[index[tile]["id"]] = per_vid.get(index[tile]["id"], 0) + 1
             plan["lines"][str(li)] = {**index[tile], "tile": tile, "score": sc,
                                       "subject_x": max(0.0, min(1.0, float(ln.get("subject_x") or 0.5))),
+                                      "subject_y": max(0.0, min(1.0, float(ln.get("subject_y") or 0.5))),
                                       "why": str(ln.get("why", ""))[:160]}
     print(f"[YTMoments] plan: {len(plan['lines'])}/{len(segments)} lines mapped to real CC footage "
           f"in {time.monotonic() - t0:.0f}s: " + ", ".join(f"{k}->{v['tile']}({v['score']})" for k, v in plan["lines"].items()))
@@ -420,7 +421,10 @@ def clip_for_segment(segment_index, duration: float, out_path: str, w: int, h: i
                        "title": m["title"], "license": m["license"]}, cf)
         with open(f"output/broll_{segment_index}_winner.json", "w") as wf:
             json.dump({"matched_query": m["title"], "source": "YouTube CC", "engine": "yt_moments",
-                       "tile": ln["tile"], "t": ln["t"], "vscore": ln["score"], "why": ln.get("why")}, wf)
+                       "tile": ln["tile"], "t": ln["t"], "vscore": ln["score"], "why": ln.get("why"),
+                       # on-canvas subject position (vertical crop keeps sx*W; y maps 1:1) for annotations
+                       "subject_canvas": [round(ln.get("subject_x", 0.5) * w) if (vert and m["width"] > m["height"]) else round(ln.get("subject_x", 0.5) * w),
+                                          round(ln.get("subject_y", 0.5) * h)]}, wf)
     except Exception:
         pass
     print(f"[YTMoments] Segment {segment_index}: {m['title'][:45]} @ {ln['t']:.1f}s score={ln['score']} ({ln.get('why', '')[:70]})")
