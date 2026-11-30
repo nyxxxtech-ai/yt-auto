@@ -1627,8 +1627,9 @@ def _youtube_candidates(query: str, n: int = 5, topic: str = "", narration: str 
             break
         try:
             print(f"[B-roll] Searching YouTube for: '{sq}'...")
-            search_target = f"ytsearch{n*2}:{sq}"
-            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+            from pipeline.media_policy import youtube_search_target
+            search_target, _lic_opts = youtube_search_target(sq, n * 2)
+            with yt_dlp.YoutubeDL({**ydl_opts, **_lic_opts}) as ydl:
                 result = ydl.extract_info(search_target, download=False)
                 entries = result.get('entries', []) if result else []
                 
@@ -3375,6 +3376,15 @@ def _fetch_broll_core(query: str, format_type: str, segment_index: int, duration
         return []
 
     sources = list(CHANNEL_SOURCE_PRIORITY.get(channel, CHANNEL_SOURCE_PRIORITY["general"]))
+    # V6 licensing policy: licensed stock + PD archives first, YouTube only via Creative Commons filter
+    for _lic_src in ("pexels", "pixabay", "coverr"):
+        if _lic_src not in sources:
+            sources.append(_lic_src)
+    try:
+        from pipeline.media_policy import reorder_sources
+        sources = reorder_sources(sources)
+    except Exception as _lp_err:
+        print(f"[B-roll] media policy note: {_lp_err}")
     if _YOUTUBE_DL_DISABLED and "youtube" in sources:
         sources = [s for s in sources if s != "youtube"]
     tasks = []
@@ -3456,6 +3466,12 @@ def _fetch_broll_core(query: str, format_type: str, segment_index: int, duration
     if _YOUTUBE_DL_DISABLED:
         candidates = [c for c in candidates if str(c.get("source", "")).lower() != "youtube"]
     candidates = [c for c in candidates if c.get("_score", 0.0) > 0.0]
+    try:
+        from pipeline.media_policy import reddit_enabled as _reddit_ok2
+        if not _reddit_ok2():
+            candidates = [c for c in candidates if str(c.get("source", "")).lower() not in ("reddit", "tiktok")]
+    except Exception:
+        pass
 
     # Multi-platform diversity interleaving: guarantee top candidates include Reddit, Archive, Wikimedia, NASA alongside YouTube
     platform_buckets = {}
@@ -3471,7 +3487,13 @@ def _fetch_broll_core(query: str, format_type: str, segment_index: int, duration
 
     # Round-robin interleave from distinct platforms to guarantee multi-source coverage
     interleaved_candidates = []
-    source_priority_order = (["nasa"] if is_space_active else []) + ["wikimedia", "archive", "dvids", "reddit", "youtube", "pexels", "pixabay", "coverr"]
+    source_priority_order = (["nasa"] if is_space_active else []) + ["wikimedia", "archive", "dvids", "pexels", "pixabay", "coverr", "youtube"]
+    try:
+        from pipeline.media_policy import reddit_enabled as _reddit_ok
+        if _reddit_ok():
+            source_priority_order.insert(-1, "reddit")
+    except Exception:
+        pass
     for sp in source_priority_order:
         if sp in platform_buckets and platform_buckets[sp]:
             interleaved_candidates.append(platform_buckets[sp].pop(0))

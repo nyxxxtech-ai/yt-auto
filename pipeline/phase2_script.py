@@ -321,6 +321,18 @@ You MUST return your response ONLY as a raw JSON object with no markdown syntax.
 }}
 """
 
+    # ── V6 Creative Director: rotate story structure so no two consecutive Shorts share a template ──
+    _cd_fmt = None
+    _cd_channel = (os.environ.get("CHANNEL_NICHE") or topic.get("niche") or "science").lower()
+    if format_type == "short":
+        try:
+            from pipeline.creative_director import pick_story_format, format_brief_block
+            _cd_fmt = pick_story_format(_cd_channel)
+            prompt += format_brief_block(_cd_fmt)
+            print(f"[CreativeDirector] Story format for this Short: {_cd_fmt['name']} ({_cd_fmt['id']})")
+        except Exception as _cd_err:
+            print(f"[CreativeDirector] Format rotation skipped: {_cd_err}")
+
     print("Generating script content using Gemini...")
     max_attempts = 3
     script_text = ""
@@ -895,5 +907,13 @@ Return ONLY raw JSON:
     if "vocal_tone" not in script or not script["vocal_tone"]:
         vocal_tones = ["dramatic_whisper", "suspenseful_mystery", "energetic_storytelling", "deep_curiosity", "bold_authority", "warm_storyteller", "dark_revelation", "playful_wit"]
         script["vocal_tone"] = random.choice(vocal_tones)
+
+    # ── V6 Creative Director post-pass: hook tournament, on-screen hook text, performance markup ──
+    if format_type == "short" and _cd_fmt and not is_fallback_script:
+        try:
+            from pipeline.creative_director import direct
+            script = direct(script, topic, _cd_fmt, _cd_channel)
+        except Exception as _cd_err:
+            print(f"[CreativeDirector] Post-pass skipped: {_cd_err}")
 
     return script

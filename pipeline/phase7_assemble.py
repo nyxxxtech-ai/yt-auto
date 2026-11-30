@@ -624,7 +624,12 @@ def assemble_video(broll_files: list[str], tts_files: list[str], captions_ass: s
         if format_type == "short":
             hook_line = ""
             if segments:
-                hook_line = " ".join(str(segments[0].get("callout") or "").split()[:4]) or str(script.get("thumbnail_text") or "")
+                # V6: prefer the tournament-selected on-screen hook (adds info the voice does not say)
+                hook_line = (
+                    " ".join(str(script.get("hook_text") or "").split()[:6])
+                    or " ".join(str(segments[0].get("callout") or "").split()[:4])
+                    or str(script.get("thumbnail_text") or "")
+                )
             hook_png = "output/hook_stamp.png"
             render_hook_stamp(hook_line, chan_profile.get("badge_text", "DEEP DIVE"), accent_hex, hook_png, fonts=fonts)
             if os.path.exists(hook_png):

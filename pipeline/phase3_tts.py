@@ -236,7 +236,54 @@ def generate_audio(script: dict) -> list[str]:
 
     gemini_success = True
     gemini_audio_data = {}
-    for idx_seg, seg in enumerate(segments):
+
+    # ── V6 Single-Take Performance ──────────────────────────────────────────────
+    # Synthesising each sentence separately resets intonation every 5s (the #1 "AI voice" tell:
+    # identical pitch contour per line, no carried energy between beats). Shorts are now voiced
+    # as ONE continuous take, then split on Whisper word boundaries so B-roll cuts still land
+    # exactly on sentence starts. Per-segment synthesis remains the automatic fallback.
+    single_take_done = False
+    if os.environ.get("SINGLE_TAKE_TTS", "1") == "1" and 2 <= len(segments) < 10:
+        try:
+            take_text = " ".join(
+                str(s.get("tts_text") or s.get("narration") or "").strip() for s in segments
+            ).strip()
+            total_words = sum(len(str(s.get("narration") or "").split()) for s in segments)
+            max_take_s = max(14.0, total_words * 0.52 + 4.0)
+            take_style = script.get("voice_style") or None
+            audio_bytes, mime_type = gemini_client.generate_tts(
+                take_text,
+                voice=gemini_voice,
+                vocal_tone=vocal_tone,
+                style=take_style,
+                max_seconds_override=max_take_s,
+            )
+            take_path = "output/tts_full_take.wav"
+            _write_pcm_or_wav(audio_bytes, mime_type, take_path)
+            take_dur = get_wav_duration(take_path)
+            min_take_s = total_words * 0.22  # catches truncated/garbled takes
+            if take_dur < min_take_s:
+                raise RuntimeError(f"single take too short ({take_dur:.1f}s for {total_words} words)")
+            # Shorts sweet spot ≈ 2.7–3.0 words/s; trim a slow take gently (≤12%, below audible warble)
+            wps = total_words / max(0.1, take_dur)
+            if wps < 2.55:
+                ratio = min(1.12, 2.75 / wps)
+                tight_take = "output/tts_full_take_tight.wav"
+                subprocess.run(
+                    ["ffmpeg", "-y", "-threads", "2", "-i", take_path, "-af", f"atempo={ratio:.3f}", "-ac", "1", "-ar", "24000", tight_take],
+                    capture_output=True, check=True,
+                )
+                if os.path.exists(tight_take) and os.path.getsize(tight_take) > 1500:
+                    os.replace(tight_take, take_path)
+                    print(f"[TTS] Single take {wps:.2f} w/s -> tempo x{ratio:.2f}")
+            split_combined_audio(take_path, segments)
+            if all(os.path.exists(f"output/tts_segment_{s['id']}.wav") for s in segments):
+                single_take_done = True
+                print(f"[TTS] Single-take performance: {take_dur:.1f}s, {total_words} words, split into {len(segments)} beats.")
+        except Exception as st_err:
+            print(f"[TTS] Single-take unavailable ({str(st_err)[:180]}); falling back to per-segment synthesis.")
+
+    for idx_seg, seg in enumerate(segments if not single_take_done else []):
         seg_id = seg["id"]
         text = seg["narration"]
         prev_text = segments[idx_seg - 1]["narration"] if idx_seg > 0 else None
@@ -244,9 +291,10 @@ def generate_audio(script: dict) -> list[str]:
 
         try:
             audio_bytes, mime_type = gemini_client.generate_tts(
-                text,
+                str(seg.get("tts_text") or text),
                 voice=gemini_voice,
                 vocal_tone=vocal_tone,
+                style=script.get("voice_style") or None,
                 voiceover_plan=script.get("voiceover_plan"),
                 prev_text=prev_text,
                 next_text=next_text,
@@ -261,7 +309,7 @@ def generate_audio(script: dict) -> list[str]:
                 break
             raise RuntimeError(f"Gemini Neural TTS unavailable for segment {seg_id} (low-quality fallback disabled): {e}") from e
 
-    if gemini_success and len(gemini_audio_data) == len(segments):
+    if not single_take_done and gemini_success and len(gemini_audio_data) == len(segments):
         for seg in segments:
             seg_id = seg["id"]
             out_path = f"output/tts_segment_{seg_id}.wav"
@@ -288,7 +336,7 @@ def generate_audio(script: dict) -> list[str]:
                 except Exception as t_err:
                     print(f"[TTS] Pacing tighten note for seg {seg_id}: {t_err}")
 
-    if not gemini_success or len(gemini_audio_data) != len(segments):
+    if not single_take_done and (not gemini_success or len(gemini_audio_data) != len(segments)):
         if os.environ.get("ALLOW_LOW_QUALITY_TTS", "0") != "1":
             raise RuntimeError("Gemini Neural TTS required (Edge-TTS/lower-quality fallbacks disabled).")
         # Pass 2: Local Kokoro CPU Neural TTS (explicit opt-in only via ALLOW_LOW_QUALITY_TTS=1)
@@ -393,6 +441,7 @@ def generate_audio(script: dict) -> list[str]:
                     "equalizer=f=170:width_type=h:width=110:g=1.6",
                     "equalizer=f=330:width_type=h:width=155:g=-2.2",
                     "equalizer=f=3150:width_type=h:width=1450:g=2.6",
+                    "deesser=i=0.35:m=0.5:f=0.5:s=o",
                     "acompressor=threshold=-18dB:ratio=2.2:attack=10:release=140",
                     "afade=t=in:st=0:d=0.010",
                     "apad=pad_dur=0.08",

@@ -209,3 +209,16 @@ gh run list -R gurination1/yt-auto-ch3 --limit 5
 gh run list -R gurination1/yt-auto-ch4 --limit 5
 gh run list -R gurination1/yt-auto-ch5 --limit 5
 ```
+
+---
+
+## 9. V6 Studio Upgrade (2026-11-30)
+
+| Area | Change | Files |
+| :--- | :--- | :--- |
+| **Voice (critical fix)** | Gemini 3.x TTS reads the text field verbatim. The old `"Read naturally in a <style> voice: …"` prefix was being **spoken aloud** (verified by transcription). Style now goes only through the Interactions API `speech_metadata.style`; generateContent fallback sends a clean transcript. | `pipeline/gemini.py` |
+| **Voice realism** | Shorts are voiced as **one continuous take** (`SINGLE_TAKE_TTS=1`), then split on Whisper word boundaries, so intonation carries across beats. Take-level tempo trim if < 2.55 words/s. De-esser added to vocal chain. Per-segment synthesis is the automatic fallback. | `pipeline/phase3_tts.py` |
+| **Anti-template (YouTube Jul-2026 "inauthentic content")** | Creative Director rotates 10 story formats (never repeats the last 4 per channel), runs a **hook tournament** (6 archetype openers → rubric judge incl. honesty), sets a 2–5 word on-screen hook that adds info, a per-video delivery style, and a performance transcript (`tts_text`: ≤1 CAPS stress word per line, ≤2 `<short pause>` tags). State in `creative_state.json`. | `pipeline/creative_director.py`, `phase2_script.py`, `phase7_assemble.py` |
+| **Licensing / channel survival** | YouTube B-roll searched **only via YouTube's Creative Commons filter** (`sp=EgIwAQ%3D%3D`, verified CC-BY results). Reddit/TikTok re-uploads disabled. Licensed stock + PD archives ranked ahead of YouTube. | `pipeline/media_policy.py`, `phase4_broll.py`, `video_harvester_engine.py` |
+
+Env switches: `SINGLE_TAKE_TTS`, `HOOK_TOURNAMENT`, `TTS_PERFORMANCE_MARKUP` (all default `1`), `YOUTUBE_LICENSE_MODE=cc|any|off` (default `cc`), `ALLOW_REDDIT_BROLL=0|1` (default `0`).

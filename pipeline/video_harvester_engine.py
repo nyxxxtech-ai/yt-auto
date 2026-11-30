@@ -167,7 +167,10 @@ class MultiPlatformVideoHarvester:
             except Exception:
                 pass
             with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                info = ydl.extract_info(f"ytsearch{limit}:{query}", download=False)
+                from pipeline.media_policy import youtube_search_target
+                _target, _lic_opts = youtube_search_target(query, limit)
+                ydl.params.update(_lic_opts)
+                info = ydl.extract_info(_target, download=False)
                 for entry in (info.get("entries", []) if info else []):
                     if not entry:
                         continue
@@ -366,12 +369,15 @@ class MultiPlatformVideoHarvester:
                 yt_blocked = is_youtube_dl_disabled()
             except Exception:
                 yt_blocked = False
-            if not yt_blocked:
+            from pipeline.media_policy import youtube_enabled, reddit_enabled
+            if not yt_blocked and youtube_enabled():
                 tasks.append(executor.submit(self.search_youtube, q_authority, 5))
                 tasks.append(executor.submit(self.search_youtube, q_primary, 4))
-            tasks.append(executor.submit(self.search_reddit, q_reddit, 4))
-            if profile.entity_category in ["viral_eyewitness", "cryptid_anomaly"]:
-                tasks.append(executor.submit(self.search_tiktok, profile.anchor_entity, 3))
+            # V6 licensing policy: Reddit/TikTok re-uploads have unknown rights -> opt-in only
+            if reddit_enabled():
+                tasks.append(executor.submit(self.search_reddit, q_reddit, 4))
+                if profile.entity_category in ["viral_eyewitness", "cryptid_anomaly"]:
+                    tasks.append(executor.submit(self.search_tiktok, profile.anchor_entity, 3))
 
             try:
                 for future in as_completed(tasks, timeout=self.timeout + 4):

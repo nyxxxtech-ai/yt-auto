@@ -334,7 +334,7 @@ def _is_daily_quota_exhausted(resp: requests.Response) -> bool:
 _is_daily_exhaustion = _is_daily_quota_exhausted
 
 def _extract_model_name(url_template: str) -> str:
-    m = _re.search(r"/models/([^:/?]+)", url_template)
+    m = _re.search(r"/models/([^:/?#]+)", url_template)
     return m.group(1) if m else ""
 
 
@@ -642,7 +642,9 @@ class GeminiClient:
         prev_text: str = None,
         next_text: str = None,
         segment_num: int = None,
-        total_segments: int = None
+        total_segments: int = None,
+        style: str = None,
+        max_seconds_override: float = None,
     ) -> tuple[bytes, str]:
         """Returns (audio_bytes, mime_type). Raises TTSError on failure."""
         url = f"{GEMINI_API_BASE}/models/{GEMINI_TTS_MODEL}:generateContent?key={{key}}"
@@ -798,11 +800,36 @@ class GeminiClient:
                 },
             }
 
-        # Clean cue avoids '(do not read instructions)' meta-chatter & theatrical pauses on 3.8-flash-tts
-        prompt_variants = [
-            f"Read naturally in a {short_style} voice: {text}",
-            text,
-        ]
+        # V6 FIX: Gemini 3.x TTS treats the text field as a VERBATIM transcript. The previous
+        # "Read naturally in a <style> voice: <text>" cue was spoken aloud (verified by transcription
+        # 2026-11-30: +4.7s of spoken instructions per segment). Delivery direction now travels ONLY
+        # through the Interactions API `speech_metadata.style` annotation; the transcript stays clean.
+        if max_seconds_override:
+            max_expected_s = float(max_seconds_override)
+        style_str = (style or short_style).strip()[:160]
+
+        def _build_interactions_payload(model_id: str, tts_text: str) -> dict:
+            text_item = {"type": "text", "text": tts_text}
+            if style_str:
+                text_item["annotations"] = [{"type": "speech_metadata", "style": style_str}]
+            return {
+                "model": model_id,
+                "input": [{"type": "user_input", "content": [text_item]}],
+                "response_format": {"type": "audio"},
+                "generation_config": {"speech_config": [{"voice": voice}]},
+            }
+
+        def _extract_interactions_audio(data: dict) -> tuple[bytes, str]:
+            for step in data.get("steps") or []:
+                for part in step.get("content") or []:
+                    if isinstance(part, dict) and part.get("data") and "audio" in str(part.get("mime_type") or part.get("type") or ""):
+                        return base64.b64decode(part["data"]), str(part.get("mime_type") or "audio/wav")
+            raise TTSError("Interactions TTS response contained no audio payload")
+
+        # Inline performance tags (<short pause>, <sigh>) only exist on the Interactions schema;
+        # strip them for the legacy generateContent fallback so they are never read literally.
+        plain_text = _re.sub(r"\s*<[^<>]{1,24}>\s*", " ", text).strip()
+        plain_text = _re.sub(r"\s{2,}", " ", plain_text)
 
         tts_models = []
         for m in [GEMINI_TTS_MODEL, "gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts", "gemini-3.1-flash-tts-preview", "gemini-2.5-flash-preview-tts"]:
@@ -811,21 +838,28 @@ class GeminiClient:
 
         last_exc = None
         for tts_m in tts_models:
-            for p_idx, tts_prompt in enumerate(prompt_variants):
+            supports_interactions = tts_m.startswith("gemini-3.8")
+            routes = (["interactions", "generate"] if supports_interactions else ["generate"])
+            for route in routes:
                 try:
-                    url = f"{GEMINI_API_BASE}/models/{tts_m}:generateContent?key={{key}}"
-                    resp = self._post(url, _build_tts_payload(tts_prompt), quick=True)
-                    data = resp.json()
-                    if "promptFeedback" in data and "blockReason" in data["promptFeedback"]:
-                        reason = data["promptFeedback"]["blockReason"]
-                        raise TTSError(f"Safety block: {reason}")
-                    inline = data["candidates"][0]["content"]["parts"][0]["inlineData"]
-                    audio_bytes = base64.b64decode(inline["data"])
-                    mime_type = inline["mimeType"]
+                    if route == "interactions":
+                        # Fragment is never sent on the wire; it only feeds per-model key-pool tracking.
+                        url = f"{GEMINI_API_BASE}/interactions?key={{key}}#/models/{tts_m}:"
+                        resp = self._post(url, _build_interactions_payload(tts_m, text), quick=True)
+                        audio_bytes, mime_type = _extract_interactions_audio(resp.json())
+                    else:
+                        url = f"{GEMINI_API_BASE}/models/{tts_m}:generateContent?key={{key}}"
+                        resp = self._post(url, _build_tts_payload(plain_text), quick=True)
+                        data = resp.json()
+                        if "promptFeedback" in data and "blockReason" in data["promptFeedback"]:
+                            raise TTSError(f"Safety block: {data['promptFeedback']['blockReason']}")
+                        inline = data["candidates"][0]["content"]["parts"][0]["inlineData"]
+                        audio_bytes = base64.b64decode(inline["data"])
+                        mime_type = inline["mimeType"]
                     audio_bytes = _trim_pcm_edges(audio_bytes, mime_type)
                     est_dur = _estimate_audio_secs(audio_bytes, mime_type)
                     if est_dur > max_expected_s:
-                        print(f"[TTS] Warning: {tts_m} returned anomalously long audio ({est_dur:.1f}s > {max_expected_s:.1f}s for {word_count}w). Retrying clean text...")
+                        print(f"[TTS] Warning: {tts_m}/{route} returned anomalously long audio ({est_dur:.1f}s > {max_expected_s:.1f}s for {word_count}w). Trying next route...")
                         last_exc = TTSError(f"Anomalous TTS duration {est_dur:.1f}s for {word_count} words")
                         continue
                     return audio_bytes, mime_type
@@ -833,8 +867,7 @@ class GeminiClient:
                     last_exc = exc
                     if "Safety block:" in str(exc):
                         raise exc
-                    if p_idx == len(prompt_variants) - 1:
-                        print(f"[TTS] Model {tts_m} failed ({exc}). Trying next TTS model...")
-                    break
+                    print(f"[TTS] {tts_m}/{route} failed ({str(exc)[:160]}). Trying next route...")
+                    continue
 
         raise TTSError(f"All Gemini TTS models failed: {last_exc}") from last_exc

@@ -127,6 +127,7 @@ jobs:
           git add published_topics.json 2>/dev/null || true
           git add used_urls.json 2>/dev/null || true
           git add voice_state.json 2>/dev/null || true
+          git add creative_state.json 2>/dev/null || true
           git add gemini_state.json 2>/dev/null || true
           git add thumbnail_state.json 2>/dev/null || true
           git add cache_music/ 2>/dev/null || true
