@@ -621,6 +621,8 @@ Please watch the video and evaluate it against these rubrics:
    - STRICT BAN ON HORROR / MONSTER / DEMON / HALLOWEEN MISMATCHES: Under NO circumstances allow horror-movie monsters, werewolves, alien creatures with claws, Halloween props, or gothic horror CGI when the topic is natural biology, chemistry, warfare tactics, or megaprojects.
 2. **Hook Strength (CRITICAL)**: Does the first 2.5 seconds hook the viewer with high visual pacing and immediate high stakes?
 3. **No Watermarks or Subtitle Glitches**: Ensure no large watermarks (e.g. iStock, Shutterstock) and no double/colliding subtitles.
+   - INTENTIONAL DESIGN (do NOT penalise): a short kinetic stat card in the upper third (small kicker label, thin accent rule, large number that counts up) and an opening hook stamp are deliberate motion graphics, not duplicate subtitles. The restrained, slightly matte colour grade is intentional, not "washed out".
+   - VOICE INTEGRITY (ZERO TOLERANCE): if the narrator speaks any production instruction or stage direction (e.g. "read naturally", "in a ... voice", "narrator", "pause", "short pause", bracketed/angle-bracket tags) or words that are not part of the story, REJECT with score <= 40 and list the affected segments.
 4. **No Repeated B-Roll Clips**: Verify that every segment has distinct visual scenes. If any video clip is repeated across multiple segments, fail the repeated segments immediately.
 5. **STRICT BAN ON STATIC AI IMAGES / SLOP & BLANK SCREENS (CRITICAL)**:
    - Real dynamic motion footage is prioritized, AND verified real institutional archival photographs / SEM micrographs / CERN / Library of Congress plates / Vox-style editorial evidence plates rendered with motion & multi-cut framing are VALID documentary assets.

@@ -114,7 +114,7 @@ def _resolve_font_path(candidates: list[str]) -> str | None:
     return None
 
 
-def generate_thumbnail(final_video_path: str, thumbnail_text: str, topic_prompt: str = "", channel: str = "general") -> str:
+def generate_thumbnail(final_video_path: str, thumbnail_text: str, topic_prompt: str = "", channel: str = "general", look: dict = None) -> str:
     """Compose a high-CTR 1280x720 poster thumbnail with radial dark contrast falloff and neon badge."""
     print(f"[Thumbnail] Generating poster thumbnail for topic='{topic_prompt}' | channel='{channel}'...")
     os.makedirs("output", exist_ok=True)
@@ -123,6 +123,11 @@ def generate_thumbnail(final_video_path: str, thumbnail_text: str, topic_prompt:
     import numpy as np
 
     profile = get_channel_profile(channel)
+    if look and look.get("palette"):
+        # V6: thumbnail shares the video's editorial palette (no neon defaults)
+        _p = look["palette"]
+        profile = dict(profile, thumb_color1=_p["paper"], thumb_color2=_p["accent"],
+                       badge_border=_p["accent"], badge_bg=_p["ink"])
     color1 = profile.get("thumb_color1", "#FFFFFF")
     color2 = profile.get("thumb_color2", "#FFE500")
     badge_text = re.sub(r"[^\w\s&\-!/$]", "", str(profile.get("badge_text", "FACTS"))).strip() or "FACTS"
