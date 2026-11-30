@@ -3519,7 +3519,6 @@ def _fetch_broll_core(query: str, format_type: str, segment_index: int, duration
             except Exception as e:
                 return (idx, cand, None, str(e))
 
-        from concurrent.futures import as_completed
         with ThreadPoolExecutor(max_workers=4) as tp_thumb:
             futs = {tp_thumb.submit(_fetch_one_thumb, (i, c)): (i, c) for i, c in enumerate(candidates)}
             ordered_res = {}

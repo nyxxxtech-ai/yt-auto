@@ -119,6 +119,8 @@ def generate_thumbnail(final_video_path: str, thumbnail_text: str, topic_prompt:
     print(f"[Thumbnail] Generating poster thumbnail for topic='{topic_prompt}' | channel='{channel}'...")
     os.makedirs("output", exist_ok=True)
     thumbnail_path = "output/thumbnail.jpg"
+    from PIL import Image, ImageDraw, ImageFont, ImageFilter, ImageEnhance
+    import numpy as np
 
     profile = get_channel_profile(channel)
     color1 = profile.get("thumb_color1", "#FFFFFF")
@@ -172,8 +174,6 @@ def generate_thumbnail(final_video_path: str, thumbnail_text: str, topic_prompt:
 
     if cand_paths:
         try:
-            from PIL import Image
-            import numpy as np
             best_score = -1.0
             best_crop_box = None
             best_frame_p = None
@@ -218,7 +218,6 @@ def generate_thumbnail(final_video_path: str, thumbnail_text: str, topic_prompt:
         bg_file = _generate_ai_background(topic_prompt or thumbnail_text, niche=channel)
 
     try:
-        from PIL import Image, ImageDraw, ImageFont, ImageFilter, ImageEnhance
         W, H = 1280, 720
 
         if bg_file and os.path.exists(bg_file):
