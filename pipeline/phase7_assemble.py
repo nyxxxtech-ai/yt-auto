@@ -165,6 +165,22 @@ _XFADE_TRANSITIONS = ("fade", "smoothleft", "smoothright", "fade")
 
 
 
+def _source_motion(src: str, at: float) -> float:
+    """Mean abs luma diff of two 96px frames 0.5 s apart (real camera/subject motion)."""
+    try:
+        import numpy as np
+        raw = subprocess.run(["ffmpeg", "-v", "error", "-ss", f"{max(0.0, at):.2f}", "-i", src, "-vf",
+                              "select='eq(n\\,0)+eq(n\\,15)',scale=96:-2,format=gray", "-vsync", "0", "-frames:v", "2",
+                              "-f", "rawvideo", "-"], capture_output=True, timeout=30).stdout
+        a = np.frombuffer(raw, dtype=np.uint8)
+        if a.size < 2 or a.size % 2:
+            return 0.0
+        f0, f1 = a[: a.size // 2].astype(np.int16), a[a.size // 2:].astype(np.int16)
+        return float(np.abs(f0 - f1).mean())
+    except Exception:
+        return 0.0
+
+
 _SM_CACHE: dict = {}
 
 
@@ -240,6 +256,7 @@ def _build_motion_vf(
     optical_pulse: bool = False,
     whip_in: bool = False,
     whip_out: bool = False,
+    locked: bool = False,
 ) -> str:
     """
     Pure-YUV grading + native C vignette + soft caption contrast scrim (replaces full-screen RGBA overlay_plate).
@@ -255,15 +272,14 @@ def _build_motion_vf(
         # V6 FIX: the old 16 OVERLAPPING alpha boxes re-blended the same pixels up to 16x; each
         # yuv420 blend truncates U/V, so the bottom third drifted visibly GREEN (brown mud -> green).
         # Non-overlapping bands blend every pixel exactly once with the cumulative alpha instead.
-        bands = []
-        for k in range(16):
-            top = int(h * (0.31 - k * 0.015))
-            bot = int(h * (0.31 - (k + 1) * 0.015)) if k < 15 else 0
-            band_h = top - bot
-            if band_h > 0:
-                bands.append(
-                    f"drawbox=x=0:y=ih-{top}:w=iw:h={band_h}:color=black@{0.013 * (k + 1):.3f}:t=fill"
-                )
+        # V8: soft sine-bell scrim centred on the CAPTION band (y~1220), not the bottom third YouTube's UI covers
+        import math as _math
+        bands, n_b = [], 24
+        cy, half = int(h * 0.635), 190
+        step = (2 * half) // n_b
+        for k in range(n_b):
+            a_b = 0.16 * _math.sin(_math.pi * (k + 0.5) / n_b)
+            bands.append(f"drawbox=x=0:y={cy - half + k * step}:w=iw:h={step}:color=black@{a_b:.3f}:t=fill")
         scrim = "," + ",".join(bands)
     else:
         scrim = ""
@@ -304,6 +320,11 @@ def _build_motion_vf(
         ),
     }
     x_expr, y_expr = motion_table[motion_idx % 5]
+    # V8: real footage that already moves (camera or subject) gets NO fake pan on top and far less upscale:
+    # stacked fake motion on moving footage is what made consecutive real shots feel chaotic/disconnected.
+    if locked and not (whip_in or whip_out or punch_in or optical_pulse):
+        scale_mul = 1.06 if h > w else 1.04
+        x_expr, y_expr = "(in_w-out_w)/2", f"max(0,(in_h-out_h)/2-{min(up_shift, 50)})"
     # V7 whip-pan transition: the outgoing shot accelerates sideways and the incoming shot lands
     # from the same direction (ease-in / ease-out over 0.14 s) with a 3-frame horizontal motion blur.
     whip_blur = ""
@@ -406,7 +427,11 @@ def assemble_video(broll_files: list[str], tts_files: list[str], captions_ass: s
     w, h = (1080, 1920) if format_type == "short" else (1920, 1080)
     chan_niche = (script.get("channel") or os.environ.get("CHANNEL_NICHE", "science")).lower()
     chan_profile = get_channel_profile(chan_niche)
-    _v6_look = script.get("look") if format_type == "short" else None
+    try:
+        from pipeline.look_engine import ensure_look as _el
+        _v6_look = _el(script, script.get("channel") or os.environ.get("CHANNEL_NICHE", "science")) if format_type == "short" else None
+    except Exception:
+        _v6_look = script.get("look") if format_type == "short" else None
     if _v6_look:
         from pipeline.look_engine import apply_look_to_profile
         chan_profile = apply_look_to_profile(chan_profile, _v6_look)
@@ -566,6 +591,12 @@ def assemble_video(broll_files: list[str], tts_files: list[str], captions_ass: s
                 prev["logical_dur"] = round(prev["logical_dur"] - PRELAP, 3)
                 cur["logical_dur"] = round(cur["logical_dur"] + PRELAP, 3)
 
+    # V8: measure real source motion once per sub-shot; moving footage is "locked" (no fake pan)
+    _thr = float(os.environ.get("LOCK_MOTION_THR", "6.0"))
+    for sp in clip_specs:
+        if not (sp.get("is_img") or sp.get("preframed") or sp.get("punch") or sp.get("pulse")):
+            sp["locked"] = _source_motion(sp["src"], sp["ss_offset"] + 0.3) >= _thr
+
     # V7: whip-pan into the 2nd and 4th beats (the reveal beat keeps its zoom-punch); hard cuts elsewhere.
     try:
         from pipeline.look_engine import edit_signature as _esig
@@ -649,6 +680,7 @@ def assemble_video(broll_files: list[str], tts_files: list[str], captions_ass: s
                 sp["drawtext"], is_preframed=sp.get("preframed", False),
                 punch_in=sp.get("punch", False), optical_pulse=sp.get("pulse", False),
                 whip_in=sp.get("whip_in", False), whip_out=sp.get("whip_out", False),
+                locked=sp.get("locked", False),
             )
             print(f"Normalizing segment {i} ({sp['sub']}) to {render_dur:.3f}s (logical={sp['logical_dur']:.3f}s, offset={ss_eff:.3f}s, preframed={sp.get('preframed', False)})...")
 
@@ -896,7 +928,7 @@ def assemble_video(broll_files: list[str], tts_files: list[str], captions_ass: s
     duck["sfx_vol"] = 0.9 if os.environ.get("SFX_V6", "1") == "1" else min(0.24, max(0.16, float(duck.get("sfx_vol", 0.22))))
     # V7.5.3: bed arrives at ~-18 LUFS from phase6; 0.14 put it ~30 dB under the voice (measured -43.8 LUFS,
     # inaudible). 0.72 + sidechain lands it ~18 dB under the voice (documentary norm 18-25 dB).
-    duck["music_vol"] = float(os.environ.get("MUSIC_BED_VOL", "0.72"))
+    duck["music_vol"] = float(os.environ.get("MUSIC_BED_VOL", "0.50"))  # measured: ~17-18 dB under voice
     meta = chan_profile.get("container_metadata", {})
     artist = meta.get("artist", "Axiom Lab Studios / Science & Frontier Tech")
     genre = meta.get("genre", "Science & Technology")

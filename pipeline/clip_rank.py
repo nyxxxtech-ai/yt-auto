@@ -48,6 +48,8 @@ def _ensure() -> bool:
             so = ort.SessionOptions()
             so.intra_op_num_threads = 2
             so.inter_op_num_threads = 1
+            so.enable_cpu_mem_arena = False   # V8: the ORT arena kept ~250 MB resident until release()
+            so.enable_mem_pattern = False
             _S["vis"] = ort.InferenceSession(os.path.join(_DIR, "vision_model.onnx"), so,
                                              providers=["CPUExecutionProvider"])
             _S["txt"] = ort.InferenceSession(os.path.join(_DIR, "text_model_quantized.onnx"), so,
@@ -116,3 +118,8 @@ def release() -> None:
         _S.clear()
     import gc
     gc.collect()
+    try:
+        import ctypes
+        ctypes.CDLL("libc.so.6").malloc_trim(0)
+    except Exception:
+        pass

@@ -88,6 +88,18 @@ def _load_state() -> dict:
         return {}
 
 
+def ensure_look(script: dict, channel: str) -> dict:
+    """V8: deterministic fallback look (seeded by title) so captions + grade never fall back to the legacy
+    neon accents / saturation-1.18 teal grade when the creative-director pass was skipped."""
+    if script.get("look"):
+        return script["look"]
+    import hashlib
+    rng = random.Random(int(hashlib.sha1(str(script.get("title") or script.get("topic") or "").encode()).hexdigest()[:8], 16))
+    pals = PALETTES.get(channel) or PALETTES["science"]
+    script["look"] = {"palette": rng.choice(pals), "caption_style": rng.choice(CAPTION_STYLES)}
+    return script["look"]
+
+
 def pick_look(channel: str) -> dict:
     """Pick palette + caption style, never repeating the previous video's combination."""
     state = _load_state()

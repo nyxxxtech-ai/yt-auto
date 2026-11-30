@@ -313,6 +313,11 @@ def hook_tournament(script: dict, topic: dict, fmt: dict, client=None) -> dict:
         full_script = "\n".join(f"{i+1}. {sg.get('narration', '')}" for i, sg in enumerate(segs))
         arche_lines = "\n".join(f"- {a}: {HOOK_ARCHETYPES[a]}" for a in archetypes)
         current = segs[0].get("narration", "")
+        try:
+            from pipeline import footage_first as _ff
+            _hook_shot = ((_ff.load() or {}).get("shots") or [{}])[0].get("shows", "")
+        except Exception:
+            _hook_shot = ""
         follow = segs[1].get("narration", "")
         gen_prompt = f"""You write the first spoken line of a YouTube Short. Viewers decide to stay or swipe in under 2 seconds.
 
@@ -322,7 +327,7 @@ FULL SCRIPT (facts you may use — invent nothing beyond these):
 {full_script}
 CURRENT OPENING LINE: "{current}"
 THE LINE THAT MUST FOLLOW IT: "{follow}"
-B-ROLL ON SCREEN DURING THE HOOK: "{segs[0].get('broll_query', '')}"
+B-ROLL ON SCREEN DURING THE HOOK (real footage, the line must be about it): "{_hook_shot or segs[0].get('broll_query', '')}"
 
 Write ONE opening line for EACH archetype below:
 {arche_lines}

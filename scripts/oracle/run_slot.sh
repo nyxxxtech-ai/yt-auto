@@ -39,7 +39,7 @@ run_bounded() {
     PATH="${FLEET_DIR}/venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
     HOME="/home/ubuntu" \
     BROLL_GATHER_WORKERS=2 OMP_NUM_THREADS=2 OPENBLAS_NUM_THREADS=2 MKL_NUM_THREADS=2 \
-    PYTHONUNBUFFERED=1 DISABLE_HYPERFRAMES=1 HF_HUB_OFFLINE=1 \
+    PYTHONUNBUFFERED=1 DISABLE_HYPERFRAMES=1 HF_HUB_OFFLINE=1 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=67108864 \
     GEMINI_STATE_FILE="${FLEET_DIR}/gemini_state.json" \
     WARP_HTTP_PROXY="${WARP_HTTP_PROXY:-http://127.0.0.1:8118}" \
     WARP_SOCKS_PROXY="${WARP_SOCKS_PROXY:-socks5h://127.0.0.1:40000}" \
@@ -52,12 +52,15 @@ run_bounded() {
 }
 
 GEN_OK=0
-if run_bounded "$GEN_TIMEOUT" "run_generate.py --format ${FMT} ${RESUME_FLAG}"; then
+set +e
+run_bounded "$GEN_TIMEOUT" "run_generate.py --format ${FMT} ${RESUME_FLAG}"; GEN_RC=$?
+set -e
+if [ $GEN_RC -eq 0 ]; then
   GEN_OK=1
 else
-  # Retry ONLY crash-type failures. Quality-gate rejections, refused template scripts and exhausted
-  # Gemini quota fail again identically, so retrying just burns hours of the 1/8-OCPU box.
-  if tail -n 80 "$LOG_FILE" | grep -qE "Quality gate FAILED|Refusing low-quality|refusing template fallback|all keys exhausted|Halting publish"; then
+  # Retry ONLY transient crashes. Quality-gate rejections, the 3h timeout (rc 124), deterministic Python
+  # exceptions and exhausted quota fail again identically; retrying burns hours of the 1/8-OCPU box.
+  if [ $GEN_RC -eq 124 ] || tail -n 200 "$LOG_FILE" | grep -qE "Quality gate FAILED|Refusing low-quality|refusing template fallback|All Gemini models exhausted|Halting publish|\[QC\] Refusing|Judge vision unavailable|^(ValueError|TypeError|IndexError|KeyError|AttributeError|ZeroDivisionError|NameError):"; then
     echo "[$(date -u +%FT%TZ)] Attempt 1 failed for ${REPO} with a non-retryable cause; not retrying."
   else
     echo "[$(date -u +%FT%TZ)] Attempt 1 failed for ${REPO}. Retrying with --resume after 45s..."

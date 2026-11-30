@@ -313,13 +313,19 @@ def _is_daily_quota_exhausted(resp: requests.Response) -> bool:
             if "perday" in quota_limit:
                 return True
 
-        # Legacy / text-level check for daily requests
-        if "free_tier_requests" in details_str or "perday" in details_str:
-            return True
-
-        # 2. Explicit per-minute/per-second → definitely NOT daily
+        # 2. Explicit per-minute/per-second -> NOT daily (checked BEFORE the legacy 'free_tier_requests'
+        #    test: RPM violations carry that metric name too and were locking keys for ~13 h)
         if "perminute" in details_str or "persecond" in details_str:
             return False
+        if "perday" in details_str:
+            return True
+        _msg = str(error_data.get("message", "")).lower()
+        if "per day" in _msg or "daily" in _msg:  # TTS: "limit: 10 requests per day", quotaIds=[]
+            return True
+        if "per minute" in _msg or "retry in" in _msg:
+            return False
+        if "free_tier_requests" in details_str:
+            return True
 
         # 3. If retryDelay is provided without perday, it is a transient rate limit
         if "retrydelay" in details_str or "please retry in" in error_data.get("message", "").lower():
@@ -537,7 +543,7 @@ class GeminiClient:
         model_name = "gemini-2.5-flash" if use_grounding else (model or GEMINI_FLASH)
         gen_config: dict = {
             "temperature": temperature,
-            "maxOutputTokens": max_tokens,
+            "maxOutputTokens": max(int(max_tokens), 1024),  # thinking models return empty below this
         }
         if not use_grounding:
             gen_config["responseMimeType"] = "application/json"

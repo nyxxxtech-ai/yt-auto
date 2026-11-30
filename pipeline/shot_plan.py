@@ -15,6 +15,7 @@ import threading
 
 PATH = "output/shot_plan.json"
 _LOCK = threading.Lock()
+_FAILED = {"v": False}
 
 
 def build(script: dict | None = None, topic: dict | None = None) -> dict:
@@ -27,6 +28,8 @@ def build(script: dict | None = None, topic: dict | None = None) -> dict:
             except Exception:
                 pass
         plan = {}
+        if _FAILED["v"]:
+            return plan
         try:
             script = script or json.load(open("output/script.json"))
             if topic is None and os.path.exists("output/topic.json"):
@@ -83,7 +86,8 @@ Return JSON: {{"shots":[{{"line":0,"shows":"<=22 words literal description","mus
         try:
             os.makedirs("output", exist_ok=True)
             if not plan:
-                return plan  # never cache a failed plan: the next segment retries
+                _FAILED["v"] = True  # one retry happened inside build(); don't re-ask for every segment
+                return plan
             with open(PATH + ".tmp", "w") as f:
                 json.dump(plan, f)
             os.replace(PATH + ".tmp", PATH)

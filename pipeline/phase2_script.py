@@ -73,7 +73,8 @@ LINES:
 {listing}
 Mark "fix" if a claim is false, overstated (absolutes, 'instantly', 'impenetrable', 'every', 'endless' when not literal),
 contradicts the correction, or contradicts another line or the title. For "fix" give a true rewrite: same job in the story,
-at most the original word count + 2, 5th-grade words, no new technical terms, no hype words.
+at most the original word count + 2, 5th-grade words, no new technical terms, no hype words, and still about the
+same visible thing the original line described (each line is narrated over a fixed real shot).
 Return ONLY JSON: {{"title": {{"verdict": "ok", "rewrite": ""}}, "hook_text": {{"verdict": "ok", "rewrite": ""}},
 "lines": [{{"i": 0, "verdict": "ok", "why": "", "rewrite": ""}}]}}"""
         try:
@@ -117,6 +118,15 @@ def generate_script(topic: dict, format_type: str) -> dict:
     
     if format_type == "short":
         segment_count = random.choices([4, 5, 6], weights=[15, 65, 20], k=1)[0]
+        footage_block = ""
+        try:  # V8: the storyboard fixes the number and content of lines
+            from pipeline import footage_first as _ff
+            _fplan = _ff.load()
+            if _fplan:
+                segment_count = len(_fplan["shots"])
+                footage_block = _ff.prompt_block(_fplan)
+        except Exception as _ffe:
+            print(f"[Phase2 Script] footage plan unavailable: {_ffe}")
         
         hook_pattern = random.choice(HOOK_PATTERNS)
         hook_formatted = hook_pattern.format(
@@ -169,6 +179,7 @@ def generate_script(topic: dict, format_type: str) -> dict:
         prompt = f"""Write a 22-30 second YouTube Short documentary voice-over script on the topic: "{topic['topic']}".
 Topic angle (short hook from research, rewrite freely): "{topic.get('short_hook', '')}".
 {lang_instruction}
+{footage_block}
 BEAT STRUCTURE ({segment_count} lines, {segment_count * 12}-{segment_count * 15} words total, spoken at ~2.7 words/second; each line hands off to the next, never a list of facts):
 - LINE 1 HOOK (6-10 words): subject + the oddity in the first 4 words. Literal, true, camera-showable. No hype adjectives,
   never a question ("Did you know/Have you ever/What if/Could" are banned). e.g. "A hotter pan makes water last longer."

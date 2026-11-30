@@ -209,7 +209,11 @@ def _hex_bgr_from_ass(ass_color: str, fallback: str = "&H00FFE500&") -> str:
 def generate_captions(audio_files: List[str], script: Dict[str, Any], format_type: str = "short") -> str:
     niche = (script.get("channel") or os.environ.get("CHANNEL_NICHE", "science")).lower()
     preset = get_channel_profile(niche)
-    look = script.get("look") if format_type == "short" else None
+    try:
+        from pipeline.look_engine import ensure_look as _el
+        look = _el(script, script.get("channel") or os.environ.get("CHANNEL_NICHE", "science")) if format_type == "short" else None
+    except Exception:
+        look = script.get("look") if format_type == "short" else None
     if look:
         from pipeline.look_engine import apply_look_to_profile, active_word_tags, idle_word_tags, stat_card_events, mg_styles, hex_to_ass
         preset = apply_look_to_profile(preset, look)

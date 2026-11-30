@@ -138,6 +138,26 @@ def main():
             topic = phase1.select_topic(args.format)
             with open(topic_json_path, "w") as f:
                 json.dump(topic, f, indent=2)
+        # V8 footage-first: a topic is only scripted once real footage of it exists (storyboard first)
+        if args.format == "short" and os.environ.get("FOOTAGE_FIRST", "1") == "1" and not os.path.exists("output/footage_plan.json"):
+            from pipeline import footage_first
+            _tried = []
+            for _att in range(int(os.environ.get("FOOTAGE_TOPIC_TRIES", "3"))):
+                try:
+                    _fp = footage_first.scout(topic)
+                except Exception as _fe:
+                    print(f"[Footage] scout error: {_fe}")
+                    _fp = None
+                if _fp:
+                    break
+                _tried.append(topic.get("topic", ""))
+                _alt = footage_first.pick_alternative_topic(_tried)
+                if not _alt:
+                    break
+                print(f"[Phase 1] Topic rejected (no real footage): '{topic.get('topic', '')[:70]}' -> trying '{_alt['topic'][:70]}'")
+                topic = _alt
+                with open(topic_json_path, "w") as f:
+                    json.dump(topic, f, indent=2)
         
         # Load or generate script
         if args.resume and os.path.exists(script_json_path):
@@ -149,6 +169,11 @@ def main():
             script = phase2.generate_script(topic, args.format)
             with open(script_json_path, "w") as f:
                 json.dump(script, f, indent=2)
+            try:
+                from pipeline import footage_first
+                footage_first.commit(script)
+            except Exception as _ce:
+                print(f"[Footage] commit failed: {_ce}")
         from pipeline.config import CHANNEL_NICHE
         channel_niche = topic.get("niche") or os.environ.get("CHANNEL_NICHE") or CHANNEL_NICHE or "general"
         script["channel"] = channel_niche

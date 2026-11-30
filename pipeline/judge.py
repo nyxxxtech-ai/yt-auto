@@ -459,7 +459,7 @@ Return JSON ONLY:
                 ] + _VM)):
                     url = f"{self.base_url}/models/{seg_model}:generateContent?key={{key}}"
                     try:
-                        cand_resp = _post_with_rotation(url, payload, timeout=25)
+                        cand_resp = _post_with_rotation(url, payload, timeout=60)
                         if cand_resp and cand_resp.status_code == 200:
                             resp = cand_resp
                             break
@@ -477,14 +477,16 @@ Return JSON ONLY:
                     subj = str(data.get("visible_subject", ""))
                     return idx, rel_score, mismatch, slop, critique, subj
                 else:
-                    return idx, 70, False, False, "Vision API unavailable", ""
+                    return idx, None, False, False, "Vision API unavailable", ""
             except Exception as e_seg:
-                return idx, 70, False, False, f"Audit error: {e_seg}", ""
+                return idx, None, False, False, f"Audit error: {e_seg}", ""
 
         with ThreadPoolExecutor(max_workers=min(4, num_segs)) as executor:
             futures = [executor.submit(audit_single_segment, (i, seg)) for i, seg in enumerate(segments)]
             for fut in futures:
                 s_idx, s_rel, s_mis, s_slop, s_crit, s_subj = fut.result()
+                if s_rel is None:  # V8: quota/outage is not a verdict -> no repair loop, the run stops cleanly
+                    raise RuntimeError(f"Judge vision unavailable for seg {s_idx + 1}: {s_crit}")
                 seg_scores[s_idx] = s_rel
                 print(f"[Judge AI | Seg {s_idx+1}] Subj: {s_subj[:40]}... | Score: {s_rel}/100 | Mismatch: {s_mis} | Slop: {s_slop}")
                 if s_rel < 80 or s_mis or s_slop:
@@ -567,7 +569,7 @@ Return JSON ONLY:
                 print(f"[JudgeAI] Key slot {slot} failed during review (status {status or 'unknown'}): {exc}")
                 _FAILED_JUDGE_KEYS.add(api_key)
                 if api_key in _shared_pool._keys:
-                    _shared_pool.mark_failed(api_key, status or 429, transient=False)
+                    _shared_pool.mark_failed(api_key, status or 429, transient=status not in (400, 403))
         print(f"[Judge AI] Gemini Files API review skipped or quota exhausted ({last_error}). Running local video health checks...")
         import subprocess
         try:

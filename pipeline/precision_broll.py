@@ -362,12 +362,16 @@ def _second_shot(pb, winner, ranked, segment_index, w, h, duration, channel, use
     b_out = f"output/broll_{segment_index}_b.mp4"
     used = set(used_urls or ())
     wfp = pb._candidate_fingerprint(winner)
+    tries = 0
     for r in ranked[:4]:
+        if tries >= int(os.environ.get("PRECISION_SHOT_B_TRIES", "1")):
+            break
         if r is winner or r.get("_vscore", 0) < amin or pb._candidate_fingerprint(r) == wfp:
             continue
         if r.get("video_url") in used or pb._candidate_fingerprint(r) in used:
             continue
         tmp = f"output/temp_precision_{segment_index}_b.mp4"
+        tries += 1
         try:
             if not pb._download_video_robust(r["video_url"], tmp, f"{segment_index}_b", candidate_info=r,
                                              query=query, narration=narration, topic=topic):
