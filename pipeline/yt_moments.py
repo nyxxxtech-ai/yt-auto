@@ -278,7 +278,8 @@ def _archive_videos(q: str, n: int = 4) -> list[dict]:
     import requests
     try:
         r = requests.get("https://archive.org/advancedsearch.php", params={
-            "q": f'({q}) AND mediatype:movies AND (licenseurl:*publicdomain* OR licenseurl:*licenses/by/*)',
+            "q": f'({q}) AND mediatype:movies AND (licenseurl:*publicdomain* OR licenseurl:*licenses/by/*) '
+                 f'AND collection:(prelinger OR fedflix OR nasa OR usgovernmentdocuments)',  # curated: uploader PD labels lie
             "fl[]": ["identifier", "title", "licenseurl", "creator"], "rows": n * 2, "output": "json"}, timeout=25)
         out = []
         for d in r.json().get("response", {}).get("docs", [])[: n * 2]:
@@ -322,39 +323,25 @@ def _archive_videos(q: str, n: int = 4) -> list[dict]:
 
 
 def _download_direct(c: dict) -> dict | None:
-    """Download an open-licence video file and probe it (same meta shape as the YouTube path)."""
-    import requests
+    """Open-licence file -> disk (Wikimedia-compliant UA, 429 back-off, byte/time caps) -> probe."""
+    from pipeline import open_sources as osrc
     os.makedirs(CACHE, exist_ok=True)
-    out = os.path.join(CACHE, f"{c['id']}.mp4")
+    out = os.path.join(CACHE, re.sub(r"[^\w.-]", "_", c["id"]) + (".webm" if re.search(r"\.webm($|\?)", c["url"]) else ".mp4"))
+    if not (os.path.exists(out) and os.path.getsize(out) > 100_000) and not osrc.stream_download(c["url"], out):
+        return None
     try:
-        if not os.path.exists(out):
-            with requests.get(c["url"], stream=True, timeout=60,
-                              headers={"User-Agent": "yt-auto-research/1.0 (educational documentary pipeline)"}) as r:
-                r.raise_for_status()
-                _dl0, _got = time.monotonic(), 0
-                with open(out + ".part", "wb") as f:
-                    for ch in r.iter_content(1 << 16):
-                        f.write(ch)
-                        _got += len(ch)
-                        if _got > 160e6 or time.monotonic() - _dl0 > 180:
-                            raise RuntimeError("download exceeded 160MB/180s budget")
-            os.replace(out + ".part", out)
         pj = json.loads(subprocess.check_output(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
                                                  "stream=width,height:format=duration", "-of", "json", out], timeout=60))
-        st = (pj.get("streams") or [{}])[0]
-        meta = {**c, "path": out, "width": int(st.get("width") or 0), "height": int(st.get("height") or 0),
-                "duration": float((pj.get("format") or {}).get("duration") or 0), "channel_url": c.get("page_url", "")}
-        if meta["height"] < 480 or meta["duration"] < 6:
-            return None
-        print(f"[YTMoments] got {c['source']} {meta['width']}x{meta['height']} {meta['duration']:.0f}s '{meta['title'][:50]}' [{c['license'][:30]}]")
-        return meta
-    except Exception as e:
-        print(f"[YTMoments] direct download failed {c.get('id')}: {e}")
-        try:
-            os.remove(out + ".part")
-        except OSError:
-            pass
+    except Exception:
         return None
+    st = (pj.get("streams") or [{}])[0]
+    meta = {**c, "path": out, "width": int(st.get("width") or 0), "height": int(st.get("height") or 0),
+            "duration": float((pj.get("format") or {}).get("duration") or 0), "channel_url": c.get("page_url", "")}
+    meta.pop("preview_frames", None)
+    if meta["height"] < 480 or meta["duration"] < 6:
+        return None
+    print(f"[YTMoments] got {c.get('source')} {meta['width']}x{meta['height']} {meta['duration']:.0f}s '{str(meta.get('title', ''))[:50]}' [{str(c.get('license', ''))[:30]}]")
+    return meta
 
 
 def _keyframes(path: str, duration: float, max_n: int = 20) -> list[tuple[float, bytes]]:
@@ -726,7 +713,8 @@ def clip_for_segment(segment_index, duration: float, out_path: str, w: int, h: i
             json.dump({"source": m.get("source", "YouTube"), "uploader_name": m["uploader"], "uploader_handle": m["uploader"],
                        "channel_url": m.get("channel_url", ""),
                        "video_url": m.get("page_url") or f"https://www.youtube.com/watch?v={m['id']}",
-                       "title": m["title"], "license": m["license"]}, cf)
+                       "title": m["title"], "license": m["license"], "license_url": m.get("license_url", ""),
+                       "attribution": m.get("attribution", ""), "notice": m.get("notice", "")}, cf)
         with open(f"output/broll_{segment_index}_winner.json", "w") as wf:
             json.dump({"matched_query": m["title"], "source": f"{m.get('source', 'YouTube')} (open licence)", "engine": "yt_moments",
                        "tile": ln["tile"], "t": ln["t"], "vscore": ln["score"], "why": ln.get("why"),

@@ -80,24 +80,26 @@ def _gather(topic: dict, subject: str, t0: float) -> list[dict]:
             m.setdefault("source", "YouTube")
             vids.append(m)
     if len(vids) < 4:  # open-licence archives fill the rest (and fully replace YouTube when blocked)
-        alt, seen = [], set()
-        for q in [subject] + queries[1:2]:
-            alt += ym._commons_videos(q, 5) + ym._archive_videos(q, 3)
-        cands = []
-        for c in alt:
-            if c["id"] in seen or ym._BAN.search(c["title"]) or ym._STOCK.search(c["title"]):
-                continue
-            seen.add(c["id"])
-            hits = len(subj_st & ym._stems(c["title"]))
-            if hits:
-                cands.append((hits, c))
-        cands.sort(key=lambda x: -x[0])
-        for _, c in cands:
-            if len(vids) >= 4 or time.monotonic() - t0 > 540:
-                break
-            m = ym._download_direct(c)
-            if m:
-                vids.append(m)
+        try:
+            from pipeline import open_sources as osrc
+            lad = osrc.query_ladder(subject, [])
+            alt = osrc.search_all(subject, queries[:2], niche=os.environ.get("CHANNEL_NICHE", ""), ladder=lad)
+            alt += ym._archive_videos(subject, 3)
+            names = set(subj_st)
+            for x in lad["terms"].get("aliases", [])[:4]:
+                names |= ym._stems(x)
+            alt = [c for c in alt if not ym._BAN.search(c["title"]) and not ym._STOCK.search(c["title"]) and
+                   (names & ym._stems(f"{c['title']} {' '.join(map(str, c.get('tags') or []))}")
+                    or (c.get("source") == "Wikimedia Commons" and lad["commons_cats"]))]
+            print(f"[Footage] open-licence candidates: {len(alt)} ({', '.join(sorted({c.get('source', '?') for c in alt}))})")
+            for c in osrc.prescreen(alt, [subject, f"{subject} close up"], [], keep=6):
+                if len(vids) >= 4 or time.monotonic() - t0 > 540:
+                    break
+                m = ym._download_direct(c)
+                if m:
+                    vids.append(m)
+        except Exception as e:
+            print(f"[Footage] open-source fan-out failed: {e}")
     return vids
 
 
