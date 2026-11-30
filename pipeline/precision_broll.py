@@ -219,7 +219,7 @@ def fetch(query: str, format_type: str, segment_index, duration: float, narratio
         yp = yt_moments.clip_for_segment(segment_index, duration, out_path, w, h)
         if yp:
             # the planner saw ONE keyframe; the cut spans seconds -> verify start/mid/end like any stock clip
-            ok_cut, why_cut = pb._deep_inspect_video_frames(yp, query=query, narration=narration, topic=topic)
+            ok_cut, why_cut = pb._deep_inspect_video_frames(yp, query=query, narration=narration, topic=topic, trusted=True)
             if not ok_cut:
                 print(f"[YTMoments] Segment {segment_index} cut rejected by frame inspection: {why_cut}")
                 # drop the rejected clip AND its credit/winner sidecars (else the description credits a clip we never used)

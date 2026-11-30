@@ -21,7 +21,9 @@ def build(script: dict | None = None, topic: dict | None = None) -> dict:
     with _LOCK:
         if os.path.exists(PATH):
             try:
-                return json.load(open(PATH))
+                cached = json.load(open(PATH))
+                if cached:
+                    return cached
             except Exception:
                 pass
         plan = {}
@@ -47,10 +49,20 @@ For EACH line describe the single shot that should be on screen while it is spok
 - Vary framing across lines (wide / close-up / macro / slow motion) so consecutive shots differ.
 Return JSON: {{"shots":[{{"line":0,"shows":"<=22 words literal description","must":["1-3 objects that MUST be visible"],"query":"2-4 word stock search"}}]}}"""
             from pipeline.gemini import GeminiClient
-            txt = GeminiClient().generate_text(prompt, temperature=0.3, max_tokens=2048)
-            i0 = txt.find("{")
-            obj, _ = json.JSONDecoder().raw_decode(txt[i0:]) if i0 >= 0 else ({}, 0)
-            for sh in (obj.get("shots") or []) if isinstance(obj, dict) else []:
+            shots_raw = []
+            for attempt in range(2):  # V7.5.1: retry once; thinking models need a large output budget
+                txt = GeminiClient().generate_text(prompt, temperature=0.3 + 0.2 * attempt, max_tokens=8192)
+                i0 = min([k for k in (txt.find("{"), txt.find("[")) if k >= 0] or [-1])
+                try:
+                    obj, _ = json.JSONDecoder().raw_decode(txt[i0:]) if i0 >= 0 else ({}, 0)
+                except ValueError:
+                    obj = {}
+                shots_raw = obj.get("shots") if isinstance(obj, dict) else obj if isinstance(obj, list) else []
+                if shots_raw:
+                    break
+            for sh in shots_raw or []:
+                if not isinstance(sh, dict):
+                    continue
                 try:
                     li = int(sh.get("line"))
                 except (TypeError, ValueError):
@@ -70,6 +82,8 @@ Return JSON: {{"shots":[{{"line":0,"shows":"<=22 words literal description","mus
             plan = {}
         try:
             os.makedirs("output", exist_ok=True)
+            if not plan:
+                return plan  # never cache a failed plan: the next segment retries
             with open(PATH + ".tmp", "w") as f:
                 json.dump(plan, f)
             os.replace(PATH + ".tmp", PATH)

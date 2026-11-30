@@ -10,6 +10,18 @@ from pipeline.config import (
 
 import re as _re
 
+
+_EXHAUSTED_MODELS: set = set()
+
+
+def _reply_text(js: dict) -> str:
+    """Join all non-thought text parts (thinking models may put a thought part first)."""
+    try:
+        parts = js["candidates"][0]["content"].get("parts", [])
+    except (KeyError, IndexError, TypeError):
+        return ""
+    return "".join(p.get("text", "") for p in parts if isinstance(p, dict) and not p.get("thought")).strip()
+
 def _clean_json_output(raw: str) -> str:
     """Strip markdown fences and sanitize control chars from Gemini JSON output."""
     t = raw.strip()
@@ -556,11 +568,16 @@ class GeminiClient:
         # Deduplicate preserving order
         models_to_try = list(dict.fromkeys(models_to_try))
 
-        for m in models_to_try:
+        # V7.5.1: a model whose daily quota is gone on every key is skipped for the rest of this process
+        # (each doomed attempt used to burn the whole key rotation before the cascade moved on).
+        _live = [m for m in models_to_try if m not in _EXHAUSTED_MODELS] or models_to_try
+        for m in _live:
             try:
                 url = f"{GEMINI_API_BASE}/models/{m}:generateContent?key={{key}}"
                 resp = self._post(url, payload)
-                text = resp.json()["candidates"][0]["content"]["parts"][0]["text"].strip()
+                text = _reply_text(resp.json())
+                if not text:
+                    raise RuntimeError("empty reply (thinking budget consumed output)")
                 return _clean_json_output(text)
             except Exception as e:
                 # If grounding failed due to quota/tool mismatch, strip tools and retry model directly
@@ -572,10 +589,13 @@ class GeminiClient:
                     }
                     try:
                         resp = self._post(url, fallback_payload)
-                        text = resp.json()["candidates"][0]["content"]["parts"][0]["text"].strip()
-                        return _clean_json_output(text)
+                        text = _reply_text(resp.json())
+                        if text:
+                            return _clean_json_output(text)
                     except Exception as e2:
                         e = e2
+                if "all keys exhausted" in str(e):
+                    _EXHAUSTED_MODELS.add(m)
                 print(f"[GeminiClient] Model {m} failed: {e}. Trying fallback model...")
                 continue
         raise RuntimeError("All Gemini models exhausted across all key slots.")

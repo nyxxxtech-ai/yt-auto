@@ -2916,6 +2916,7 @@ def _deep_inspect_video_frames(
     query: str = "",
     narration: str = "",
     topic: str = "",
+    trusted: bool = False,
 ) -> tuple[bool, str]:
     """
     Extracts frames across candidate video and performs deep frame-by-frame verification:
@@ -3001,7 +3002,7 @@ def _deep_inspect_video_frames(
                 _edges = (np.abs(np.diff(_g, axis=1))[:-1, :] + np.abs(np.diff(_g, axis=0))[:, :-1]) > 30
                 try:
                     from pipeline.vision_match import is_dark_subject as _ids
-                    _dark_ok = _ids(f"{topic} {narration} {query}")
+                    _dark_ok = trusted or _ids(f"{topic} {narration} {query}")
                 except Exception:
                     _dark_ok = False
                 if (std_lum < 3.0 or mean_lum < 6.0) if _dark_ok else (float(_edges.mean()) < 0.006 or std_lum < 3.0):
@@ -3022,7 +3023,7 @@ def _deep_inspect_video_frames(
             ))
             p10, p90 = float(np.percentile(gray, 10)), float(np.percentile(gray, 90))
             contrast = p90 - p10
-            if is_wildlife and contrast < 40.0 and mean_lum < 80.0:
+            if not trusted and is_wildlife and contrast < 40.0 and mean_lum < 80.0:
                 return False, f"Murky low-contrast empty frame at t={ts:.2f}s (contrast={contrast:.1f}, mean={mean_lum:.1f}) for wildlife topic"
 
             with open(frame_file, "rb") as fh:
@@ -3031,7 +3032,7 @@ def _deep_inspect_video_frames(
         # 2. Fast NumPy heuristic check BEFORE slow OCR (avoids tesseract on rejected bars/walls/blur)
         try:
             from pipeline.vision_match import _heuristic_frame_check
-            h_ok, h_reason = _heuristic_frame_check(frame_bytes_list, topic=topic, narration=narration, query=query)
+            h_ok, h_reason = _heuristic_frame_check(frame_bytes_list, topic=topic, narration=narration, query=query, trusted=trusted)
             if not h_ok:
                 return False, h_reason
         except Exception:

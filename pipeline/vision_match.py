@@ -30,7 +30,7 @@ def is_dark_subject(text: str) -> bool:
     return bool(DARK_SUBJECT_RE.search(text or ""))
 
 
-def _heuristic_frame_check(frames: list[bytes], topic: str = "", narration: str = "", query: str = "") -> tuple[bool, str]:
+def _heuristic_frame_check(frames: list[bytes], topic: str = "", narration: str = "", query: str = "", trusted: bool = False) -> tuple[bool, str]:
     """
     Performs fast local PIL/NumPy heuristic check on frame bytes:
     - Rejects pure black screens
@@ -41,7 +41,7 @@ def _heuristic_frame_check(frames: list[bytes], topic: str = "", narration: str 
         import re as _re
         import numpy as np
         combined_text = f"{topic} {narration} {query}".lower()
-        dark_ok = is_dark_subject(combined_text)
+        dark_ok = trusted or is_dark_subject(combined_text)  # trusted = vision already chose this exact moment
         is_wildlife = bool(_re.search(
             r"\b(?:rat|rodent|beetle|ant|ants|snake|worm|shark|squid|spider|bird|fish|animal|mammal|predator|insect|frog|elephant|hyena|creature|organism)\b",
             combined_text,
@@ -118,9 +118,9 @@ def _heuristic_frame_check(frames: list[bytes], topic: str = "", narration: str 
                 dark_frac = float(np.mean(arr < 36))
                 if not dark_ok and dark_frac > 0.66 and float(lap) < 5.0 and mean_lum < 60.0:
                     return False, f"Heuristic reject: Dark out-of-focus sludge in frame {idx} (dark={dark_frac:.2f}, lap={lap:.2f})"
-                if float(lap) < (0.7 if dark_ok else 2.2):
+                if float(lap) < ((1.0 if trusted else 0.7) if dark_ok else 2.2):
                     return False, f"Heuristic reject: Severely blurry/low-detail frame {idx} (lap={lap:.2f})"
-            if is_wildlife and contrast < 40.0 and mean_lum < 80.0:
+            if not trusted and is_wildlife and contrast < 40.0 and mean_lum < 80.0:
                 return False, f"Heuristic reject: Murky low-contrast empty frame {idx} (contrast={contrast:.1f}) for wildlife topic"
 
         return True, "Passed local heuristic sanity check"
