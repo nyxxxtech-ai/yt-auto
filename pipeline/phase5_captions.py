@@ -216,7 +216,7 @@ def generate_captions(audio_files: List[str], script: Dict[str, Any], format_typ
         print(f"[Captions] V6 look: palette={look['palette']['id']} caption_style={cap_style}")
 
     font_name = resolve_installed_font(preset.get("subtitle_fonts", ["Bebas Neue"]))
-    font_size_short = 98
+    font_size_short = 108  # V6: larger for phone legibility
     if "cinzel" in font_name.lower():
         font_size_short = 92
     elif "barlow" in font_name.lower():
@@ -226,7 +226,8 @@ def generate_captions(audio_files: List[str], script: Dict[str, Any], format_typ
         play_res_x = 1080
         play_res_y = 1920
         font_size = font_size_short
-        margin_v = max(500, int(preset.get("margin_v", 500)))
+        # V6: caption centre at y~1220 keeps it clear of the Shorts title/channel/actions UI
+        margin_v = max(700, int(preset.get("margin_v", 700)))
         max_chunk_words = 2
         max_chunk_chars = 14
         callout_y = 265
@@ -360,7 +361,7 @@ def generate_captions(audio_files: List[str], script: Dict[str, Any], format_typ
         if cur_chunk:
             chunks.append(cur_chunk)
 
-        for chunk in chunks:
+        for ch_i, chunk in enumerate(chunks):
             raw_phrase = " ".join(item["word"].upper() for item in chunk)
             eff_fs = _fit_font_size(raw_phrase, font_size, max_chars=max_chunk_chars)
             fs_tag = f"\\fs{eff_fs}" if eff_fs != font_size else ""
@@ -368,7 +369,16 @@ def generate_captions(audio_files: List[str], script: Dict[str, Any], format_typ
 
             for act_idx, act_word in enumerate(chunk):
                 start_t = max(act_word["start"], prev_event_end)
-                end_t = max(act_word["end"], start_t + 0.14)
+                # V6 FIX: hold each word until the NEXT word starts (gaps between words used to blank the
+                # caption ~60% of frames = visible flicker). Long pauses (>0.6s) still release after 0.2s.
+                if act_idx + 1 < len(chunk):
+                    nxt = chunk[act_idx + 1]["start"]
+                elif ch_i + 1 < len(chunks) and chunks[ch_i + 1]:
+                    nxt = chunks[ch_i + 1][0]["start"]
+                else:
+                    nxt = act_word["end"] + 0.25
+                gap = nxt - act_word["end"]
+                end_t = max(start_t + 0.14, nxt if gap < 0.6 else act_word["end"] + 0.2)
                 prev_event_end = end_t
 
                 dur_ms = int((end_t - start_t) * 1000)
@@ -439,15 +449,14 @@ def generate_captions(audio_files: List[str], script: Dict[str, Any], format_typ
         f"Dialogue: 1,{fmt_time(0.0)},{fmt_time(total_dur)},Bar,,0,0,0,,"
         f"{{\\an7\\pos({bar_x0},{bar_y})\\p1\\c&H00FFFFFF&\\alpha&HC8&}}m 0 0 l {bar_max_w} 0 {bar_max_w} 6 0 6{{\\p0}}"
     )
-    steps = 30
-    for s_i in range(steps):
-        t0 = total_dur * (s_i / steps)
-        t1 = total_dur * ((s_i + 1) / steps)
-        bar_w = max(8, int(bar_max_w * ((s_i + 1) / steps)))
-        ass_events.append(
-            f"Dialogue: 2,{fmt_time(t0)},{fmt_time(t1)},Bar,,0,0,0,,"
-            f"{{\\an7\\pos({bar_x0},{bar_y})\\p1\\c{accent_bar_c}\\alpha&H20&}}m 0 0 l {bar_w} 0 {bar_w} 6 0 6{{\\p0}}"
-        )
+    # V6: one continuously growing bar (animated \\clip) instead of 30 visible 1.2s jumps
+    dur_ms_total = int(total_dur * 1000)
+    ass_events.append(
+        f"Dialogue: 2,{fmt_time(0.0)},{fmt_time(total_dur)},Bar,,0,0,0,,"
+        f"{{\\an7\\pos({bar_x0},{bar_y})\\p1\\c{accent_bar_c}\\alpha&H20&"
+        f"\\clip({bar_x0},{bar_y - 2},{bar_x0},{bar_y + 8})\\t(0,{dur_ms_total},\\clip({bar_x0},{bar_y - 2},{bar_x0 + bar_max_w},{bar_y + 8}))}}"
+        f"m 0 0 l {bar_max_w} 0 {bar_max_w} 6 0 6{{\\p0}}"
+    )
 
     outline_color = preset.get("outline_color", "&H00100505&")
     shadow_color = preset.get("shadow_color", "&H80000000&")

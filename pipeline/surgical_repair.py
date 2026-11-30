@@ -193,7 +193,7 @@ def _apply_donor_frame_fallback(
                                 frame_extracted = True
                                 break
             # Generate crisp 2.5D print-lift Shot B companion from the verified photo
-            if frame_extracted and os.path.exists(donor_frame):
+            if frame_extracted and os.path.exists(donor_frame) and os.environ.get("ALLOW_PRINT_LIFT", "0") == "1":
                 try:
                     _accent = "#E5483B"
                     try:

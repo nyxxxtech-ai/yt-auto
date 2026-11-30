@@ -202,8 +202,9 @@ def _build_motion_vf(
     Optionally adds 2-frame (0.066s) subtle optical brightness pulse at segment cut onset.
     """
     # Organic low-CPU temporal film grain across all documentary niches (higher grit on history/mystery)
-    grain_s = 7 if chan_niche in ("history", "mystery") else 4
-    grain_filter = f",noise=alls={grain_s}:allf=t+u"
+    # V6.1: luma-only grain (chroma speckle cost +53% bitrate and turns to mush after YouTube re-encode)
+    grain_s = 4 if chan_niche in ("history", "mystery") else 3
+    grain_filter = f",noise=c0s={grain_s}:c0f=t+u"
     yuv_grade = _to_yuv_grade(color_curves)
     # Smooth 16-band micro-stepped caption scrim in pure YUV C (<1.3% opacity step = zero striping, zero PNG overhead)
     if h > w:
@@ -222,7 +223,9 @@ def _build_motion_vf(
         scrim = "," + ",".join(bands)
     else:
         scrim = ""
-    pulse = ",eq=brightness=0.11:enable='lt(t,0.066)'" if optical_pulse else ""
+    # V6.1: the old 2-frame brightness flash fired on almost every cut (cheap). Now only the reveal
+    # cut gets a transition, and it is a zoom-punch (scale eval=frame, ease-out over 0.28s) below.
+    pulse = ""
     grade_tail = f"{yuv_grade},unsharp=3:3:0.38:3:3:0.0{grain_filter},vignette=angle={min(0.45, vignette_angle):.2f}{scrim}{pulse},fps=30,setsar=1,format=yuv420p{drawtext_chain}"
     if is_preframed and not punch_in:
         return f"scale=trunc({w}/2)*2:trunc({h}/2)*2:force_original_aspect_ratio=increase,crop={w}:{h},{grade_tail}"
@@ -257,9 +260,15 @@ def _build_motion_vf(
         ),
     }
     x_expr, y_expr = motion_table[motion_idx % 5]
+    if optical_pulse:
+        z = "(1+0.16*pow(max(0,1-t/0.28),3))"
+        scale_part = (f"scale=w='trunc({w}*{scale_mul}*{z}/2)*2':h='trunc({h}*{scale_mul}*{z}/2)*2'"
+                      f":force_original_aspect_ratio=increase:eval=frame,")
+    else:
+        scale_part = f"scale=trunc({w}*{scale_mul}/2)*2:trunc({h}*{scale_mul}/2)*2:force_original_aspect_ratio=increase,"
     return (
-        f"scale=trunc({w}*{scale_mul}/2)*2:trunc({h}*{scale_mul}/2)*2:force_original_aspect_ratio=increase,"
-        f"crop={w}:{h}:'{x_expr}':'{y_expr}',"
+        scale_part +
+        f"crop={w}:{h}:'{x_expr}':'{y_expr}':exact=1,"
         f"{grade_tail}"
     )
 
@@ -423,7 +432,7 @@ def assemble_video(broll_files: list[str], tts_files: list[str], captions_ass: s
                 "seg_idx": i, "sub": "a", "src": broll_path, "logical_dur": dur_a,
                 "ss_offset": ss_offset, "motion": motion_a, "drawtext": drawtext_chain,
                 "preframed": bool(is_synthetic_still and os.path.abspath(broll_path) == os.path.abspath(f"output/broll_{i}.mp4")),
-                "is_img": False, "pulse": (i > 0),
+                "is_img": False, "pulse": (i == 2),
             })
             clip_specs.append({
                 "seg_idx": i, "sub": "b", "src": b_src_actual, "logical_dur": dur_b,
@@ -443,7 +452,7 @@ def assemble_video(broll_files: list[str], tts_files: list[str], captions_ass: s
                 "seg_idx": i, "sub": "a", "src": broll_path, "logical_dur": dur_a,
                 "ss_offset": ss_offset, "motion": motion_a, "drawtext": drawtext_chain,
                 "preframed": bool(is_synthetic_still and os.path.abspath(broll_path) == os.path.abspath(f"output/broll_{i}.mp4")),
-                "is_img": False, "pulse": (i > 0),
+                "is_img": False, "pulse": (i == 2),
             })
             clip_specs.append({
                 "seg_idx": i, "sub": "b", "src": b_src_actual, "logical_dur": dur_b,
@@ -459,7 +468,7 @@ def assemble_video(broll_files: list[str], tts_files: list[str], captions_ass: s
                 "seg_idx": i, "sub": "a", "src": broll_path, "logical_dur": dur_a,
                 "ss_offset": ss_offset, "motion": motion_a, "drawtext": drawtext_chain,
                 "preframed": bool(is_synthetic_still and os.path.abspath(broll_path) == os.path.abspath(f"output/broll_{i}.mp4")),
-                "punch": False, "is_img": False, "pulse": (i > 0),
+                "punch": False, "is_img": False, "pulse": (i == 2),
             })
             clip_specs.append({
                 "seg_idx": i, "sub": "b", "src": broll_path, "logical_dur": dur_b,
@@ -472,7 +481,7 @@ def assemble_video(broll_files: list[str], tts_files: list[str], captions_ass: s
                 "seg_idx": i, "sub": "0", "src": broll_path, "logical_dur": duration,
                 "ss_offset": ss_offset, "motion": motion_a, "drawtext": drawtext_chain,
                 "preframed": bool(is_synthetic_still and os.path.abspath(broll_path) == os.path.abspath(f"output/broll_{i}.mp4")),
-                "punch": False, "is_img": False, "pulse": (i > 0),
+                "punch": False, "is_img": False, "pulse": (i == 2),
             })
 
     # V5 Fast Direct-Concat Architecture: zero-CPU concat demuxer eliminates multi-batch xfade H.264 re-encodes
@@ -618,13 +627,23 @@ def assemble_video(broll_files: list[str], tts_files: list[str], captions_ass: s
         for t_seg, seg in zip(seg_starts, segments)
         if str(seg.get("sfx_cue") or "").strip()
     ]
-    sfx_track_path = create_sfx_track(
-        boundary_times,
-        total_tts_duration,
-        topic=script.get("topic", ""),
-        callout_times=callout_times,
-        sfx_cues=sfx_cues,
-    )
+    sfx_track_path = None
+    if os.environ.get("SFX_V6", "1") == "1":
+        try:
+            from pipeline.sfx import create_sfx_track_v6
+            # same selection rule as phase5 kinetic stat cards: segments i>0 with a callout, max 2
+            card_segs = [i for i, sg in enumerate(segments) if i > 0 and str(sg.get("callout") or "").strip() and durations[i] >= 2.0][:2]
+            sfx_track_path = create_sfx_track_v6(seg_starts, durations, total_tts_duration, card_segments=card_segs)
+        except Exception as sfx_err:
+            print(f"[SFX v6] falling back to legacy SFX: {sfx_err}")
+    if not sfx_track_path:
+        sfx_track_path = create_sfx_track(
+            boundary_times,
+            total_tts_duration,
+            topic=script.get("topic", ""),
+            callout_times=callout_times,
+            sfx_cues=sfx_cues,
+        )
 
     # Step 3c: Pre-render lightweight localized PNG stamps + archival source pills (NO full-screen RGBA overhead!)
     overlay_specs: list[dict] = []
@@ -652,8 +671,8 @@ def assemble_video(broll_files: list[str], tts_files: list[str], captions_ass: s
                 overlay_specs.append({
                     "path": hook_png,
                     "x": "(W-w)/2",
-                    "y": "148+18*(1-min(1,t/0.18))",
-                    "enable": "between(t,0.0,2.20)",
+                    "y": "400+18*(1-min(1,t/0.18))",
+                    "enable": "between(t,0.0,2.50)",
                 })
 
         # Add compact archival provenance pills inside safe frame above callouts (skip Seg 0 on Shorts & YouTube-credited clips)
@@ -724,7 +743,8 @@ def assemble_video(broll_files: list[str], tts_files: list[str], captions_ass: s
         "attack": 20, "release": 380, "ratio": 3.5, "threshold": 0.08, "music_vol": 0.13, "sfx_vol": 0.22
     })
     # Prioritize crystal-clear narration legibility: cap SFX & music so background never buries voice
-    duck["sfx_vol"] = min(0.24, max(0.16, float(duck.get("sfx_vol", 0.22))))
+    # V6.1: SFX now arrive peak-normalised (-8..-16 dBFS) from the sparse v6 engine, so the bus runs hotter
+    duck["sfx_vol"] = 0.9 if os.environ.get("SFX_V6", "1") == "1" else min(0.24, max(0.16, float(duck.get("sfx_vol", 0.22))))
     duck["music_vol"] = min(0.14, float(duck.get("music_vol", 0.13)))
     meta = chan_profile.get("container_metadata", {})
     artist = meta.get("artist", "Axiom Lab Studios / Science & Frontier Tech")
@@ -748,7 +768,7 @@ def assemble_video(broll_files: list[str], tts_files: list[str], captions_ass: s
         return (
             f"[{tts_idx}:a]highpass=f=85,volume=1.65,asplit=2[tts1][tts2];"
             f"[{mus_idx}:a]volume={duck['music_vol']},firequalizer=gain_entry='entry(250,0);entry(1000,-7);entry(2800,-8);entry(5000,-3)',aloop=loop=-1:size=2147483647[music_loop];"
-            f"[{sfx_idx}:a]lowpass=f=7500,volume={duck['sfx_vol']}[sfx];"
+            f"[{sfx_idx}:a]highpass=f=60,volume={duck['sfx_vol']}[sfx];"
             f"[music_loop][tts1]sidechaincompress=threshold={thr_v}:ratio={rat_v}:attack={att_ms}:release={rel_ms}{drop_filter}[music_ducked];"
             f"[tts2][music_ducked][sfx]amix=inputs=3:duration=first:normalize=0,loudnorm=I=-14.0:TP=-1.0:LRA=6[audio_final]"
         )

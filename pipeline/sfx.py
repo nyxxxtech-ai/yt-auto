@@ -5,6 +5,7 @@ Uses Freesound API with synthetic fallbacks.
 
 All audio at 44100 Hz, mono, int16.
 """
+import json
 import os
 import random
 import wave
@@ -465,3 +466,97 @@ def create_sfx_track(
     print("[SFX] Pre-cut Foley, callout snaps & narrative cues track created.")
     return out_path
 
+
+
+# ── V6.1 sound design: audited CC0 library, peak-aligned, sparse and motivated ──────────────
+# Critic finding: the old cache was mislabelled ("whoosh" = sub-bass hums / game sounds, "boom" =
+# cartoon pop at t=0 on every video, "twist" = xylophone) and ~10 SFX fired per 36s via tanh clipping.
+SFX_V6_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "assets", "sfx_v6")
+
+
+def _v6_library() -> dict:
+    lib: dict = {}
+    try:
+        with open(os.path.join(SFX_V6_DIR, "manifest.json"), "r") as mf:
+            for m in json.load(mf):
+                p = os.path.join(SFX_V6_DIR, m["file"])
+                if os.path.exists(p):
+                    lib.setdefault(m["category"], []).append(dict(m, path=p))
+    except Exception as e:
+        print(f"[SFX v6] manifest unavailable: {e}")
+    return lib
+
+
+def create_sfx_track_v6(seg_starts: list, seg_durations: list, total_duration: float,
+                        card_segments: list | None = None, sample_rate: int = 44100) -> str:
+    """At most ~5 motivated events: whooshes on segment cuts (peak on the cut), riser->impact into
+    the reveal (segment 3), tick + low hit on kinetic stat cards. Linear peak normalisation."""
+    lib = _v6_library()
+    if not lib.get("whoosh"):
+        raise RuntimeError("SFX v6 library missing")
+    total = int(total_duration * sample_rate) + sample_rate
+    track = np.zeros(total, dtype=np.float64)
+    used: set = set()
+
+    def pick(cat):
+        pool = [m for m in lib.get(cat, []) if m["file"] not in used] or lib.get(cat, [])
+        if not pool:
+            return None
+        m = random.choice(pool)
+        used.add(m["file"])
+        return m
+
+    def place(m, t_peak: float, gain_db: float):
+        if not m:
+            return
+        try:
+            sig = _read_wav_file(m["path"]).astype(np.float64) / 32767.0
+        except Exception:
+            return
+        pk = float(np.max(np.abs(sig))) + 1e-9
+        sig = sig / pk * (10 ** (gain_db / 20.0))          # linear: peak -> gain_db dBFS, no clipping
+        start = int((t_peak - m.get("peak_ms", 0) / 1000.0) * sample_rate)
+        if start < 0:
+            sig = sig[-start:]
+            start = 0
+        end = min(total, start + len(sig))
+        if end > start:
+            track[start:end] += sig[: end - start]
+
+    events = 0
+    reveal_t = seg_starts[2] if len(seg_starts) >= 4 else None
+    # 1) Whooshes on segment cuts (skip the reveal cut; it gets riser+impact). Max 3.
+    for t_cut in seg_starts[1:]:
+        if reveal_t is not None and abs(t_cut - reveal_t) < 0.05:
+            continue
+        if events >= 3:
+            break
+        place(pick("whoosh"), t_cut, -9.0)
+        events += 1
+    # 2) Riser that peaks on the reveal cut, impact landing on it.
+    if reveal_t is not None and reveal_t > 1.5:
+        place(pick("riser"), reveal_t - 0.02, -14.0)
+        place(pick("impact"), reveal_t, -8.0)
+    # 3) Stat cards (same timing as phase5 stat_card_events: t_in = seg+0.25, count-up then lands)
+    for si in (card_segments or [])[:2]:
+        if si >= len(seg_starts):
+            continue
+        t_in = seg_starts[si] + 0.25
+        t1 = seg_starts[si] + min(seg_durations[si] - 0.15, 2.7)
+        t_land = t_in + 0.12 + min(0.6, (t1 - t_in) * 0.35)
+        place(pick("tick"), t_in, -16.0)
+        if reveal_t is None or abs(t_land - reveal_t) > 1.0:
+            place(pick("impact"), t_land, -15.0)
+
+    peak = float(np.max(np.abs(track))) or 1.0
+    if peak > 0.89:
+        track *= 0.89 / peak
+    out_path = "output/sfx_track.wav"
+    with wave.open(out_path, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sample_rate)
+        wf.writeframes((track[: int(total_duration * sample_rate)] * 32767).astype(np.int16).tobytes())
+    print(f"[SFX v6] {events} cut whoosh(es), reveal riser+impact={'yes' if reveal_t else 'no'}, "
+          f"{len(card_segments or [])} card cue(s); files: {sorted(used)}")
+    return out_path

@@ -259,7 +259,11 @@ def mg_styles(font_name: str, look: dict) -> list[str]:
 def eased_offset(duration: float, span_px: float, phase: float = 0.0) -> str:
     """FFmpeg crop-expression term: smoothstep ease-in-out travel of `span_px` across the shot,
     plus a sub-pixel organic drift (two incommensurate sines) so moves never look robotic."""
+    # V6.1: ease-OUT (motion already moving at the cut, settling at the end) instead of smoothstep,
+    # which started every shot at zero velocity; sine "drift" removed — on yuv420 crop it quantised
+    # into 2px jitter (critic measured stair-stepping). Span widened so moves read as deliberate.
     d = max(0.5, float(duration))
     p = f"min(1,max(0,t/{d:.3f}))"
-    ease = f"({p}*{p}*(3-2*{p}))"
-    return f"(({ease}-0.5)*{span_px:.1f}+2.2*sin(t*1.31+{phase:.2f})+1.4*sin(t*2.07+{phase * 1.7:.2f}))"
+    ease = f"(1-pow(1-{p},2))"
+    span = max(float(span_px), 45.0 * d)
+    return f"(({ease}-0.5)*{span:.1f})"

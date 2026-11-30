@@ -3157,6 +3157,10 @@ def _maybe_extract_shot_b(
         # Save 2.5D archival cutout / detail punch-in source output/broll_{i}_b_src.jpg (zero double-encode)
         if os.path.exists(primary_video_path) and os.path.getsize(primary_video_path) > 10_000:
             try:
+                # V6.1: picture-in-picture "print lift" over a blurred copy reads as slop -> opt-in only;
+                # default falls through to a full-bleed punch-in crop of the still (moved by the camera pass).
+                if os.environ.get("ALLOW_PRINT_LIFT", "0") != "1":
+                    raise RuntimeError("print lift disabled")
                 from pipeline.editorial_overlays import render_archival_print_lift
                 from pipeline.config import get_channel_profile
                 accent_hex = get_channel_profile(channel).get("badge_border", "#00E5FF")

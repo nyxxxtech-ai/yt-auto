@@ -209,7 +209,7 @@ def render_hook_stamp(
         return ImageFont.load_default()
 
     f_badge = _f(font_sub_path, 28)
-    fs_hook = 48
+    fs_hook = 92  # V6: the most important text on screen; was 48px
     tmp = Image.new("RGBA", (920, 200), (0, 0, 0, 0))
     td = ImageDraw.Draw(tmp)
     while fs_hook > 30 and hook_clean:
@@ -458,7 +458,7 @@ def render_archival_print_lift(
             canvas.paste(fg, (px, py))
 
             # Subtle small archival caption tag below cutout corner
-            clean_k = re.sub(r"[^\x20-\x7E]", "", str(kicker or "DETAIL VIEW")).strip().upper()[:24]
+            clean_k = re.sub(r"[^\x20-\x7E]", "", str("DETAIL VIEW" if kicker is None else kicker)).strip().upper()[:24]
             if clean_k:
                 f_p = _resolve_font_file(fonts)
                 try:
