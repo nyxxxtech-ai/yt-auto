@@ -80,7 +80,7 @@ def generate_script(topic: dict, format_type: str) -> dict:
             core_subj = " ".join(sub_words[:3]).strip() if sub_words else "documentary science"
 
         prompt = f"""Generate an extremely viral, high-retention 25-35 second YouTube Short educational script on the topic: "{topic['topic']}".
-Use the following hook concept as your core theme: "{hook_formatted}" (short hook: "{topic.get('short_hook', '')}").
+Topic angle (short hook from research, rewrite freely): "{topic.get('short_hook', '')}".
 {lang_instruction}
 DOPAMINE ADDICTION LOOP ARCHITECTURE (MANDATORY CASINO-GRADE RETENTION SYSTEM):
 Every script must strictly follow the 4-stage Dopamine Addiction Loop psychology to eliminate mid-video drop-off and maximize re-loops:
@@ -90,7 +90,7 @@ STAGE 1: THE STAKES & IMMEDIATE PERIL (SEGMENT 1 - 0.0s to 6.0s):
 - Stakes Formula: [Concrete Named Entity / Character] + [Massive Peril / Catastrophe / Something at Risk] + [Urgency / Present Tense].
 - 8 to 12 words. High-energy declarative statement in the present tense with active verbs.
 - ABSOLUTELY FORBIDDEN: NEVER open with rhetorical questions (NO "Could...", "Have you ever wondered...", "What if...", "Did you know..."), passive throat-clearing, or reading the title.
-- Start directly with the jaw-dropping physical fact: e.g. "Microscopic machines are tearing apart toxic plastic right now." or "Every mega-dam on Earth is fighting a silent, catastrophic enemy."
+- Start directly with the jaw-dropping physical fact: e.g. "A hotter pan makes water last longer." or "Glass this strong shatters from one tail flick." (subject + oddity in the first 4 words; no hype adjectives)
 
 STAGE 2: THE BIG QUESTION & CURIOSITY LOCK (SEGMENT 2 - 6.0s to 12.0s):
 - Stakes make them care; The Big Question locks them in.
@@ -165,10 +165,10 @@ COMPANION LAYER - NICHE & FORMAT UPGRADE (SHORT):
 
 You MUST return your response ONLY as a raw JSON object with no markdown syntax. The JSON structure MUST be exactly like this:
 {{
-  "title": "A catchy title under 40 chars, starting with a hook word/number and containing one emoji",
+  "title": "Plain working title, 22-42 chars, subject noun first, no emoji (a title tournament replaces it)",
   "voiceover_plan": "A 2-3 sentence internal plan detailing the emotional arc of the voiceover. How should the narrator sound? Think step-by-step to plan the performance before writing.",
   "vocal_tone": "Select the single best vocal delivery style for this topic. Choose EXACTLY ONE from this list: 'dramatic_whisper', 'suspenseful_mystery', 'energetic_storytelling', 'deep_curiosity', 'bold_authority', 'warm_storyteller', 'dark_revelation', 'playful_wit'. Match the tone to the emotional core of the topic.",
-  "description": "restate the short hook sentence\\nFast. Accurate. Mind-blowing.\\n📲 Follow our socials & links -> {BEACONS_LINK}\\n\\n#science #didyouknow #facts",
+  "description": "one plain sentence saying what the viewer sees and learns\\n📲 Follow our socials & links -> {BEACONS_LINK}\\n\\n#science #physics #shorts",
   "tags": ["8 to 12 relevant tags under 500 characters total"],
   "category_id": "27",
   "segments": [
@@ -399,7 +399,7 @@ You MUST return your response ONLY as a raw JSON object with no markdown syntax.
 
         if niche == "engineering":
             script = {
-                "title": f"🏗️ Inside {entity_name[:32]}",
+                "title": f"{entity_name[:40]}",
                 "voiceover_plan": "Deliver fast-paced, high-stakes engineering narration with intense curiosity.",
                 "vocal_tone": "deep_curiosity",
                 "description": f"The impossible engineering behind {entity_name}.\n\nMassive scale. Extreme physics.\n\n#engineering #megaprojects #construction",
@@ -439,7 +439,7 @@ You MUST return your response ONLY as a raw JSON object with no markdown syntax.
             }
         elif niche == "nature":
             script = {
-                "title": f"🌊 Secret of {entity_name[:32]}",
+                "title": f"{entity_name[:40]}",
                 "voiceover_plan": "Deliver intense, suspenseful wildlife narration with sudden expectation subversion.",
                 "vocal_tone": "deep_curiosity",
                 "description": f"The shocking survival adaptation of {entity_name}.\n\nWild biology in extreme habitats.\n\n#nature #wildlife #ocean",
@@ -479,7 +479,7 @@ You MUST return your response ONLY as a raw JSON object with no markdown syntax.
             }
         elif niche == "history":
             script = {
-                "title": f"⚔️ Tactical Secret of {entity_name[:32]}",
+                "title": f"{entity_name[:40]}",
                 "voiceover_plan": "Deliver dramatic, high-tension battlefield storytelling.",
                 "vocal_tone": "deep_curiosity",
                 "description": f"The battlefield strategy that changed world history: {entity_name}.\n\n#history #warfare #tactics",
@@ -519,7 +519,7 @@ You MUST return your response ONLY as a raw JSON object with no markdown syntax.
             }
         elif niche == "mystery":
             script = {
-                "title": f"👁️ Unsolved: {entity_name[:32]}",
+                "title": f"{entity_name[:40]}",
                 "voiceover_plan": "Deliver dark, suspenseful mystery narration with high intrigue.",
                 "vocal_tone": "deep_curiosity",
                 "description": f"The baffling anomaly of {entity_name}.\n\nUnexplained evidence. Lingering questions.\n\n#mystery #unexplained #strange",
@@ -559,7 +559,7 @@ You MUST return your response ONLY as a raw JSON object with no markdown syntax.
             }
         else: # science
             script = {
-                "title": f"🔬 Secret of {entity_name[:32]}",
+                "title": f"{entity_name[:40]}",
                 "voiceover_plan": "Deliver fast, energetic scientific narration with sharp prediction errors.",
                 "vocal_tone": "deep_curiosity",
                 "description": f"The mind-blowing physics behind {entity_name}.\n\n#science #physics #technology",

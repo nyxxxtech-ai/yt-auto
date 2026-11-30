@@ -374,6 +374,7 @@ def main():
                 repair_queries = _repair_queries(seg, reason, judge_issues=review_result.get("issues"), topic=topic.get("topic", ""))
                 primary_query = repair_queries[0] if repair_queries else seg.get("broll_query", "")
                 print(f"[Judge AI] Re-fetching Segment {idx} with primary query '{primary_query}' and {len(repair_queries)} repair queries...")
+                os.environ["BROLL_REPAIR_MODE"] = "1"
                 bpath = phase4.fetch_broll(
                     primary_query,
                     args.format,
@@ -386,7 +387,13 @@ def main():
                     topic=topic.get("topic", "")
                 )
                 broll_files[idx] = bpath
-                
+            os.environ.pop("BROLL_REPAIR_MODE", None)
+            try:
+                from pipeline import clip_rank as _cr
+                _cr.release()  # repair re-fetch reloads CLIP (~250 MB); free it before re-assembly
+            except Exception:
+                pass
+
             print("[Judge AI] Re-assembling video after updating failed B-roll clips...")
             final_video = phase7.assemble_video(broll_files, audio_files, captions_ass, music_path, script, args.format)
             attempt += 1
@@ -494,7 +501,7 @@ def main():
             thumbnail = "output/thumbnail.jpg"
             try:
                 subprocess.run(["ffmpeg", "-y", "-ss", "1.5", "-i", final_video, "-frames:v", "1",
-                                "-vf", "scale=1280:720:force_original_aspect_ratio=increase,crop=1280:720", "-q:v", "2", thumbnail],
+                                "-vf", "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920", "-q:v", "2", thumbnail],
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=180)
             except Exception as th2:
                 print(f"[Phase 8] Fallback frame failed too ({th2}); publishing without custom thumbnail.")
@@ -525,7 +532,7 @@ def main():
                                 
                             ref_url = v_url or chan_url
                             if ref_url:
-                                credits_str += f"• Footage courtesy: {tag} — {ref_url}\n"
+                                credits_str += f"• {(chr(34) + fc_item.get('title', '')[:60] + chr(34) + ' by ') if fc_item.get('title') else 'Footage: '}{tag}{(' (' + fc_item['license'] + ', cropped/edited)') if fc_item.get('license') else ''} — {ref_url}\n"
                             else:
                                 credits_str += f"• Footage courtesy: {tag}\n"
                         

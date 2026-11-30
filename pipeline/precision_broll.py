@@ -142,6 +142,18 @@ def _strip(cand: dict) -> bytes | None:
     return buf.getvalue()
 
 
+def _keep_len(src: str, duration: float) -> float:
+    """Keep up to 2x the line length of real source footage (never loop it) so phase7's second
+    sub-shot shows NEW frames instead of replaying the first shot zoomed in."""
+    try:
+        import subprocess
+        L = float(subprocess.check_output(["ffprobe", "-v", "error", "-show_entries", "format=duration",
+                                           "-of", "csv=p=0", src], timeout=30).strip())
+    except Exception:
+        return duration
+    return round(max(duration, min(L - 0.05, 2 * duration + 1.0)), 3)
+
+
 def _finalize(pb, cand: dict, segment_index, out_path, w, h, duration, channel, used_urls, label: str,
               query: str, narration: str, topic: str) -> bool:
     tmp = f"output/temp_precision_{segment_index}.mp4"
@@ -161,7 +173,7 @@ def _finalize(pb, cand: dict, segment_index, out_path, w, h, duration, channel, 
                            "title": cand.get("title", ""), "uploader_name": cand.get("source", "")}, cf)
     except Exception:
         pass
-    pb._image_to_ken_burns_video(tmp, out_path, w, h, duration, niche=channel, caption="")
+    pb._image_to_ken_burns_video(tmp, out_path, w, h, _keep_len(tmp, duration), niche=channel, caption="")
     try:
         os.remove(tmp)
     except OSError:
@@ -173,9 +185,11 @@ def _finalize(pb, cand: dict, segment_index, out_path, w, h, duration, channel, 
 
 
 def fetch(query: str, format_type: str, segment_index, duration: float, narration: str,
-          alt_queries: list[str] | None, used_urls: set | None, channel: str, topic: str) -> str | None:
+          alt_queries: list[str] | None, used_urls: set | None, channel: str, topic: str,
+          accept_min: int | None = None, broad: bool = False) -> str | None:
     if os.environ.get("PRECISION_BROLL", "1") == "0":
         return None
+    amin = int(accept_min or ACCEPT_MIN)  # per-call bar (never mutate the module global: threads share it)
     from pipeline import phase4_broll as pb
     from pipeline.vision_match import vision_rank_broll_detailed
 
@@ -190,7 +204,8 @@ def fetch(query: str, format_type: str, segment_index, duration: float, narratio
     must = _sp.get("must", [])
     if shows:
         narration = f"{narration} || SHOT MUST LITERALLY SHOW: {shows}"  # vision + inspection judge against the shot
-    if _sp.get("query"):
+    repair = os.environ.get("BROLL_REPAIR_MODE") == "1"  # judge rejected the planned shot: honour repair queries
+    if _sp.get("query") and not broad and not repair:
         alt_queries = [query] + list(alt_queries or [])
         query = _sp["query"]
     orientation = "portrait" if format_type == "short" else "landscape"
@@ -198,6 +213,8 @@ def fetch(query: str, format_type: str, segment_index, duration: float, narratio
     out_path = f"output/broll_{segment_index}.mp4"
     # V7 tier 0: the exact moment from real Creative-Commons YouTube footage of the subject
     try:
+        if broad or repair:
+            raise StopIteration  # broad retry: stock only, the moment plan was already tried
         from pipeline import yt_moments
         yp = yt_moments.clip_for_segment(segment_index, duration, out_path, w, h)
         if yp:
@@ -213,7 +230,7 @@ def fetch(query: str, format_type: str, segment_index, duration: float, narratio
                         pass
                 yp = None
         if yp:
-            pb._image_to_ken_burns_video(yp, out_path, w, h, duration, niche=channel, caption="")
+            pb._image_to_ken_burns_video(yp, out_path, w, h, _keep_len(yp, duration), niche=channel, caption="")
             try:
                 os.remove(yp)
             except OSError:
@@ -223,6 +240,8 @@ def fetch(query: str, format_type: str, segment_index, duration: float, narratio
                 pb._mark_used_url(f"yt:{ln.get('id')}@{int(ln.get('t', 0))}", used_urls)
                 pb._save_broll_source_meta(segment_index, "YOUTUBE CC // FOOTAGE", f"https://youtu.be/{ln.get('id')}")
                 return out_path
+    except StopIteration:
+        pass
     except Exception as e:
         print(f"[YTMoments] segment {segment_index} error: {e}")
 
@@ -319,19 +338,63 @@ def fetch(query: str, format_type: str, segment_index, duration: float, narratio
           ", ".join(f"{c.get('source')}:{c.get('_vscore', 0)}" for c in ranked[:6]))
 
     for c in ranked[:3]:
-        if c.get("_vscore", 0) < ACCEPT_MIN:
+        if c.get("_vscore", 0) < amin:
             break
         if _finalize(pb, c, segment_index, out_path, w, h, duration, channel, used_urls, "MATCH",
                      query, narration, topic):
+            sb = _second_shot(pb, c, ranked, segment_index, w, h, duration, channel, used_urls, query, narration, topic, amin)
             for r in ranked:
-                if r is not c and r.get("_vscore", 0) >= HOLD_MIN:
+                if r is not c and r is not sb and r.get("_vscore", 0) >= HOLD_MIN:
                     _RESERVE.append(r)
             print(f"[Precision] Segment {segment_index} done in {time.monotonic() - t0:.0f}s")
             return out_path
     for r in ranked:
-        if HOLD_MIN <= r.get("_vscore", 0) < ACCEPT_MIN:
+        if HOLD_MIN <= r.get("_vscore", 0) < amin:
             _RESERVE.append(r)
     return _hold(pb, segment_index, out_path, w, h, duration, channel, used_urls, query, narration, topic)
+
+
+def _second_shot(pb, winner, ranked, segment_index, w, h, duration, channel, used_urls, query, narration, topic, amin):
+    """V7.5: a DIFFERENT real clip for the line's 2nd sub-shot, from runners-up the same vision call already
+    scored >= the accept bar (no extra Gemini call). phase7 cuts A -> B instead of a zoom-in on the same frames."""
+    if duration <= 3.6 or os.environ.get("PRECISION_SHOT_B", "1") != "1":
+        return None
+    b_out = f"output/broll_{segment_index}_b.mp4"
+    used = set(used_urls or ())
+    wfp = pb._candidate_fingerprint(winner)
+    for r in ranked[:4]:
+        if r is winner or r.get("_vscore", 0) < amin or pb._candidate_fingerprint(r) == wfp:
+            continue
+        if r.get("video_url") in used or pb._candidate_fingerprint(r) in used:
+            continue
+        tmp = f"output/temp_precision_{segment_index}_b.mp4"
+        try:
+            if not pb._download_video_robust(r["video_url"], tmp, f"{segment_index}_b", candidate_info=r,
+                                             query=query, narration=narration, topic=topic):
+                continue
+            pb._image_to_ken_burns_video(tmp, b_out, w, h, round(max(1.8, duration * 0.48) + 0.6, 2),
+                                         niche=channel, caption="", start_offset=0.3)
+        except Exception as e:
+            print(f"[Precision] shot B failed seg {segment_index}: {e}")
+            continue
+        finally:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+        if os.path.exists(b_out) and os.path.getsize(b_out) > 10_000:
+            pb._mark_used_url(r["video_url"], used_urls)
+            pb._mark_used_url(pb._candidate_fingerprint(r), used_urls)
+            try:
+                with open(f"output/broll_{segment_index}_b_credit.json", "w") as cf:
+                    json.dump({"source": r.get("source", ""), "video_url": r.get("page_url") or r["video_url"],
+                               "title": r.get("title", ""), "uploader_name": r.get("uploader_name") or r.get("source", ""),
+                               "license": r.get("license", "")}, cf)
+            except Exception:
+                pass
+            print(f"[Precision] Segment {segment_index}: shot B = {r.get('source')} '{r.get('title', '')[:40]}' vscore={r.get('_vscore')}")
+            return r
+    return None
 
 
 def _hold(pb, segment_index, out_path, w, h, duration, channel, used_urls, query, narration, topic):

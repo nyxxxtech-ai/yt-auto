@@ -211,7 +211,7 @@ BROAD APPEAL (MANDATORY): The audience is ordinary people scrolling at 1 AM, not
 Return ONLY a raw JSON array of 6 objects. No markdown, no preamble.
 Each object must have exactly these fields:
 - "topic": specific, punchy curiosity subject naming the real anomaly or object (15-25 words max)
-- "short_hook": opening question or bold statement, 8 words or less, creates an irresistible curiosity gap
+- "short_hook": one bold declarative statement, 8 words or less, subject + oddity in the first 4 words (never a question, no hype adjectives)
 - "surprise_metric": one verified jaw-dropping number/scale anchor if available (e.g. "99.8% AIR", "-273.15°C", "100x STEEL") or short 2-word metric
 - "hook_type": one of "curiosity_gap", "contrarian", "time_pressure", "self_identification", "narrative_pull"
 - "for_format": "short", "long", or "both"

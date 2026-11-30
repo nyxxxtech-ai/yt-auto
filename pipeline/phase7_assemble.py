@@ -165,7 +165,17 @@ _XFADE_TRANSITIONS = ("fade", "smoothleft", "smoothright", "fade")
 
 
 
+_SM_CACHE: dict = {}
+
+
 def _shot_match_eq(src: str, at: float) -> str:
+    key = os.path.abspath(src)
+    if key not in _SM_CACHE:  # one measurement per source clip: same-source cuts must not jump in grade
+        _SM_CACHE[key] = _shot_match_eq_raw(src, at)
+    return _SM_CACHE[key]
+
+
+def _shot_match_eq_raw(src: str, at: float) -> str:
     """V7.3 automatic shot matching: mixed sources (720p YouTube experiment, Pexels, Wikimedia) carry their
     own colour cast and exposure, so one shared grade on top still looks like a stitched compilation.
     From ONE sampled frame: partial gray-world white balance (half strength, never a full neutralise, which
@@ -434,6 +444,11 @@ def assemble_video(broll_files: list[str], tts_files: list[str], captions_ass: s
             ss_offset = 3.0
         elif total_dur > 8.0:
             ss_offset = 1.0
+        try:  # V7.5: precision/moment clips were cut to start ON the matched moment
+            if json.load(open(f"output/broll_{i}_winner.json")).get("engine") in ("yt_moments", "precision_v7"):
+                ss_offset = 0.0
+        except Exception:
+            pass
         if ss_offset + duration > total_dur:
             ss_offset = max(0.0, total_dur - duration)
 
@@ -450,13 +465,23 @@ def assemble_video(broll_files: list[str], tts_files: list[str], captions_ass: s
                 v_title = cdata.get("title") or ""
                 v_chan_url = cdata.get("channel_url") or ""
                 display_tag = u_handle if (u_handle and u_handle != "@YouTube") else (u_name if (u_name and u_name != "YouTube") else "@YouTube")
-                credit_key = u_handle if (u_handle and u_handle != "@YouTube") else u_name
+                credit_key = v_url or u_handle or u_name  # V7.5: per source video (CC BY credits each work)
                 if credit_key and credit_key not in seen_handles:
                     seen_handles.add(credit_key)
                     footage_credits.append({
                         "name": u_name, "handle": u_handle, "display_tag": display_tag,
                         "url": v_url, "channel_url": v_chan_url, "title": v_title,
+                        "license": cdata.get("license") or "",
                     })
+                _bcf = f"output/broll_{i}_b_credit.json"
+                if os.path.exists(_bcf):
+                    _bd = json.load(open(_bcf))
+                    _bk = _bd.get("video_url") or _bd.get("uploader_name")
+                    if _bk and _bk not in seen_handles:
+                        seen_handles.add(_bk)
+                        footage_credits.append({"name": _bd.get("uploader_name") or "", "handle": "",
+                                                "display_tag": _bd.get("uploader_name") or "", "url": _bd.get("video_url") or "",
+                                                "channel_url": "", "title": _bd.get("title") or "", "license": _bd.get("license") or ""})
                 clean_display = str(display_tag).replace("\\", "").replace("'", "").replace(":", "\\:").replace("%", "\\%")
                 attr_y = 132 if format_type == "short" else 44
                 if os.environ.get("ONSCREEN_CREDITS") == "1":  # V7: credits live in the description; on-screen tags read as template slop
@@ -472,9 +497,9 @@ def assemble_video(broll_files: list[str], tts_files: list[str], captions_ass: s
         has_shot_b_img = (not has_shot_b_vid) and os.path.exists(b_shot_img) and os.path.getsize(b_shot_img) > 10_000
         has_shot_b = (has_shot_b_vid or has_shot_b_img) and duration > 3.6
         b_src_actual = b_shot_path if has_shot_b_vid else b_shot_img
-        if has_shot_b and duration > 7.4:
-            dur_a = round(max(2.2, duration * 0.36), 3)
-            dur_b = round(max(2.2, duration * 0.34), 3)
+        if has_shot_b and duration > float(os.environ.get("THREE_SHOT_MIN_S", "5.6")) and total_dur > duration * 1.4:
+            dur_a = round(max(1.7, duration * 0.36), 3)
+            dur_b = round(max(1.7, duration * 0.34), 3)
             dur_c = round(duration - dur_a - dur_b, 3)
             clip_specs.append({
                 "seg_idx": i, "sub": "a", "src": broll_path, "logical_dur": dur_a,
@@ -548,9 +573,19 @@ def assemble_video(broll_files: list[str], tts_files: list[str], captions_ass: s
     except Exception:
         _whip_beats = [1, 3]
     _whipped_segs: list[int] = []
+    # V7.5 thumbnail-safe frames: when no custom thumbnail shows, YouTube surfaces an auto frame (classically
+    # taken near 25/50/75 %). Never let a motion-blurred whip sit on those instants.
+    _tot = sum(c["logical_dur"] for c in clip_specs) or 1.0
+    _cut_t, _acc = {}, 0.0
+    for k, c in enumerate(clip_specs):
+        _cut_t[k] = _acc
+        _acc += c["logical_dur"]
+    _safe = [_tot * f for f in (0.25, 0.5, 0.75)]
     if os.environ.get("WHIP_TRANSITIONS", "1") == "1":
         for k in range(1, len(clip_specs)):
             cur, prev = clip_specs[k], clip_specs[k - 1]
+            if any(abs(_cut_t[k] - t) < 0.5 for t in _safe):
+                continue
             if cur["seg_idx"] != prev["seg_idx"] and cur["seg_idx"] in _whip_beats:
                 if not (cur.get("is_img") or prev.get("is_img") or cur.get("preframed") or prev.get("preframed")):
                     prev["whip_out"] = True

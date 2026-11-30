@@ -115,18 +115,127 @@ HOOK_ARCHETYPES: dict[str, str] = {
 }
 
 DELIVERY_STYLES = {
-    "science": ["curious, quick, quietly amazed documentary narrator", "crisp explainer, warm and brisk", "bright, precise, slightly playful science host"],
-    "nature": ["warm, hushed wildlife narrator with rising wonder", "intimate nature documentary voice, steady pace", "vivid storyteller, brisk and warm"],
-    "mystery": ["low, controlled investigative narrator", "tense true-crime storyteller, measured pace", "calm, unsettling, deliberate narrator"],
-    "history": ["gripping war-history narrator, tight pace", "measured historian telling a tense story", "low, serious documentary narrator"],
-    "engineering": ["confident engineering explainer, punchy", "energetic, precise mega-build narrator", "steady authoritative documentary voice"],
-    "business": ["sharp business journalist, crisp headlines", "confident insider explaining a hidden system", "brisk, dry-witted finance storyteller"],
+    "science": ["curious, crisp, quietly amazed", "warm, brisk, precise", "bright, clear, slightly playful"],
+    "nature": ["warm, hushed, rising wonder", "intimate, steady, vivid", "warm, brisk storyteller"],
+    "mystery": ["low, controlled, investigative", "measured, tense, calm", "calm, deliberate, uneasy"],
+    "history": ["tight, gripping, serious", "measured, tense storyteller", "low, serious, steady"],
+    "engineering": ["confident, punchy, precise", "energetic, clear, precise", "steady, authoritative, brisk"],
+    "business": ["sharp, crisp, dry", "confident insider, brisk", "brisk, dry-witted, clear"],
 }
 
 BANNED_OPENERS = re.compile(
     r"^\s*(did you know|have you ever|what if|could|imagine|ever wondered|in this video|today we|let'?s talk|here'?s why)\b",
     re.I,
 )
+
+
+# Hype / clickbait / AI-cadence vocabulary, rejected in code before any judge sees it (hooks + titles).
+HYPE_RE = re.compile(
+    r"\b(you won'?t believe|mind[- ]?blowing|insane|crazy|shocking|unbelievable|jaw[- ]dropping|"
+    r"the (secret|truth|mystery) (of|about|behind)|nobody (knows|talks)|scientists (are )?baffled|"
+    r"will (blow|disturb)|99%|this is why|here'?s why|wait (for|till)|must see|gone wrong|explained|"
+    r"catastrophic|silent killer|terrifying|you need to see)\b|!",
+    re.I,
+)
+_EMOJI_RE = re.compile("[\U0001F000-\U0001FAFF\u2600-\u27BF\uFE0F]")
+_ABSOLUTE_RE = re.compile(r"\b(forever|always|never|everyone|everything|impossible|every)\b", re.I)
+
+
+def title_tournament(script: dict, topic: dict, client=None) -> dict:
+    """8 titles on 8 angles -> code filters -> per-criterion judge -> code total. Title != spoken hook."""
+    if os.environ.get("TITLE_TOURNAMENT", "1") != "1":
+        return script
+    segs = script.get("segments") or []
+    if len(segs) < 2:
+        return script
+    try:
+        if client is None:
+            from pipeline.gemini import GeminiClient
+            client = GeminiClient()
+        hook = segs[0].get("narration", "")
+        payoff = segs[-2].get("narration", "") if len(segs) > 2 else segs[-1].get("narration", "")
+        facts = "\n".join(f"- {s.get('narration', '')}" for s in segs)
+        if script.get("premise_correction"):
+            facts += f"\n- (verified mechanism) {script['premise_correction']}"
+        subject = topic.get("subject") or topic.get("plain_title") or topic.get("topic", "")
+        gen = f"""Write 8 YouTube Shorts titles for this video.
+SUBJECT: {subject}
+SPOKEN HOOK (already heard in the video): "{hook}"
+PAYOFF LINE: "{payoff}"
+VERIFIED FACTS (the only claims you may make):
+{facts}
+
+Rules:
+- PUNCHY: 3-7 words, 18-42 characters. Hard, concrete words; strong verb or a stark number. Every word earns its place.
+  Good shape examples (style only, never copy): "This pan makes water float", "Glass that survives a hammer", "The snake that eats its own kind".
+- The subject noun inside the first 25 characters.
+- State a concrete oddity or contrast and WITHHOLD the mechanism (the video answers why).
+- Reuse at most 2 content words from the SPOKEN HOOK - the title adds a new angle.
+- Literally true per VERIFIED FACTS; no word stronger than the facts (no forever/impossible/everyone/never unless stated).
+- Sentence case. At most one "?" and only for a real either/or. No "!", no emoji, no hashtags.
+- Sound like a sharp human editor (Veritasium, Vox, Tom Scott), not an AI ("X can Y?", "The X that Y", "Secret of X" are banned).
+- Use 8 different angles: number, contrast, cause-withheld, versus, named-place-or-person, everyday-object link, wrong-belief, consequence.
+Return ONLY JSON: [{{"angle": "...", "title": "..."}}]"""
+        cands = _robust_json(client.generate_text(gen, use_grounding=False, temperature=0.9)) or []
+        if isinstance(cands, dict):
+            cands = cands.get("titles") or []
+        hook_words = set(re.findall(r"[a-z]{4,}", hook.lower()))
+        fact_text = facts.lower()
+        pool = []
+        for c in cands:
+            t = re.sub(r"\s+", " ", str((c or {}).get("title") or "")).strip().strip('"') if isinstance(c, dict) else ""
+            if not (16 <= len(t) <= 44) or len(t.split()) > 8 or HYPE_RE.search(t) or _EMOJI_RE.search(t) or t.count("?") > 1:
+                continue
+            if t.isupper() or len(set(re.findall(r"[a-z]{4,}", t.lower())) & hook_words) > 2:
+                continue
+            if any(a.lower() not in fact_text for a in _ABSOLUTE_RE.findall(t)):
+                continue
+            pool.append(t)
+        pool = list(dict.fromkeys(pool))
+        if not pool:
+            print("[CreativeDirector] Title tournament: no candidate survived filters; keeping script title.")
+            return script
+        order = list(range(len(pool)))
+        random.shuffle(order)
+        listing = "\n".join(f"{k}. {pool[i]}" for k, i in enumerate(order))
+        judge = f"""Score each YouTube Shorts title 0-5 on each criterion. Return per-criterion scores, no totals.
+VERIFIED FACTS:
+{facts}
+SPOKEN HOOK: "{hook}"
+T1 Truth: every claim supported by VERIFIED FACTS (any stretch = 0).
+T2 Specificity: names the concrete subject + one concrete detail.
+T3 Gap: viewer cannot guess the answer from the title, but knows which question the video answers.
+T4 Instant read: parsed in <1 s by a 12-year-old; zero jargon.
+T5 Complements hook: adds an angle the spoken hook lacks; no repetition.
+T6 Search noun: contains the word a person would type to find this.
+T7 Human voice: a sharp human editor would write it; AI cadence ("X can Y?") scores low.
+T8 Punch: short, hard, stops a thumb mid-scroll; zero filler words (very, really, actually, just, amazing).
+
+Titles:
+{listing}
+Return ONLY JSON: {{"scores": [{{"i": 0, "T1": 0, "T2": 0, "T3": 0, "T4": 0, "T5": 0, "T6": 0, "T7": 0, "T8": 0}}]}}"""
+        verdict = _robust_json(client.generate_text(judge, use_grounding=False, temperature=0.1)) or {}
+        best, best_t = None, -1.0
+        for sc in verdict.get("scores") or [] if isinstance(verdict, dict) else []:
+            try:
+                k = int(sc.get("i"))
+                v = {f"T{n}": float(sc.get(f"T{n}") or 0) for n in range(1, 9)}
+            except (TypeError, ValueError, AttributeError):
+                continue
+            if not (0 <= k < len(order)) or v["T1"] < 4:
+                continue
+            t = 2 * v["T1"] + 2 * v["T3"] + 2 * v["T8"] + v["T2"] + v["T4"] + v["T5"] + v["T6"] + v["T7"]
+            if t > best_t:
+                best, best_t = pool[order[k]], t
+        if not best:
+            print("[CreativeDirector] Title tournament: judge disqualified all; keeping script title.")
+            return script
+        print(f"[CreativeDirector] Title tournament winner ({best_t:.0f}/60): \"{best}\" (was: \"{script.get('title', '')}\")")
+        script.setdefault("creative", {})["title_candidates"] = pool
+        script["title"] = best
+    except Exception as e:
+        print(f"[CreativeDirector] Title tournament skipped: {e}")
+    return script
 
 
 def _load_state() -> dict:
@@ -219,8 +328,12 @@ Write ONE opening line for EACH archetype below:
 {arche_lines}
 
 Hard rules for every line:
-- 6 to 13 words, spoken English, 8th-grade vocabulary, present tense where natural.
+- 6 to 10 words, ONE clause, spoken English, 5th-grade vocabulary, present tense where natural.
+- Words 1-4 MUST contain the everyday subject AND the oddity (the payload) - the viewer swipes after ~1.5 s.
+- Prefer a counter-intuitive comparison ("A hotter pan makes water last longer") over adjectives.
 - Must name the concrete subject (no 'this thing', 'scientists', 'a creature').
+- Never an absolute (forever/always/never/every/impossible) unless the script proves it literally.
+- Ban: silent, secret, catastrophic, shocking, insane, unbelievable, mind-blowing, "right now" filler.
 - Must be literally TRUE and supported by the script; no fabricated numbers, no exaggerated death/danger/'everyone' claims, no absolutes the facts do not support.
 - Must flow naturally into the following line.
 - Never start with: Did you know / Have you ever / What if / Imagine / Could / In this video.
@@ -234,7 +347,8 @@ Return ONLY JSON: [{{"archetype": "...", "line": "...", "onscreen": "..."}}]"""
         raw = client.generate_text(gen_prompt, use_grounding=False, temperature=0.9)
         cands = _robust_json(raw) or []
         cands = [c for c in cands if isinstance(c, dict) and c.get("line")]
-        cands = [c for c in cands if not BANNED_OPENERS.search(c["line"]) and 5 <= len(c["line"].split()) <= 15]
+        cands = [c for c in cands if not BANNED_OPENERS.search(c["line"]) and not HYPE_RE.search(c["line"])
+                 and 5 <= len(c["line"].split()) <= 12]
         if not cands:
             return script
         cands.append({"archetype": "original", "line": current, "onscreen": str(script.get("thumbnail_text") or "")})
@@ -249,15 +363,31 @@ E. Freshness — does not sound like a generic AI/faceless-channel opener.
 F. On-screen text states the PROMISE so a muted viewer knows why to stay (may share the key noun; must not be a transcript).
 G. Zero jargon in the first 8 words — any technical term = 0 total.
 H. Real and filmable — a staged/imaginary act = 0 total.
+I. Payload early — subject AND oddity inside the first 4 words, else 0 on this criterion.
 
 Candidates:
 {listing}
 
-Return ONLY JSON: {{"scores": [{{"index": 0, "total": 0}}], "winner": <index>, "why": "<10 words>"}}"""
+Return ONLY JSON: {{"scores": [{{"index": 0, "A": 0, "B": 0, "C": 0, "D": 0, "E": 0, "F": 0, "G": 0, "H": 0, "I": 0}}], "why": "<10 words>"}}"""
         jraw = client.generate_text(judge_prompt, use_grounding=False, temperature=0.1)
         verdict = _robust_json(jraw) or {}
-        win = verdict.get("winner")
-        if not isinstance(win, int) or not (0 <= win < len(cands)):
+        # totals computed in code (auditable); D/G/H are hard gates
+        best_i, best_t = None, -1.0
+        for sc in verdict.get("scores") or []:
+            try:
+                i = int(sc.get("index"))
+                if not (0 <= i < len(cands)):
+                    continue
+                v = {k: float(sc.get(k) or 0) for k in "ABCDEFGHI"}
+            except (TypeError, ValueError, AttributeError):
+                continue
+            if v["D"] < 6 or v["G"] < 5 or v["H"] < 5:
+                continue
+            t = 2 * v["B"] + 2 * v["I"] + v["A"] + v["C"] + v["D"] + v["E"] + v["F"]
+            if t > best_t:
+                best_i, best_t = i, t
+        win = best_i
+        if win is None:
             return script
         best = cands[win]
         script.setdefault("creative", {})["hook_archetype"] = best.get("archetype")
@@ -290,7 +420,7 @@ def add_performance_markup(script: dict, client=None) -> dict:
         lines = "\n".join(f"{i}. {s.get('narration', '')}" for i, s in enumerate(segs))
         prompt = f"""Mark up this voice-over for a human-sounding read. For each numbered line return the SAME words in the SAME order with only these changes allowed:
 - Capitalise at most ONE word per line that a skilled narrator would stress (often the surprising word or number). Many lines should have none.
-- Insert the tag <short pause> at most twice in the WHOLE script, only between clauses right before the single biggest reveal (never inside the first line, never before the last word of a sentence).
+- Insert the tag <short pause> at most twice in the WHOLE script, only between clauses right BEFORE the reveal noun (never after it, never inside the first line, never before the last word of a sentence).
 - Do not add, remove, reorder or reword anything else. Keep punctuation.
 
 {lines}
@@ -322,9 +452,12 @@ Return ONLY JSON: {{"lines": ["...", "..."]}}"""
     return script
 
 
-def pick_voice_style(channel: str) -> str:
+def pick_voice_style(channel: str, seed: str = "") -> str:
+    # Gemini TTS docs: long persona blocks are the top cause of voice drift -> keep it <= ~6 words.
     pool = DELIVERY_STYLES.get(channel) or DELIVERY_STYLES["science"]
-    return f"{random.choice(pool)}, brisk Shorts pace"
+    import hashlib
+    i = int(hashlib.sha1((seed or str(random.random())).encode()).hexdigest(), 16) % len(pool)
+    return f"{pool[i]}, quick and leaning in"
 
 
 def direct(script: dict, topic: dict, fmt: dict, channel: str) -> dict:
@@ -336,9 +469,10 @@ def direct(script: dict, topic: dict, fmt: dict, channel: str) -> dict:
         client = None
     script.setdefault("creative", {})["story_format"] = fmt["id"]
     script = hook_tournament(script, topic, fmt, client=client)
+    script = title_tournament(script, topic, client=client)
     script = add_performance_markup(script, client=client)
     if not script.get("voice_style"):
-        script["voice_style"] = pick_voice_style(channel)
+        script["voice_style"] = pick_voice_style(channel, script.get("title", ""))
     if os.environ.get("V6_LOOK", "1") == "1" and not script.get("look"):
         try:
             from pipeline.look_engine import pick_look

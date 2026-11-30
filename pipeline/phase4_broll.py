@@ -2999,7 +2999,7 @@ def _deep_inspect_video_frames(
                 # edges; a truly blank/flat frame has none. Only reject when edges are absent too.
                 _g = gray.astype(np.int16)
                 _edges = (np.abs(np.diff(_g, axis=1))[:-1, :] + np.abs(np.diff(_g, axis=0))[:, :-1]) > 30
-                if float(_edges.mean()) < 0.0015 or std_lum < 3.0:
+                if float(_edges.mean()) < 0.006 or std_lum < 3.0:
                     return False, f"Blank or dark featureless screen at t={ts:.2f}s (mean={mean_lum:.1f}, std={std_lum:.1f})"
 
             frac_white = float(np.mean(gray > 225))
@@ -4484,13 +4484,8 @@ def _real_footage_hold(segment_index, query, format_type, duration, narration, u
         pass
     try:
         from pipeline import precision_broll as _pr
-        _old = _pr.ACCEPT_MIN
-        _pr.ACCEPT_MIN = min(_old, 62)
-        try:
-            got = _pr.fetch(subject or query, format_type, segment_index, duration, narration,
-                            [query], used_urls, channel, topic)
-        finally:
-            _pr.ACCEPT_MIN = _old
+        got = _pr.fetch(subject or query, format_type, segment_index, duration, narration,
+                        [query], used_urls, channel, topic, accept_min=min(_pr.ACCEPT_MIN, 62), broad=True)
         if got and os.path.exists(out_path) and os.path.getsize(out_path) > 10_000:
             print(f"[B-roll] Segment {segment_index}: broad subject retry found real footage.")
             return out_path
@@ -4510,12 +4505,21 @@ def _real_footage_hold(segment_index, query, format_type, duration, narration, u
             continue  # stills are not real footage
         donors.append((abs(int(m.group(1)) - base), f, int(m.group(1))))
     donors.sort()
+    _borrowed = set()
+    for _f in _g.glob("output/broll_*_winner.json"):
+        try:
+            _mq = str(json.load(open(_f)).get("matched_query", ""))
+            if _mq.startswith("hold from segment "):
+                _borrowed.add(int(_mq.rsplit(" ", 1)[-1]))
+        except Exception:
+            pass
+    donors = [d for d in donors if d[2] not in _borrowed] + [d for d in donors if d[2] in _borrowed]
     for _, src, j in donors:
         try:
             d = _get_video_duration_fast(src) or 0.0
             ss = max(0.0, d - duration - 0.2) if d > duration + 1.0 else 0.0  # far end of the donor clip
             subprocess.run(["ffmpeg", "-v", "error", "-y", "-ss", f"{ss:.2f}", "-i", src, "-t", f"{duration + 0.5:.2f}",
-                            "-vf", "hflip" if j % 2 == 0 else "null", "-an", "-c:v", "libx264", "-preset", "veryfast",
+                            "-vf", "hflip,scale=trunc(iw*1.15/2)*2:-2,crop=trunc(iw/1.15/2)*2:trunc(ih/1.15/2)*2" if j % 2 == 0 else "scale=trunc(iw*1.18/2)*2:-2,crop=trunc(iw/1.18/2)*2:trunc(ih/1.18/2)*2", "-an", "-c:v", "libx264", "-preset", "veryfast",
                             "-crf", "17", "-pix_fmt", "yuv420p", out_path], check=True, timeout=240)
             if os.path.exists(out_path) and os.path.getsize(out_path) > 10_000:
                 try:

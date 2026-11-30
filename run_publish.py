@@ -173,7 +173,7 @@ def main():
                             
                         ref_url = v_url or chan_url
                         if ref_url:
-                            credits_str += f"• Footage courtesy: {tag} — {ref_url}\n"
+                            credits_str += f"• {(chr(34) + fc_item.get('title', '')[:60] + chr(34) + ' by ') if fc_item.get('title') else 'Footage: '}{tag}{(' (' + fc_item['license'] + ', cropped/edited)') if fc_item.get('license') else ''} — {ref_url}\n"
                         else:
                             credits_str += f"• Footage courtesy: {tag}\n"
                     

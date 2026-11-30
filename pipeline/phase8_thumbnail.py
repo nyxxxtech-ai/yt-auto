@@ -114,6 +114,71 @@ def _resolve_font_path(candidates: list[str]) -> str | None:
     return None
 
 
+def _is_vertical(path: str) -> bool:
+    try:
+        wh = subprocess.check_output(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+                                      "stream=width,height", "-of", "csv=p=0", path], text=True, timeout=30).strip()
+        w, h = [int(x) for x in wh.split(",")[:2]]
+        return h > w
+    except Exception:
+        return True  # this fleet is Shorts-first
+
+
+def _vision_pick_hero(paths: list[str], topic: str) -> int | None:
+    """V7.5: one vision call picks the scroll-stopping frame (the nature-channel lesson: a striking creature
+    filling the frame outperforms everything). Returns index into paths or None."""
+    try:
+        import base64, json as _json
+        from PIL import Image, ImageDraw
+        import io as _io
+        tiles = []
+        for i, p in enumerate(paths[:12]):
+            im = Image.open(p).convert("RGB")
+            im.thumbnail((270, 480))
+            t = Image.new("RGB", (270, 480), (0, 0, 0))
+            t.paste(im, ((270 - im.width) // 2, (480 - im.height) // 2))
+            d = ImageDraw.Draw(t)
+            d.rectangle([0, 0, 46, 34], fill=(0, 0, 0))
+            d.text((8, 8), str(i), fill=(255, 255, 0))
+            tiles.append(t)
+        cols = min(6, len(tiles))
+        rows = (len(tiles) + cols - 1) // cols
+        sheet = Image.new("RGB", (cols * 274, rows * 484), (20, 20, 20))
+        for i, t in enumerate(tiles):
+            sheet.paste(t, ((i % cols) * 274, (i // cols) * 484))
+        buf = _io.BytesIO()
+        sheet.save(buf, "JPEG", quality=85)
+        prompt = (f"These numbered tiles are frames from a YouTube Short about: {topic}.\n"
+                  "Pick the ONE frame that would make the strongest Shorts thumbnail / feed cover: a single real, "
+                  "striking subject filling the frame (creature, face/eye, fire, extreme close-up, dramatic action), "
+                  "sharp (no motion blur), high contrast, instantly readable at phone size, clearly about the topic. "
+                  "Avoid frames with burned-in text, logos, blur, transitions, empty sky or clutter.\n"
+                  'Return JSON: {"best": <index>, "score": <0-100>, "why": "<10 words>"}')
+        payload = {"contents": [{"parts": [{"text": prompt}, {"inlineData": {"mimeType": "image/jpeg",
+                    "data": base64.b64encode(buf.getvalue()).decode()}}]}],
+                   "generationConfig": {"temperature": 0.1, "maxOutputTokens": 1024, "responseMimeType": "application/json",
+                                        "thinkingConfig": {"thinkingBudget": 256}}}
+        from pipeline.config import GEMINI_API_BASE, GEMINI_FLASH
+        from pipeline.gemini import _post_with_rotation, VISION_MODELS
+        for model in list(dict.fromkeys([GEMINI_FLASH] + VISION_MODELS))[:5]:
+            try:
+                r = _post_with_rotation(f"{GEMINI_API_BASE}/models/{model}:generateContent?key={{key}}", payload, timeout=60)
+                if r is None or r.status_code != 200:
+                    continue
+                parts = r.json()["candidates"][0]["content"].get("parts", [])
+                txt = "".join(x.get("text", "") for x in parts if not x.get("thought"))
+                obj, _ = _json.JSONDecoder().raw_decode(txt[txt.find("{"):])
+                b = int(obj.get("best"))
+                if 0 <= b < len(tiles):
+                    print(f"[Thumbnail] Vision hero pick: frame {b} score={obj.get('score')} ({str(obj.get('why', ''))[:70]})")
+                    return b
+            except Exception:
+                continue
+    except Exception as e:
+        print(f"[Thumbnail] vision hero pick skipped: {e}")
+    return None
+
+
 def generate_thumbnail(final_video_path: str, thumbnail_text: str, topic_prompt: str = "", channel: str = "general", look: dict = None) -> str:
     """Compose a high-CTR 1280x720 poster thumbnail with radial dark contrast falloff and neon badge."""
     print(f"[Thumbnail] Generating poster thumbnail for topic='{topic_prompt}' | channel='{channel}'...")
@@ -141,23 +206,27 @@ def generate_thumbnail(final_video_path: str, thumbnail_text: str, topic_prompt:
     # Priority 1: Scan raw Shot A full-bleed B-roll frames (avoids Shot B 2.5D card borders & dark bands)
     import glob as _glob
     cand_paths = []
+    vertical = _is_vertical(final_video_path)
     for seg_i in range(8):
         raw_jpg = f"output/broll_{seg_i}.jpg"
-        raw_mp4 = f"output/broll_{seg_i}.mp4"
-        cand_f = f"output/thumb_cand_{seg_i}.jpg"
         if os.path.exists(raw_jpg) and os.path.getsize(raw_jpg) > 10_000:
-            cand_paths.append((raw_jpg, True))
-        elif os.path.exists(raw_mp4) and os.path.getsize(raw_mp4) > 20_000:
+            continue  # stills/cards never make the cover
+        for suffix, ts in (("", 0.6), ("", 1.6), ("_b", 0.8)):
+            raw_mp4 = f"output/broll_{seg_i}{suffix}.mp4"
+            cand_f = f"output/thumb_cand_{seg_i}{suffix}_{int(ts * 10)}.jpg"
+            if not (os.path.exists(raw_mp4) and os.path.getsize(raw_mp4) > 20_000):
+                continue
             try:
                 subprocess.run(
-                    ["ffmpeg", "-y", "-threads", "2", "-ss", "1.10", "-i", raw_mp4, "-frames:v", "1", "-q:v", "2", cand_f],
+                    ["ffmpeg", "-y", "-threads", "2", "-ss", f"{ts:.2f}", "-i", raw_mp4, "-frames:v", "1", "-q:v", "2", cand_f],
                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=90,
                 )
             except Exception as _te:  # V7: one slow frame grab must never kill a finished video
-                print(f"[Thumbnail] candidate {seg_i} skipped: {_te}")
+                print(f"[Thumbnail] candidate {seg_i}{suffix} skipped: {_te}")
                 continue
             if os.path.exists(cand_f) and os.path.getsize(cand_f) > 10_000:
                 cand_paths.append((cand_f, True))
+    cand_paths = cand_paths[:12]
 
     if not cand_paths:
         hero_source = "output/assembled_video.mp4" if os.path.exists("output/assembled_video.mp4") else final_video_path
@@ -181,6 +250,16 @@ def generate_thumbnail(final_video_path: str, thumbnail_text: str, topic_prompt:
                 if os.path.exists(cand_f) and os.path.getsize(cand_f) > 10_000:
                     cand_paths.append((cand_f, using_clean))
 
+    W, H = (1080, 1920) if vertical else (1280, 720)
+    _vis = _vision_pick_hero([c for c, _ in cand_paths], topic_prompt or thumbnail_text) if (cand_paths and os.environ.get("THUMB_VISION", "1") == "1") else None
+    if _vis is not None:
+        try:
+            with Image.open(cand_paths[_vis][0]) as bim:
+                bim.convert("RGB").save("output/hook_frame.jpg", "JPEG", quality=94)
+            bg_file = "output/hook_frame.jpg"
+            cand_paths = []  # skip heuristic scan
+        except Exception:
+            pass
     if cand_paths:
         try:
             best_score = -1.0
@@ -191,7 +270,7 @@ def generate_thumbnail(final_video_path: str, thumbnail_text: str, topic_prompt:
                     with Image.open(cand_f) as cim:
                         cim_rgb = cim.convert("RGB")
                         cw, ch = cim_rgb.size
-                        crop_h = max(200, min(ch, int(cw * 9 / 16)))
+                        crop_h = ch if vertical else max(200, min(ch, int(cw * 9 / 16)))
                         y_steps = [0.16, 0.30, 0.44] if ch > crop_h * 1.1 else [0.0]
                         for yf in y_steps:
                             y0 = min(max(0, int((ch - crop_h) * yf / 0.6)), max(0, ch - crop_h))
@@ -217,7 +296,7 @@ def generate_thumbnail(final_video_path: str, thumbnail_text: str, topic_prompt:
                     continue
             if best_frame_p and best_crop_box:
                 with Image.open(best_frame_p) as bim:
-                    bim.convert("RGB").crop(best_crop_box).resize((1280, 720), Image.Resampling.LANCZOS).save("output/hook_frame.jpg", "JPEG", quality=94)
+                    bim.convert("RGB").crop(best_crop_box).save("output/hook_frame.jpg", "JPEG", quality=94)
                 bg_file = "output/hook_frame.jpg"
                 print(f"[Thumbnail] Extracted full-bleed luminous hero frame ({best_frame_p}, score={best_score:.1f}) as thumbnail base.")
         except Exception as vf_err:
@@ -227,8 +306,6 @@ def generate_thumbnail(final_video_path: str, thumbnail_text: str, topic_prompt:
         bg_file = _generate_ai_background(topic_prompt or thumbnail_text, niche=channel)
 
     try:
-        W, H = 1280, 720
-
         if bg_file and os.path.exists(bg_file):
             base = Image.open(bg_file).convert("RGB")
             bw, bh = base.size
@@ -248,7 +325,10 @@ def generate_thumbnail(final_video_path: str, thumbnail_text: str, topic_prompt:
         gd = ImageDraw.Draw(grad)
         for y in range(H):
             t = y / float(H)
-            alpha = int(min(168, 22 + (146 * max(0.0, (t - 0.30) / 0.70))))
+            if vertical:
+                alpha = int(min(150, 150 * max(0.0, (0.42 - t) / 0.42)))
+            else:
+                alpha = int(min(168, 22 + (146 * max(0.0, (t - 0.30) / 0.70))))
             gd.line([(0, y), (W, y)], fill=(5, 8, 16, alpha))
         comp = Image.alpha_composite(base, grad)
 
@@ -279,7 +359,7 @@ def generate_thumbnail(final_video_path: str, thumbnail_text: str, topic_prompt:
         # Auto-fit 1 or 2 lines inside 86% width (1100px)
         max_tw = int(W * 0.86)
         longest = line1 if len(line1) >= len(line2) else line2
-        fs = 148
+        fs = 176 if vertical else 148
         while fs > 64:
             f_try = _load_font(fs)
             bb = draw.textbbox((0, 0), longest, font=f_try)
@@ -301,11 +381,12 @@ def generate_thumbnail(final_video_path: str, thumbnail_text: str, topic_prompt:
             return x, y
 
         coords = []
+        _y1, _y2, _y0 = (0.14, 0.235, 0.18) if vertical else (0.56, 0.76, 0.65)
         if line2:
-            coords.append((_draw_centered(int(H * 0.56), line1, color1), line1, color1))
-            coords.append((_draw_centered(int(H * 0.76), line2, color2), line2, color2))
+            coords.append((_draw_centered(int(H * _y1), line1, color1), line1, color1))
+            coords.append((_draw_centered(int(H * _y2), line2, color2), line2, color2))
         else:
-            coords.append((_draw_centered(int(H * 0.65), line1, color2), line1, color2))
+            coords.append((_draw_centered(int(H * _y0), line1, color2), line1, color2))
 
         shadow_layer = shadow_layer.filter(ImageFilter.GaussianBlur(radius=9))
         comp = Image.alpha_composite(comp, shadow_layer)
@@ -314,13 +395,17 @@ def generate_thumbnail(final_video_path: str, thumbnail_text: str, topic_prompt:
             td.text((tx, ty), txt, font=title_font, fill=fill_c, stroke_width=8, stroke_fill="#06080E")
 
         # Subtle glowing bottom accent bar
-        td.rectangle([0, H - 8, W, H], fill=badge_border)
+        if not vertical:
+            td.rectangle([0, H - 8, W, H], fill=badge_border)
 
-        comp.convert("RGB").save(thumbnail_path, "JPEG", quality=93)
+        for _q in (92, 86, 78, 70):  # YouTube thumbnails.set limit: 2 MB
+            comp.convert("RGB").save(thumbnail_path, "JPEG", quality=_q, optimize=True)
+            if os.path.getsize(thumbnail_path) < 1_900_000:
+                break
         print(f"[Thumbnail] Poster thumbnail generated: {thumbnail_path} ({os.path.getsize(thumbnail_path)} bytes)")
         return thumbnail_path
     except Exception as pil_err:
         print(f"[Thumbnail] Pillow compositor fallback ({pil_err}); rendering via FFmpeg...")
-        cmd_fb = ["ffmpeg", "-y", "-f", "lavfi", "-i", "color=c=0x0d1117:s=1280x720:d=1", "-vframes", "1", thumbnail_path]
+        cmd_fb = ["ffmpeg", "-y", "-f", "lavfi", "-i", "color=c=0x0d1117:s=1080x1920:d=1", "-vframes", "1", thumbnail_path]
         subprocess.run(cmd_fb, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         return thumbnail_path

@@ -39,14 +39,22 @@ def _heuristic_frame_check(frames: list[bytes], topic: str = "", narration: str 
             mean_lum = float(arr.mean())
             std_lum = float(arr.std())
 
+            # V7.5 edge-aware: backlit/dark lab footage has low luma variance but real structure (edges in
+            # several grid cells); a flat plate or one line of text on black does not.
+            _a16 = arr.astype(np.int16)
+            _edge = (np.abs(np.diff(_a16, axis=1))[:-1, :] > 25) | (np.abs(np.diff(_a16, axis=0))[:, :-1] > 25)
+            _gh, _gw = _edge.shape[0] // 4, _edge.shape[1] // 4
+            _cells = sum(1 for _r in range(4) for _c in range(4)
+                         if _gh and _gw and _edge[_r*_gh:(_r+1)*_gh, _c*_gw:(_c+1)*_gw].mean() > 0.004)
+            structured = float(_edge.mean()) >= 0.01 and _cells >= 3
             # 1. Pure black or flat solid/gradient blank screen (low variance / featureless plate)
-            if std_lum < 12.5 or (mean_lum < 48.0 and std_lum < 15.0):
+            if (std_lum < 12.5 or (mean_lum < 48.0 and std_lum < 15.0)) and not (structured and std_lum >= 6 and mean_lum >= 10):
                 return False, f"Heuristic reject: Flat solid/blank screen in frame {idx} (mean={mean_lum:.1f}, std={std_lum:.1f})"
             if mean_lum < 10.0:
                 return False, f"Heuristic reject: Pure black screen in frame {idx} (mean={mean_lum:.1f})"
 
             # 2. Blank white screen / slide
-            if (mean_lum > 205.0 and std_lum < 35.0) or float(np.mean(arr > 225)) > 0.55:
+            if ((mean_lum > 205.0 and std_lum < 35.0) or float(np.mean(arr > 225)) > 0.55) and not (structured and float(np.mean(arr > 225)) < 0.9):
                 return False, f"Heuristic reject: Blank white slide/screen in frame {idx} (mean={mean_lum:.1f}, frac_white={np.mean(arr>225):.2f})"
 
             # 2b. True digital top/bottom letterbox or left/right pillarbox borders (>11% pure flat black border, avoid dark studio scenes)

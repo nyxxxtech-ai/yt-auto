@@ -80,8 +80,15 @@ def yt_blocked() -> bool:
         return False
 
 
+def _write_state(st: dict) -> None:
+    tmp = _block_file() + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(st, f)
+    os.replace(tmp, _block_file())  # atomic: warp_guard.py reads the same file
+
+
 def _note_bot_block(text: str) -> None:
-    """YouTube 'confirm you're not a bot' = IP reputation block. Back off fleet-wide for 12 h so runs don't
+    """YouTube 'confirm you're not a bot' = IP reputation block. Back off fleet-wide for 6 h so runs don't
     burn minutes on doomed downloads and the exit IP can recover (blocks usually lift within hours)."""
     if "not a bot" in (text or "") or "Sign in to confirm" in (text or ""):
         try:
@@ -91,8 +98,7 @@ def _note_bot_block(text: str) -> None:
                 st = {}
             st.update({"until": time.time() + float(os.environ.get("YT_BLOCK_BACKOFF_S", "21600")),
                        "noted": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())})
-            with open(_block_file(), "w") as f:
-                json.dump(st, f)
+            _write_state(st)
             print("[YTMoments] YouTube bot-check on this IP; rotation exhausted; YouTube tier paused 6 h (Commons/Archive continue).")
         except Exception:
             pass
@@ -115,8 +121,14 @@ def _rotate_warp() -> bool:
         return False
     w = ["warp-cli", "--accept-tos"]
     try:
-        for args in (["disconnect"], ["registration", "delete"], ["registration", "new"], ["mode", "proxy"],
-                     ["proxy", "port", "40000"], ["connect"]):
+        for args in (["disconnect"], ["registration", "delete"]):
+            subprocess.run(w + args, capture_output=True, timeout=60)
+        for k in range(4):  # Cloudflare may rate-limit new registrations: back off instead of staying proxy-less
+            r_new = subprocess.run(w + ["registration", "new"], capture_output=True, text=True, timeout=60)
+            if r_new.returncode == 0:
+                break
+            time.sleep(10 * (k + 1))
+        for args in (["mode", "proxy"], ["proxy", "port", "40000"], ["connect"]):
             subprocess.run(w + args, capture_output=True, timeout=60)
         ok = False
         for _ in range(15):
@@ -129,8 +141,7 @@ def _rotate_warp() -> bool:
                 break
         rot[day] = int(rot.get(day, 0)) + 1
         st["rotations"] = {day: rot[day]}
-        with open(_block_file(), "w") as f:
-            json.dump(st, f)
+        _write_state(st)
         print(f"[YTMoments] WARP identity rotated ({rot[day]} today) -> {'ok' if ok else 'proxy not up'}")
         return ok
     except Exception as e:
@@ -281,10 +292,20 @@ def _archive_videos(q: str, n: int = 4) -> list[dict]:
                 continue
             best = None
             for f in md.get("files", []):
-                nm = str(f.get("name", ""))
-                sz = int(f.get("size") or 0)
+                try:
+                    nm = str(f.get("name", ""))
+                    sz = int(f.get("size") or 0)
+                    ln_raw = str(f.get("length") or "0")
+                    if ":" in ln_raw:
+                        ln_s = 0.0
+                        for part in ln_raw.split(":"):
+                            ln_s = ln_s * 60 + float(part)
+                    else:
+                        ln_s = float(ln_raw)
+                except (TypeError, ValueError):
+                    continue
                 if nm.lower().endswith(".mp4") and 2e6 < sz < 150e6 and (best is None or sz > best[1]):
-                    best = (nm, sz, float(f.get("length") or 0))
+                    best = (nm, sz, ln_s)
             if not best:
                 continue
             import urllib.parse as _up
@@ -310,9 +331,13 @@ def _download_direct(c: dict) -> dict | None:
             with requests.get(c["url"], stream=True, timeout=60,
                               headers={"User-Agent": "yt-auto-research/1.0 (educational documentary pipeline)"}) as r:
                 r.raise_for_status()
+                _dl0, _got = time.monotonic(), 0
                 with open(out + ".part", "wb") as f:
                     for ch in r.iter_content(1 << 16):
                         f.write(ch)
+                        _got += len(ch)
+                        if _got > 160e6 or time.monotonic() - _dl0 > 180:
+                            raise RuntimeError("download exceeded 160MB/180s budget")
             os.replace(out + ".part", out)
         pj = json.loads(subprocess.check_output(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
                                                  "stream=width,height:format=duration", "-of", "json", out], timeout=60))
@@ -344,7 +369,7 @@ def _keyframes(path: str, duration: float, max_n: int = 20) -> list[tuple[float,
     except Exception:
         subprocess.run(["rm", "-rf", tmpd])
         return []
-    times = [float(m) for m in re.findall(r"pts_time:([\d.]+)", r.stderr)]
+    times = [float(m) for m in re.findall(r"pts_time:(-?[\d.]+)", r.stderr)]
     files = sorted(f for f in os.listdir(tmpd) if f.endswith(".jpg"))
     pairs = [(t, os.path.join(tmpd, f)) for t, f in zip(times, files)]
     lo, hi = duration * 0.03, duration * 0.95
@@ -486,9 +511,9 @@ def _build_plan_inner() -> dict:
     plan = {"lines": {}, "videos": {}}
     if os.environ.get("YT_MOMENTS", "1") != "1":
         return plan
-    if not _proxy_alive():
-        print("[YTMoments] WARP proxy down; skipping YouTube tier for this video.")
-        return plan
+    _yt_proxy_ok = _proxy_alive()
+    if not _yt_proxy_ok:
+        print("[YTMoments] WARP proxy down; YouTube tier off, Commons/Archive still searched.")
     t0 = time.monotonic()
     try:
         script = json.load(open("output/script.json"))
@@ -519,7 +544,9 @@ def _build_plan_inner() -> dict:
     for s in (meta.get("verified_shots") or [])[:1]:
         queries.append(s)
     found: dict[str, dict] = {}
-    if yt_blocked():
+    if not _yt_proxy_ok:
+        queries_yt = []
+    elif yt_blocked():
         print("[YTMoments] YouTube tier paused (recent bot-check); using Commons/Archive open-licence footage.")
         queries_yt = []
     else:
@@ -582,7 +609,7 @@ def _build_plan_inner() -> dict:
 
     def _used_before(vid, t):
         for k in _led:
-            m = re.match(r"yt:([\w-]{11})@(\d+)", str(k))
+            m = re.match(r"yt:(.+?)@(\d+)$", str(k))
             if m and m.group(1) == vid and abs(int(m.group(2)) - t) < 15:
                 return True
         return False
@@ -629,12 +656,24 @@ def _build_plan_inner() -> dict:
             used_tiles.add(tile)
             per_vid[index[tile]["id"]] = per_vid.get(index[tile]["id"], 0) + 1
             plan["lines"][str(li)] = {**index[tile], "tile": tile, "score": sc,
-                                      "subject_x": max(0.0, min(1.0, float(ln.get("subject_x") or 0.5))),
-                                      "subject_y": max(0.0, min(1.0, float(ln.get("subject_y") or 0.5))),
+                                      "subject_x": max(0.0, min(1.0, float(ln.get("subject_x") if ln.get("subject_x") is not None else 0.5))),
+                                      "subject_y": max(0.0, min(1.0, float(ln.get("subject_y") if ln.get("subject_y") is not None else 0.5))),
                                       "why": str(ln.get("why", ""))[:160]}
     print(f"[YTMoments] plan: {len(plan['lines'])}/{len(segments)} lines mapped to real CC footage "
           f"in {time.monotonic() - t0:.0f}s: " + ", ".join(f"{k}->{v['tile']}({v['score']})" for k, v in plan["lines"].items()))
     return plan
+
+
+def _subject_canvas(ln, m, w, h, zh, vert):
+    sx, sy = ln.get("subject_x", 0.5), ln.get("subject_y", 0.5)
+    W0, H0 = max(1, m.get("width") or w), max(1, m.get("height") or h)
+    if vert and W0 > H0:  # scaled to height zh, crop x=(iw-w)*sx -> subject lands at sx*w
+        x, y = sx * w, sy * zh - (zh - h) / 2
+    else:                  # scale-to-cover (1.12) then centred crop
+        sc = max(int(w * 1.12) / W0, zh / H0)
+        iw2, ih2 = W0 * sc, H0 * sc
+        x, y = sx * iw2 - (iw2 - w) / 2, sy * ih2 - (ih2 - h) / 2
+    return [round(max(0, min(w, x))), round(max(0, min(h, y)))]
 
 
 def clip_for_segment(segment_index, duration: float, out_path: str, w: int, h: int) -> str | None:
@@ -661,7 +700,9 @@ def clip_for_segment(segment_index, duration: float, out_path: str, w: int, h: i
     m = plan["videos"].get(ln["id"])
     if not m or not os.path.exists(m["path"]):
         return None
-    need = float(duration) + 0.8
+    # 2x line length: phase7's jump-cut / shot B then shows NEW frames instead of replaying 0..dur
+    _room = m["duration"] - max(0.0, ln["t"] - 0.4) - 0.2
+    need = max(float(duration) + 0.8, min(2 * float(duration) + 1.0, _room))
     start = max(0.0, min(ln["t"] - 0.4, max(0.0, m["duration"] - need - 0.2)))
     sx = ln.get("subject_x", 0.5)
     vert = h > w
@@ -690,8 +731,7 @@ def clip_for_segment(segment_index, duration: float, out_path: str, w: int, h: i
             json.dump({"matched_query": m["title"], "source": f"{m.get('source', 'YouTube')} (open licence)", "engine": "yt_moments",
                        "tile": ln["tile"], "t": ln["t"], "vscore": ln["score"], "why": ln.get("why"),
                        # on-canvas subject position (vertical crop keeps sx*W; y maps 1:1) for annotations
-                       "subject_canvas": [round(ln.get("subject_x", 0.5) * w) if (vert and m["width"] > m["height"]) else round(ln.get("subject_x", 0.5) * w),
-                                          round(ln.get("subject_y", 0.5) * zh - (zh - h) / 2)]}, wf)
+                       "subject_canvas": _subject_canvas(ln, m, w, h, zh, vert)}, wf)
     except Exception:
         pass
     print(f"[YTMoments] Segment {segment_index}: {m['title'][:45]} @ {ln['t']:.1f}s score={ln['score']} ({ln.get('why', '')[:70]})")
