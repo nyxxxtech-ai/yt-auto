@@ -61,12 +61,19 @@ def _gather(topic: dict, subject: str, t0: float) -> list[dict]:
                 break
             for r in ym._search(q):
                 found.setdefault(r["id"], r)
+    # named places/things in the topic (Yellowstone, Giant Geyser, Transrapid): footage of a DIFFERENT named
+    # place (Iceland geysers for a Yellowstone story) is factually wrong even when it looks right
+    _proper = {w.lower() for w in re.findall(r"\b[A-Z][a-z]{3,}\b", topic_txt)
+               if w.lower() not in {"why", "how", "what", "when", "this", "that", "the", "these", "after", "before"}}
     ranked = []
     for r in found.values():
         tst = ym._stems(r["title"])
+        if _proper and not (_proper & {w.lower() for w in re.findall(r"[A-Za-z]{4,}", r["title"])}) and \
+                any(_proper & {w.lower() for w in re.findall(r"[A-Za-z]{4,}", x["title"])} for x in found.values()):
+            continue  # some results name the topic's place/thing: drop the ones that don't
         if not (subj_st & tst) or ym._BAN.search(r["title"]) or ym._STOCK.search(r["title"]) or not (15 <= r["duration"] <= 1500):
             continue
-        sc = 30 * min(len(subj_st & tst), 3) + (15 if 25 <= r["duration"] <= 600 else 0) + \
+        sc = 30 * min(len(subj_st & tst), 3) + 25 * min(len(_proper & {w.lower() for w in re.findall(r"[A-Za-z]{4,}", r["title"])}), 2) + (15 if 25 <= r["duration"] <= 600 else 0) + \
             (10 if re.search(r"slow ?mo|experiment|close|macro|test|footage|timelapse|time-lapse", r["title"], re.I) else 0)
         ranked.append((sc, r))
     ranked.sort(key=lambda x: -x[0])
@@ -103,7 +110,7 @@ def _gather(topic: dict, subject: str, t0: float) -> list[dict]:
     return vids
 
 
-def _storyboard(sheets: list[bytes], topic: dict, subject: str, n: int) -> dict:
+def _storyboard(sheets: list[bytes], topic: dict, subject: str, n: int, titles: list[str] | None = None) -> dict:
     from pipeline.config import GEMINI_API_BASE, GEMINI_FLASH
     from pipeline.gemini import _post_with_rotation, VISION_MODELS
     prompt = (
@@ -111,6 +118,9 @@ def _storyboard(sheets: list[bytes], topic: dict, subject: str, n: int) -> dict:
         f"TOPIC: {topic.get('topic', '')}\nSUBJECT: {subject}\n\n"
         "The images are contact sheets of keyframes from real open-licence videos. Each tile has a yellow label "
         "like V2-07 (video 2, tile 7); tiles of one video are in time order.\n"
+        + "SOURCE VIDEOS:\n" + "\n".join(f"  V{k + 1}: {t}" for k, t in enumerate(titles or [])) + "\n"
+        "Every shot must be footage of the SAME named subject/place as the topic. If a source video is of a different "
+        "named place or thing (e.g. Iceland geysers for a Yellowstone topic), do not use it, however similar it looks.\n"
         f"Build the VISUAL STORY first: choose an ordered sequence of {n} shots (minimum {MIN_SHOTS}) that SHOWS the topic "
         "happening, so a narrator can describe what is on screen line by line:\n"
         "  shot 1 = the single most striking real moment (the hook: impact, motion, reaction, close-up of the subject)\n"
@@ -214,7 +224,7 @@ def scout(topic: dict, n_shots: int = 5) -> dict | None:
         pass
     if not sheets:
         return None
-    sb = _storyboard(sheets, topic, subject, n_shots)
+    sb = _storyboard(sheets, topic, subject, n_shots, titles=[str(v.get("title", "")) for v in vids])
     shots, per = [], {}
     for sh in sb.get("shots") or []:
         try:
