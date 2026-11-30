@@ -4295,7 +4295,7 @@ def _fetch_broll_core(query: str, format_type: str, segment_index: int, duration
         except Exception:
             used_pollin = 0
 
-    if used_pollin < 2:
+    if used_pollin < 2 and os.environ.get("ALLOW_AI_IMAGES") == "1":  # V7.4: AI stills are slop
         pollin_query = f"{topic} {narration or query}".strip() if topic else (narration or query)
         banned_metaphors = [
             "conan the bacterium", "conan the barbarian", "conan", "frankenstein", "godzilla",
@@ -4367,7 +4367,7 @@ def _fetch_broll_core(query: str, format_type: str, segment_index: int, duration
                     print(f"[B-roll] Additional Wikimedia fetch failed: {e_w}")
 
     # Synthesize authentic documentary visual plate via Pollinations ONLY if within quota
-    if used_pollin < 2:
+    if used_pollin < 2 and os.environ.get("ALLOW_AI_IMAGES") == "1":
         clean_subj = f"{topic} {query}".strip()[:70]
         pollin_prompt = f"National Geographic authentic high-resolution documentary photograph of {clean_subj}, natural daylight, 8k, photorealistic, no text, no slides, no crosshairs, no cartoon"
         print(f"[B-roll] Segment {segment_index}: Synthesizing authentic documentary visual plate via Pollinations...")
@@ -4462,8 +4462,72 @@ def _fetch_broll_core(query: str, format_type: str, segment_index: int, duration
             except Exception:
                 pass
 
-    # Final anti-duplicate failsafe: Clean textured archival card
-    print(f"[B-roll] Segment {segment_index}: Sourcing clean textured documentary card (guaranteed unique, zero duplicate)...")
+    # V7.4 real-footage ladder instead of the placeholder card ("FIELD EVIDENCE PLATE" was pure slop)
+    held = _real_footage_hold(segment_index, query, format_type, duration, narration, used_urls, channel, topic, w, h)
+    if held:
+        return held
+    # Absolute last resort (no real clip exists anywhere in this video yet)
+    print(f"[B-roll] Segment {segment_index}: no real footage anywhere; using textured card as last resort.")
     _pil_placeholder(sanitized_q or query, w, h, img_path)
     _image_to_ken_burns_video(img_path, out_path, w, h, duration, niche=channel, caption="")
     return out_path
+
+
+def _real_footage_hold(segment_index, query, format_type, duration, narration, used_urls, channel, topic, w, h):
+    """1) precision engine with a broad subject query and a lower bar; 2) hold on a real clip already chosen
+    for another segment, from a different time window (never the identical frames)."""
+    out_path = f"output/broll_{segment_index}.mp4"
+    subject = ""
+    try:
+        subject = str(json.load(open("output/topic.json")).get("subject") or "")
+    except Exception:
+        pass
+    try:
+        from pipeline import precision_broll as _pr
+        _old = _pr.ACCEPT_MIN
+        _pr.ACCEPT_MIN = min(_old, 62)
+        try:
+            got = _pr.fetch(subject or query, format_type, segment_index, duration, narration,
+                            [query], used_urls, channel, topic)
+        finally:
+            _pr.ACCEPT_MIN = _old
+        if got and os.path.exists(out_path) and os.path.getsize(out_path) > 10_000:
+            print(f"[B-roll] Segment {segment_index}: broad subject retry found real footage.")
+            return out_path
+    except Exception as e:
+        print(f"[B-roll] broad subject retry failed: {e}")
+    import glob as _g
+    try:
+        base = int(str(segment_index).split("_")[0])
+    except ValueError:
+        base = -1
+    donors = []
+    for f in sorted(_g.glob("output/broll_[0-9]*.mp4")):
+        m = re.match(r"output/broll_(\d+)\.mp4$", f)
+        if not m or int(m.group(1)) == base or os.path.getsize(f) < 10_000:
+            continue
+        if os.path.exists(f"output/broll_{m.group(1)}.jpg"):
+            continue  # stills are not real footage
+        donors.append((abs(int(m.group(1)) - base), f, int(m.group(1))))
+    donors.sort()
+    for _, src, j in donors:
+        try:
+            d = _get_video_duration_fast(src) or 0.0
+            ss = max(0.0, d - duration - 0.2) if d > duration + 1.0 else 0.0  # far end of the donor clip
+            subprocess.run(["ffmpeg", "-v", "error", "-y", "-ss", f"{ss:.2f}", "-i", src, "-t", f"{duration + 0.5:.2f}",
+                            "-vf", "hflip" if j % 2 == 0 else "null", "-an", "-c:v", "libx264", "-preset", "veryfast",
+                            "-crf", "17", "-pix_fmt", "yuv420p", out_path], check=True, timeout=240)
+            if os.path.exists(out_path) and os.path.getsize(out_path) > 10_000:
+                try:
+                    import shutil as _sh
+                    if os.path.exists(f"output/broll_{j}_credit.json"):
+                        _sh.copy(f"output/broll_{j}_credit.json", f"output/broll_{segment_index}_credit.json")
+                    with open(f"output/broll_{segment_index}_winner.json", "w") as wf:
+                        json.dump({"matched_query": f"hold from segment {j}", "source": "HOLD"}, wf)
+                except Exception:
+                    pass
+                print(f"[B-roll] Segment {segment_index}: real-footage HOLD from segment {j} (t={ss:.1f}s).")
+                return out_path
+        except Exception as e:
+            print(f"[B-roll] hold from segment {j} failed: {e}")
+    return None
