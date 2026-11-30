@@ -507,6 +507,18 @@ def main():
                 print(f"[Phase 8] Fallback frame failed too ({th2}); publishing without custom thumbnail.")
                 thumbnail = None
         
+        # V7.5 per-element QC (sound, picture, rhythm, captions, words, thumbnail, credits): hard fails block publish
+        try:
+            from pipeline import qc_report
+            _qc = qc_report.run(final_video, script, thumbnail, args.format)
+            if not _qc["pass"] and os.environ.get("QC_ENFORCE", "1") == "1":
+                print(f"[QC] Refusing publish: {_qc['hard']}")
+                sys.exit(1)
+        except SystemExit:
+            raise
+        except Exception as _qe:
+            print(f"[QC] report skipped: {_qe}")
+
         # Append footage credits to description if footage_credits.json exists
         description_text = script["description"]
         if os.path.exists("output/footage_credits.json"):

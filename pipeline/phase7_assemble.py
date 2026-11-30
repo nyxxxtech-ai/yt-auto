@@ -996,6 +996,12 @@ def assemble_video(broll_files: list[str], tts_files: list[str], captions_ass: s
         ])
         subprocess.run(cmd_fin, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
+    try:  # V7.5: shot list for the QC report (edit rhythm, source variety)
+        with open("output/shot_list.json", "w") as _sl:
+            json.dump([{"seg": sp["seg_idx"], "sub": sp.get("sub"), "dur": sp["logical_dur"], "src": sp.get("src"),
+                        "whip": bool(sp.get("whip_in"))} for sp in clip_specs], _sl)
+    except Exception:
+        pass
     assembled_video_path = "output/assembled_video.mp4"
     if not use_xfade:
         print(f"Step 2: Stitching {len(clip_specs)} normalized sub-shots via zero-CPU stream copy concat...")
