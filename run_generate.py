@@ -203,6 +203,26 @@ def main():
                     os.environ["FAST_BROLL_FALLBACK"] = "1"
                 idx, bpath = _fetch_segment_broll(i, seg)
                 broll_files[idx] = bpath
+            # V7.5.3 card repair: a segment fetched before any real clip existed (often the HOOK) fell to a text
+            # card; now that later segments have real footage, hold on one of them instead.
+            for i, seg in enumerate(script["segments"]):
+                if not os.path.exists(f"output/broll_{i}_card.flag"):
+                    continue
+                dur = tts_durations[i] if tts_durations else 6.0
+                try:
+                    held = phase4._real_footage_hold(i, seg.get("broll_query", ""), args.format, dur, seg.get("narration", ""),
+                                                    used_urls, channel_niche, topic.get("topic", ""), 1080, 1920, donor_only=True)
+                except Exception as _he:
+                    held = None
+                    print(f"[Phase 4] card repair failed seg {i}: {_he}")
+                if held:
+                    for _f in (f"output/broll_{i}_card.flag", f"output/broll_{i}.jpg", f"output/broll_{i}_b.mp4"):
+                        try:
+                            os.remove(_f)
+                        except OSError:
+                            pass
+                    broll_files[i] = held
+                    print(f"[Phase 4] Segment {i}: text card replaced by real-footage hold.")
         else:
             with ThreadPoolExecutor(max_workers=min(3, len(script["segments"]))) as executor:
                 futures = [executor.submit(_fetch_segment_broll, i, seg) for i, seg in enumerate(script["segments"])]

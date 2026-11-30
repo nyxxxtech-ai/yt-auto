@@ -25,6 +25,93 @@ def get_next_weekday_2pm_ist_utc():
     target_dt_utc = target_dt_ist - ist_offset
     return target_dt_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
 
+SLOP_RE = re.compile(
+    r"\b(common sense says|you(?:'d| would) (?:expect|assume)|the (?:real |hidden )?(?:secret|truth)\b|flips everything|"
+    r"completely (?:changes|safe)|endless|massive|incredible|insane|mind[- ]?blowing|impenetrable|invisible wall|"
+    r"game[- ]changer|and that'?s why|here'?s the (?:thing|twist)|unbelievable|shocking|this (?:weird|smart|strange|tiny) \w+)\b",
+    re.I)
+
+
+def _slop_pass(script: dict, client) -> dict:
+    """V7.5.3: code-side slop filter; one low-temperature rewrite per offending line."""
+    for seg in script.get("segments") or []:
+        narr = str(seg.get("narration") or "")
+        hit = SLOP_RE.search(narr)
+        if not hit:
+            continue
+        try:
+            p = (f"Rewrite this YouTube Short narration line so it keeps the same meaning and job, the same length (+-2 words), "
+                 f"plain 5th-grade words, and does NOT use the phrase \"{hit.group(0)}\" or any hype words "
+                 f"(massive, incredible, insane, secret, truth, endless, impenetrable, shocking).\nLINE: \"{narr}\"\n"
+                 'Return ONLY JSON: {"line": "..."}')
+            out = _robust_json_loads(client.generate_text(p, use_grounding=False, temperature=0.3, max_tokens=2048)) or {}
+            new = str(out.get("line") or "").strip() if isinstance(out, dict) else ""
+            if new and not SLOP_RE.search(new) and 0.6 <= len(new.split()) / max(1, len(narr.split())) <= 1.5:
+                print(f"[SlopFilter] '{hit.group(0)}': \"{narr}\" -> \"{new}\"")
+                seg["narration"] = new
+                seg.pop("tts_text", None)
+        except Exception as e:
+            print(f"[SlopFilter] skipped: {e}")
+    return script
+
+
+def _final_fact_gate(script: dict, topic: dict, client, max_rounds: int = 2) -> dict:
+    """V7.5.3: grounded re-check of the FINAL spoken lines + title + on-screen text, AFTER every rewrite
+    (repetition fixes, hook/title tournaments). Rewrites in place. fact_gate: pass | fixed | fail | unchecked."""
+    if os.environ.get("FACT_GATE", "1") != "1":
+        return script
+    fixed_any = False
+    for rnd in range(max_rounds):
+        segs = script.get("segments") or []
+        listing = "\n".join(f"{i}. {s.get('narration', '')}" for i, s in enumerate(segs))
+        p = f"""Fact-check this YouTube Short line by line with Google Search. Be strict about exaggeration.
+SUBJECT: {topic.get('subject') or topic.get('topic', '')}
+VERIFIED CORRECTION (must never be contradicted): {script.get('premise_correction') or 'none'}
+TITLE: "{script.get('title', '')}"
+ON-SCREEN TEXT: "{script.get('hook_text', '')}"
+LINES:
+{listing}
+Mark "fix" if a claim is false, overstated (absolutes, 'instantly', 'impenetrable', 'every', 'endless' when not literal),
+contradicts the correction, or contradicts another line or the title. For "fix" give a true rewrite: same job in the story,
+at most the original word count + 2, 5th-grade words, no new technical terms, no hype words.
+Return ONLY JSON: {{"title": {{"verdict": "ok", "rewrite": ""}}, "hook_text": {{"verdict": "ok", "rewrite": ""}},
+"lines": [{{"i": 0, "verdict": "ok", "why": "", "rewrite": ""}}]}}"""
+        try:
+            v = _robust_json_loads(client.generate_text(p, use_grounding=True, temperature=0.1)) or {}
+        except Exception as e:
+            print(f"[FactGate] unavailable ({e}); marked unchecked.")
+            script["fact_gate"] = "fixed" if fixed_any else "unchecked"
+            return script
+        if not isinstance(v, dict) or not v.get("lines"):
+            script["fact_gate"] = "fixed" if fixed_any else "unchecked"
+            return script
+        fixes = 0
+        for item in v.get("lines") or []:
+            try:
+                i = int(item.get("i"))
+            except (TypeError, ValueError, AttributeError):
+                continue
+            rw = str(item.get("rewrite") or "").strip()
+            if item.get("verdict") == "fix" and rw and 0 <= i < len(segs):
+                print(f"[FactGate] line {i}: {str(item.get('why', ''))[:120]} -> \"{rw}\"")
+                segs[i]["narration"] = rw
+                segs[i].pop("tts_text", None)
+                fixes += 1
+        for k in ("title", "hook_text"):
+            r = v.get(k) or {}
+            if isinstance(r, dict) and r.get("verdict") == "fix" and str(r.get("rewrite") or "").strip():
+                print(f"[FactGate] {k}: \"{script.get(k, '')}\" -> \"{r['rewrite']}\"")
+                script[k] = str(r["rewrite"]).strip()[:90]
+                fixes += 1
+        print(f"[FactGate] round {rnd + 1}: {fixes} fix(es)")
+        if fixes == 0:
+            script["fact_gate"] = "fixed" if fixed_any else "pass"
+            return script
+        fixed_any = True
+    script["fact_gate"] = "fail"  # still finding false claims after 2 rounds -> QC blocks publish
+    return script
+
+
 def generate_script(topic: dict, format_type: str) -> dict:
     client = GeminiClient()
     
@@ -79,66 +166,34 @@ def generate_script(topic: dict, format_type: str) -> dict:
             sub_words = [w for w in re.sub(r"[^\w\s-]", " ", subcluster).split() if w.lower() not in topic_noise_words and len(w) > 2]
             core_subj = " ".join(sub_words[:3]).strip() if sub_words else "documentary science"
 
-        prompt = f"""Generate an extremely viral, high-retention 25-35 second YouTube Short educational script on the topic: "{topic['topic']}".
+        prompt = f"""Write a 22-30 second YouTube Short documentary voice-over script on the topic: "{topic['topic']}".
 Topic angle (short hook from research, rewrite freely): "{topic.get('short_hook', '')}".
 {lang_instruction}
-DOPAMINE ADDICTION LOOP ARCHITECTURE (MANDATORY CASINO-GRADE RETENTION SYSTEM):
-Every script must strictly follow the 4-stage Dopamine Addiction Loop psychology to eliminate mid-video drop-off and maximize re-loops:
+BEAT STRUCTURE ({segment_count} lines, {segment_count * 12}-{segment_count * 15} words total, spoken at ~2.7 words/second; each line hands off to the next, never a list of facts):
+- LINE 1 HOOK (6-10 words): subject + the oddity in the first 4 words. Literal, true, camera-showable. No hype adjectives,
+  never a question ("Did you know/Have you ever/What if/Could" are banned). e.g. "A hotter pan makes water last longer."
+- LINE 2 GAP: the concrete question the hook raises, with one real number or comparison. End on tension, not an answer.
+- MIDDLE LINE(S) TURN: the obvious explanation and why it fails, OR the first half of the answer. Each must end with a
+  reason to keep listening (an unresolved "but", a number not yet explained) - this is the re-hook every ~6 s.
+- LINE {segment_count - 1} PAYOFF: the actual mechanism in one plain sentence plus one vivid image a camera can show. It must be
+  the most specific line in the script (a number, a named part, a measured result).
+- LINE {segment_count} BUTTON (6-12 words): a consequence or callback that makes line 1 mean more on a second listen and flows
+  back into it. No summary, no "and that's why", no call to action, never "subscribe/follow/link".
 
-STAGE 1: THE STAKES & IMMEDIATE PERIL (SEGMENT 1 - 0.0s to 6.0s):
-- Dopamine requires caring. To make the viewer care, establish immediate, tangible high stakes.
-- Stakes Formula: [Concrete Named Entity / Character] + [Massive Peril / Catastrophe / Something at Risk] + [Urgency / Present Tense].
-- 8 to 12 words. High-energy declarative statement in the present tense with active verbs.
-- ABSOLUTELY FORBIDDEN: NEVER open with rhetorical questions (NO "Could...", "Have you ever wondered...", "What if...", "Did you know..."), passive throat-clearing, or reading the title.
-- Start directly with the jaw-dropping physical fact: e.g. "A hotter pan makes water last longer." or "Glass this strong shatters from one tail flick." (subject + oddity in the first 4 words; no hype adjectives)
+TRUTH RULES (a grounded fact-checker re-checks every final line, title and on-screen text; anything overstated is rewritten):
+- Every claim literally true. No "instantly", "every", "never", "endless", "impenetrable", "bulletproof" unless strictly true.
+- If the topic premise is a popular myth, tell the TRUE version (the truth is usually the better story).
 
-STAGE 2: THE BIG QUESTION & CURIOSITY LOCK (SEGMENT 2 - 6.0s to 12.0s):
-- Stakes make them care; The Big Question locks them in.
-- Give enough concrete physical context and measurable scale to open an irresistible information gap in the viewer's mind.
-- 14 to 18 words. Active verbs.
-- State the physical paradox, impossible obstacle, or baffling observation with concrete metrics.
-- Example: "Normal river silt settles into concrete-hard sludge that would snap the spillway gates under immense hydrostatic drag."
-
-STAGE 3: THE HEADFAKE / PREDICTION ERROR (SEGMENT 3 - 12.0s to 18.0s - CRITICAL ANTI-DROP-OFF BEAT):
-- THIS IS WHERE CASINOS HOOK GAMBLERS AND WHERE 90% OF EDUCATIONAL SHORTS FAIL.
-- THE HEADFAKE IS MANDATORY: Contrast directly against what common sense or the average viewer assumes.
-- The human brain drops dopamine when it anticipates the answer. Subverting expectation triggers a REWARD PREDICTION ERROR that forces total focus!
-- Explicitly state: "Common sense says X, but the reality is the exact opposite..." or reveal what failed first or why the obvious solution is lethal.
-- 14 to 18 words. Plain, sensory language: "melts", "smashes", "tricks", "sneaks in", "explodes", "freezes solid", "eats through".
-
-STAGE 4: THE CORE BREAKTHROUGH PAYOFF (SEGMENT {segment_count - 1} - 18.0s to 24.0s):
-- Full, satisfying technical, biological, or operational resolution.
-- Deliver the verified real answer with absolute clarity (8th grade English, zero jargon).
-- Segment {segment_count - 1} MUST fully resolve the mystery, explain the mechanism, or deliver the historical breakthrough.
-- The viewer must feel the intense psychological satisfaction of the mystery being solved.
-- 14 to 18 words.
-
-STAGE 5: THE REHOOK & INFINITE LOOP BRIDGE (SEGMENT {segment_count} - 24.0s to 30.0s):
-- Just like a casino dealer instantly redeals the next blackjack hand before the gambler walks away, the final segment must REHOOK the viewer.
-- DO NOT wind down or deliver a polite sign-off.
-- The final sentence must resolve the immediate payoff while launching a cascading bridge that syntactically and thematically flows directly back into Segment 1's opening line.
-- Complete grammatical sentence ending in a period.
-- ABSOLUTELY FORBIDDEN: NEVER say "link in bio", "link in description", "subscribe", "follow", "check bio", or any social media callout in narration. It destroys loop retention.
-
-STYLE & VOCABULARY GUARDRAILS:
-1. EXTREME SIMPLICITY & CONVERSATIONAL ENGLISH (8TH GRADE LEVEL):
-   - Write like an excited friend telling an insane secret around a campfire.
-   - ABSOLUTELY FORBIDDEN ACADEMIC JARGON: NEVER USE WORDS LIKE "improbable", "desensitized", "homeostatic", "equilibrium", "methodology", "reconsider", "predatory instincts", "operational mechanisms", "unprecedented mechanisms", "fundamental reaction", "historical accounts suggest", "prompts to reconsider", "utilizes", "physiological", "adversaries", "confrontation", "enduring".
-   - REQUIRED: Plain, sensory, visual language: "melts", "smashes", "tricks", "sneaks in", "explodes", "freezes solid", "eats through", "turns to dust".
-2. MANDATORY CONCRETE NAMED ENTITIES (ZERO ABSTRACT GENERALITIES):
-   - You MUST name the exact real-world detector, instrument, mine, organism, cartel, or megaproject (e.g. "The LUX-ZEPLIN detector 1 mile deep", "De Beers", "The Challenger Deep amphipod", "The Herrenknecht TBM", "ASML").
-   - ABSOLUTELY FORBIDDEN: Vague filler phrases like "a detector deep underground", "scientists believe", "an underground facility", "a mysterious machine", "a massive company", "an animal".
-3. ZERO TITLE / HOOK REPETITION & ZERO REDUNDANT QUALIFIERS:
-   - Segment 1 must dive straight into the shocking physical action or visual observation without reading the title.
-   - Segment 2 and subsequent segments MUST NEVER repeat the opening hook phrase, title words, or introductory sentence from Segment 1. Each segment must reveal completely fresh, advancing facts.
-   - ABSOLUTELY FORBIDDEN: NEVER repeat phrases like "While [entity] denies...", "Although companies claim...", "Algorithms track...", "Studies show...".
-4. SEAMLESS INFINITE LOOP CLOSING (SEGMENT {segment_count} MANDATE):
-   - The final segment must be a 100% grammatically complete sentence ending with a period.
-   - The final sentence must resolve the tension while phonetically and syntactically flowing seamlessly back into Segment 1's hook narration.
+STYLE & VOCABULARY:
+- Everyday words a 12-year-old knows; a technical term only after its plain meaning, in the same breath.
+- Name the real subject (exact organism, machine, place, experiment). Never "this thing", "scientists", "a creature".
+- Segments after the first never repeat the hook phrase or title words; each adds a new fact.
+- BANNED PHRASES: "common sense says", "you'd expect", "the truth", "the real secret", "flips everything", "here's the twist",
+  "completely changes", "game changer", "massive", "incredible", "mind-blowing", "insane", "unbelievable", "shocking".
 
 COMPANION LAYER - NICHE & FORMAT UPGRADE (SHORT):
 - MANDATORY 5TH-TO-8TH GRADE EVERYDAY ENGLISH (ABSOLUTELY NO SAT/ACADEMIC/PHD JARGON):
-  * Speak like an excited, knowledgeable friend sharing an unbelievable secret.
+  * Speak like a sharp, curious friend explaining something true.
   * FORBIDDEN VOCABULARY: 'lithography', 'localized', 'degradation', 'cardiovascular', 'neurotoxin', 'physiological', 'adversaries', 'predation', 'equilibrium', 'manifestation', 'subterranean', 'utilizes', 'perpetual', 'confrontation', 'enduring'.
   * INSTEAD USE: Everyday words a 12-year-old understands instantly ('carves', 'breaks down', 'heart', 'nerve poison', 'body', 'enemies', 'hunts', 'balance', 'signs', 'underground', 'uses', 'never-ending', 'battle', 'lasting').
   * If a high-tech or scientific term is essential, IMMEDIATELY clarify it in the same breath in 3 plain words.
@@ -175,7 +230,7 @@ You MUST return your response ONLY as a raw JSON object with no markdown syntax.
     // Provide exactly {segment_count} segments here.
     {{
       "id": 1,
-      "narration": "STAGE 1 - IN-MEDIAS-RES SHOCK: 9 to 13 words. Present tense physical anomaly, contradiction, or urgent peril. NO 'How do...', NO 'Did you know...', NO textbook definitions. Transition forward.",
+      "narration": "LINE 1 HOOK: 6-10 words. Subject + oddity in the first 4 words. Literal, true, camera-showable. No question.",
       "broll_query": "primary real subject closeup (2-3 words)",
       "broll_queries": ["subject establishing shot (2-3 words)", "extreme closeup mechanism (2-3 words)", "consequence or environment shot (2-3 words)"],
       "callout": "crisp 2-4 word stat/number stamp (e.g. '99.8% AIR', max 2-3 per video)",
@@ -184,7 +239,7 @@ You MUST return your response ONLY as a raw JSON object with no markdown syntax.
     }},
     {{
       "id": 2,
-      "narration": "STAGE 2 - CAUSAL MYSTERY: 10 to 15 words. Flows from beat 1 with 'yet/but/forcing' causal pull + concrete everyday scale comparison (zero PhD jargon).",
+      "narration": "LINE 2 GAP: the concrete question the hook raises, with one real number or comparison. Ends on tension.",
       "broll_query": "physical context entity (2-3 words, NO buzzwords)",
       "broll_queries": ["context wide shot (2-3 words)", "apparatus or specimen closeup (2-3 words)", "operator or environment shot (2-3 words)"],
       "callout": "optional 2-4 word stat/metric or empty ''",
@@ -193,7 +248,7 @@ You MUST return your response ONLY as a raw JSON object with no markdown syntax.
     }},
     {{
       "id": 3,
-      "narration": "STAGE 3 - THE HEADFAKE TWIST: 11 to 15 words. Prediction error: subverts intuition ('You'd expect X, until...') before revealing why standard logic fails.",
+      "narration": "TURN: why the obvious explanation fails, or the first half of the answer. Ends with a re-hook (an unresolved but / number).",
       "broll_query": "subversion/twist entity (2-3 words, NO buzzwords)",
       "broll_queries": ["twist entity shot (2-3 words)", "contrasting evidence closeup (2-3 words)", "experimental reaction or motion (2-3 words)"],
       "callout": "optional crisp 2-3 word twist label or empty ''",
@@ -202,7 +257,7 @@ You MUST return your response ONLY as a raw JSON object with no markdown syntax.
     }},
     {{
       "id": 4,
-      "narration": "STAGE 4 - THE MECHANISM PAYOFF: 11 to 15 words. Plain visual proof explaining physically WHAT actually happens.",
+      "narration": "PAYOFF: the real mechanism in one plain sentence + one vivid camera-showable image. The most specific line.",
       "broll_query": "breakthrough entity (2-3 words, NO buzzwords)",
       "broll_queries": ["breakthrough mechanism (2-3 words)", "micro or cutaway proof (2-3 words)", "live demonstration motion (2-3 words)"],
       "callout": "optional breakthrough metric (2-4 words) or empty ''",
@@ -211,7 +266,7 @@ You MUST return your response ONLY as a raw JSON object with no markdown syntax.
     }},
     {{
       "id": {segment_count},
-      "narration": "STAGE 5 - INFINITE LOOP RESOLVE: 9 to 13 words. Complete sentence ending with a period. Resolves cleanly or leads back conceptually WITHOUT copying words or phrases from Segment 1. NO link in bio, NO subscribe.",
+      "narration": "BUTTON: 6-12 words. A consequence or callback that flows back into line 1. No summary, no call to action.",
       "broll_query": "closing evidence entity (2-3 words, NO buzzwords)",
       "broll_queries": ["closing payoff shot (2-3 words)", "macro return angle (2-3 words)", "wide aftermath shot (2-3 words)"],
       "callout": "",
@@ -755,6 +810,11 @@ Return ONLY a raw JSON object for this segment with the updated "narration" and 
         "there", "here", "other", "being", "through", "after", "before", "between", "both"
     }
 
+    try:  # V7.5.3: repeating the SUBJECT noun is clarity, not repetition (rewrites were importing jargon)
+        stop_words |= set(re.findall(r"[a-z]{4,}", (str(topic.get("subject", "")) + " " + str(topic.get("topic", ""))).lower()))
+        stop_words |= {"instantly", "like"}
+    except Exception:
+        pass
     segments = script.get("segments", [])
     for pass_num in range(2):
         repetition_found = False
@@ -946,5 +1006,13 @@ Return ONLY raw JSON:
             script = direct(script, topic, _cd_fmt, _cd_channel)
         except Exception as _cd_err:
             print(f"[CreativeDirector] Post-pass skipped: {_cd_err}")
+        script = _slop_pass(script, client)
+        script = _final_fact_gate(script, topic, client)
+        if script.get("fact_gate") == "fixed":
+            try:
+                from pipeline.creative_director import add_performance_markup
+                script = add_performance_markup(script, client=client)
+            except Exception:
+                pass
 
     return script

@@ -894,7 +894,9 @@ def assemble_video(broll_files: list[str], tts_files: list[str], captions_ass: s
     # Prioritize crystal-clear narration legibility: cap SFX & music so background never buries voice
     # V6.1: SFX now arrive peak-normalised (-8..-16 dBFS) from the sparse v6 engine, so the bus runs hotter
     duck["sfx_vol"] = 0.9 if os.environ.get("SFX_V6", "1") == "1" else min(0.24, max(0.16, float(duck.get("sfx_vol", 0.22))))
-    duck["music_vol"] = min(0.14, float(duck.get("music_vol", 0.13)))
+    # V7.5.3: bed arrives at ~-18 LUFS from phase6; 0.14 put it ~30 dB under the voice (measured -43.8 LUFS,
+    # inaudible). 0.72 + sidechain lands it ~18 dB under the voice (documentary norm 18-25 dB).
+    duck["music_vol"] = float(os.environ.get("MUSIC_BED_VOL", "0.72"))
     meta = chan_profile.get("container_metadata", {})
     artist = meta.get("artist", "Axiom Lab Studios / Science & Frontier Tech")
     genre = meta.get("genre", "Science & Technology")

@@ -167,12 +167,12 @@ def select_topic(format_type: str) -> dict:
         )
     else:
         topic_instruction = (
-            f"Generate 5 insanely fascinating, real-world EVERGREEN topics specifically about '{current_subcluster}'. "
+            f"Generate 5 fascinating, real-world EVERGREEN topics specifically about '{current_subcluster}'. "
             f"CRITICAL REQUIREMENTS: "
-            f"1. HIGH-CURIOSITY SECRET: Must reveal a bizarre, shocking, or counter-intuitive secret that 99% of people do NOT know, but ordinary people find deeply fascinating. "
+            f"1. HIGH-CURIOSITY SECRET: Must reveal something surprising but literally true that most people do not know; the strongest claim must survive a fact-checker unchanged, and real footage of it must exist. "
             f"2. FORBIDDEN: Boring bureaucratic logistics (e.g. airport tarmac pavement degradation, freight axle weight limits, routine municipal maintenance) and generic textbook summaries. "
             f"3. REQUIRED: A specific real-world anomaly, unbelievable physical fact, corporate trade secret, or mind-bending paradox. "
-            f"4. Easy to understand: A 12-year-old must instantly grasp why it is insane. Zero academic jargon."
+            f"4. Easy to understand: A 12-year-old must instantly grasp why it is surprising. Zero academic jargon."
         )
 
     # ── 3. Build Gemini prompt with airtight channel boundaries ──────────────
@@ -191,7 +191,7 @@ STRICT CHANNEL BOUNDARY & NEGATIVE CONSTRAINTS (MANDATORY — ZERO TOLERANCE):
 {strict_negatives}
 
 THE "MIND-BLOWN" TOPIC MANDATE (ZERO GENERIC SLOP):
-1. ZERO COMMON KNOWLEDGE: Absolutely reject topics taught in standard school textbooks or widely known internet trivia (e.g. "honey never spoils", "sharks don't sleep", "whales are big", "how bridges are built"). The topic MUST reveal something that 99% of educated adults do NOT know.
+1. ZERO COMMON KNOWLEDGE: Absolutely reject topics taught in standard school textbooks or widely known internet trivia (e.g. "honey never spoils", "sharks don't sleep", "whales are big", "how bridges are built"). The topic MUST reveal something most educated adults do not know, and must be literally true.
 2. THE PHYSICAL PARADOX: The best topics pit two seemingly impossible physical realities against each other:
    - "The organism that snaps its own bones to use them as external claws"
    - "The glass teardrop that shatters a bullet but turns to powder with a tiny scratch"

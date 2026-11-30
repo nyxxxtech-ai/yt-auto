@@ -4474,12 +4474,17 @@ def _fetch_broll_core(query: str, format_type: str, segment_index: int, duration
         return held
     # Absolute last resort (no real clip exists anywhere in this video yet)
     print(f"[B-roll] Segment {segment_index}: no real footage anywhere; using textured card as last resort.")
+    try:  # V7.5.3: flag it; run_generate re-holds from later segments' real clips once they exist
+        open(f"output/broll_{segment_index}_card.flag", "w").write(query or "")
+    except Exception:
+        pass
     _pil_placeholder(sanitized_q or query, w, h, img_path)
     _image_to_ken_burns_video(img_path, out_path, w, h, duration, niche=channel, caption="")
     return out_path
 
 
-def _real_footage_hold(segment_index, query, format_type, duration, narration, used_urls, channel, topic, w, h):
+def _real_footage_hold(segment_index, query, format_type, duration, narration, used_urls, channel, topic, w, h,
+                       donor_only: bool = False):
     """1) precision engine with a broad subject query and a lower bar; 2) hold on a real clip already chosen
     for another segment, from a different time window (never the identical frames)."""
     out_path = f"output/broll_{segment_index}.mp4"
@@ -4489,12 +4494,16 @@ def _real_footage_hold(segment_index, query, format_type, duration, narration, u
     except Exception:
         pass
     try:
+        if donor_only:
+            raise StopIteration
         from pipeline import precision_broll as _pr
         got = _pr.fetch(subject or query, format_type, segment_index, duration, narration,
                         [query], used_urls, channel, topic, accept_min=min(_pr.ACCEPT_MIN, 62), broad=True)
         if got and os.path.exists(out_path) and os.path.getsize(out_path) > 10_000:
             print(f"[B-roll] Segment {segment_index}: broad subject retry found real footage.")
             return out_path
+    except StopIteration:
+        pass
     except Exception as e:
         print(f"[B-roll] broad subject retry failed: {e}")
     import glob as _g

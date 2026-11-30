@@ -103,8 +103,11 @@ def run(final_video: str, script: dict, thumbnail: str | None, fmt: str = "short
         except Exception:
             pass
     m["still_cards"], m["holds"] = len(cards), holds
-    if cards:
-        soft.append(f"{len(cards)} still/card segment(s)")
+    flags = glob.glob("output/broll_*_card.flag")
+    if flags:
+        hard.append(f"{len(flags)} placeholder text card(s) in the final cut")
+    elif cards:
+        soft.append(f"{len(cards)} still-photo segment(s)")
     if holds >= 2:
         soft.append(f"{holds} segments are holds from other segments")
     # 5. captions sync
@@ -127,6 +130,12 @@ def run(final_video: str, script: dict, thumbnail: str | None, fmt: str = "short
     m["hook"] = hook
     if len(hook.split()) > 13:
         soft.append(f"hook {len(hook.split())} words (target 6-10)")
+    fg = script.get("fact_gate")
+    m["fact_gate"] = fg
+    if fg == "fail":
+        hard.append("final fact gate still finding false claims")
+    elif fg in (None, "unchecked"):
+        soft.append("final fact gate did not run")
     if any(s.get("verified") is False for s in segs):
         soft.append("fact-check rewrote at least one line")
     # 7. thumbnail

@@ -1,8 +1,8 @@
 {
  "science": [
   {
-   "topic": "Why dry ice never melts: it skips liquid entirely and turns straight into fog",
-   "short_hook": "This ice never becomes water.",
+   "topic": "Why dry ice skips liquid: it turns straight into gas, and the fog is frozen water from the air",
+   "short_hook": "Dry ice skips water entirely.",
    "hook_type": "curiosity_gap",
    "for_format": "both",
    "subject": "dry ice",
@@ -19,7 +19,7 @@
     "dry ice bubbles"
    ],
    "everyday_anchor": "the fog at concerts",
-   "plain_title": "This ice never becomes water.",
+   "plain_title": "Dry ice skips water entirely.",
    "visual_score": 1.0
   },
   {
@@ -89,7 +89,7 @@
   },
   {
    "topic": "Why soap bubbles shimmer in rainbow colors before they pop",
-   "short_hook": "Bubbles are thinner than light.",
+   "short_hook": "Bubble colors come from a film thinner than hair.",
    "hook_type": "curiosity_gap",
    "for_format": "both",
    "subject": "soap bubble",
@@ -105,7 +105,7 @@
     "soap bubbles slow motion"
    ],
    "everyday_anchor": "washing dishes",
-   "plain_title": "Bubbles are thinner than light.",
+   "plain_title": "Bubble colors come from a film thinner than hair.",
    "visual_score": 0.75
   },
   {
@@ -219,7 +219,7 @@
   },
   {
    "topic": "How fireworks get their colors from burning metal salts",
-   "short_hook": "Every firework color is a metal.",
+   "short_hook": "Most firework colors come from metal salts.",
    "hook_type": "curiosity_gap",
    "for_format": "both",
    "subject": "fireworks",
@@ -236,7 +236,7 @@
     "colorful fireworks"
    ],
    "everyday_anchor": "New Year's Eve",
-   "plain_title": "Every firework color is a metal.",
+   "plain_title": "Most firework colors come from metal salts.",
    "visual_score": 1.0
   },
   {
@@ -330,7 +330,7 @@
   },
   {
    "topic": "How a chameleon's tongue fires faster than a fighter jet accelerates",
-   "short_hook": "This tongue outruns a jet.",
+   "short_hook": "This tongue accelerates faster than a fighter jet.",
    "hook_type": "curiosity_gap",
    "for_format": "both",
    "subject": "chameleon",
@@ -346,12 +346,12 @@
     "chameleon eye"
    ],
    "everyday_anchor": "a slingshot",
-   "plain_title": "This tongue outruns a jet.",
+   "plain_title": "This tongue accelerates faster than a fighter jet.",
    "visual_score": 0.75
   },
   {
-   "topic": "Why hummingbirds must eat every few minutes or fall into a coma",
-   "short_hook": "This bird nearly dies every night.",
+   "topic": "Why hummingbirds drop into torpor every night to survive until breakfast",
+   "short_hook": "Hummingbirds power down every night.",
    "hook_type": "curiosity_gap",
    "for_format": "both",
    "subject": "hummingbird",
@@ -368,7 +368,7 @@
     "hummingbird feeding"
    ],
    "everyday_anchor": "skipping breakfast",
-   "plain_title": "This bird nearly dies every night.",
+   "plain_title": "Hummingbirds power down every night.",
    "visual_score": 1.0
   },
   {
@@ -394,8 +394,8 @@
    "visual_score": 1.0
   },
   {
-   "topic": "Why sharks must keep swimming or they suffocate",
-   "short_hook": "If it stops, it drowns.",
+   "topic": "Why some sharks drown if they stop swimming while others rest on the seafloor",
+   "short_hook": "Some sharks drown if they stop.",
    "hook_type": "curiosity_gap",
    "for_format": "both",
    "subject": "shark",
@@ -412,7 +412,7 @@
     "great white shark"
    ],
    "everyday_anchor": "holding your breath",
-   "plain_title": "If it stops, it drowns.",
+   "plain_title": "Some sharks drown if they stop.",
    "visual_score": 1.0
   },
   {
@@ -461,7 +461,7 @@
   },
   {
    "topic": "Why owls fly in total silence while other birds flap loudly",
-   "short_hook": "This hunter makes zero sound.",
+   "short_hook": "Owls fly almost silently.",
    "hook_type": "curiosity_gap",
    "for_format": "both",
    "subject": "owl",
@@ -478,7 +478,7 @@
     "barn owl"
    ],
    "everyday_anchor": "a pillow",
-   "plain_title": "This hunter makes zero sound.",
+   "plain_title": "Owls fly almost silently.",
    "visual_score": 1.0
   },
   {
@@ -528,7 +528,7 @@
    "visual_score": 1.0
   },
   {
-   "topic": "How the Pont du Gard carried water 50 km with a slope of just 34 cm per km",
+   "topic": "How the Pont du Gard carried water 50 km with a slope of only about 25 cm per km",
    "short_hook": "An aqueduct with a perfect slope.",
    "hook_type": "curiosity_gap",
    "for_format": "both",
@@ -706,7 +706,7 @@
   },
   {
    "topic": "How container ships carry 20,000 boxes without tipping over",
-   "short_hook": "20,000 boxes that never fall.",
+   "short_hook": "20,000 boxes stacked to stay upright at sea.",
    "hook_type": "curiosity_gap",
    "for_format": "both",
    "subject": "container ship",
@@ -723,7 +723,7 @@
     "container ship aerial"
    ],
    "everyday_anchor": "stacking groceries",
-   "plain_title": "20,000 boxes that never fall.",
+   "plain_title": "20,000 boxes stacked to stay upright at sea.",
    "visual_score": 1.0
   },
   {
@@ -749,8 +749,8 @@
    "visual_score": 1.0
   },
   {
-   "topic": "How excavators lift ten times their arm's weight with just oil pressure",
-   "short_hook": "Oil that lifts tons.",
+   "topic": "How excavators lift heavy loads with nothing but pressurised oil in steel cylinders",
+   "short_hook": "Oil pressure lifts this arm.",
    "hook_type": "curiosity_gap",
    "for_format": "both",
    "subject": "excavator",
@@ -766,7 +766,7 @@
     "excavator bucket"
    ],
    "everyday_anchor": "a syringe",
-   "plain_title": "Oil that lifts tons.",
+   "plain_title": "Oil pressure lifts this arm.",
    "visual_score": 0.75
   },
   {
@@ -924,7 +924,7 @@
  "business": [
   {
    "topic": "Why prices end in .99 and how your brain falls for it",
-   "short_hook": "Your brain can't read .99.",
+   "short_hook": "Your brain rounds .99 down.",
    "hook_type": "curiosity_gap",
    "for_format": "both",
    "subject": "price tag",
@@ -941,7 +941,7 @@
     "cash register"
    ],
    "everyday_anchor": "shopping",
-   "plain_title": "Your brain can't read .99.",
+   "plain_title": "Your brain rounds .99 down.",
    "visual_score": 1.0
   },
   {
@@ -1096,27 +1096,6 @@
    "everyday_anchor": "a savings account",
    "plain_title": "Digital money, physical gold.",
    "visual_score": 1.0
-  },
-  {
-   "topic": "How coffee beans travel from a farm to your cup and who takes each cut",
-   "short_hook": "Your coffee changed hands 10 times.",
-   "hook_type": "curiosity_gap",
-   "for_format": "both",
-   "subject": "coffee beans",
-   "shot_list": [
-    "coffee beans",
-    "coffee harvest",
-    "coffee roasting",
-    "coffee plantation"
-   ],
-   "verified_shots": [
-    "coffee beans",
-    "coffee roasting",
-    "coffee plantation"
-   ],
-   "everyday_anchor": "your morning coffee",
-   "plain_title": "Your coffee changed hands 10 times.",
-   "visual_score": 0.75
   }
  ]
 }

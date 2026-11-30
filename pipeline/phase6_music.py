@@ -396,8 +396,8 @@ _OV_MOODS = {
     "science": ["electronic ambient", "downtempo electronic", "synth", "electronica"],
     "nature": ["ambient cinematic", "chillout", "downtempo", "ambient"],
     "history": ["filmscore", "epic orchestral", "cinematic", "orchestral"],
-    "engineering": ["electronic", "techno", "industrial electronic", "cinematic electronic"],
-    "business": ["hip hop instrumental", "downtempo", "lounge", "electronic beat"],
+    "engineering": ["cinematic electronic", "minimal electronic", "pulse", "soundtrack"],
+    "business": ["minimal", "downtempo", "soundtrack", "piano minimal"],
 }
 _OV_GOOD_GENRES = {"electronic", "ambient", "downtempo", "chillout", "electronica", "filmscore", "soundtrack",
                    "cinematic", "orchestral", "classical", "neoclassical", "techno", "idm", "triphop", "hiphop",
@@ -440,8 +440,12 @@ def _openverse_music(niche: str, recent: list) -> tuple[str, str, str] | None:
                 continue
             if any(b in title for b in ("vocal", "song", "feat", "ft.", "amateur", "demo", "test", "karaoke", "rap ", "lyrics")):
                 continue
-            if not genres or not (genres & _OV_GOOD_GENRES) or genres & {"rock", "metal", "pop", "punk", "country", "folk", "reggae", "jazz", "blues", "singersongwriter"}:
+            if not genres or not (genres & _OV_GOOD_GENRES) or genres & {"rock", "metal", "pop", "punk", "country", "folk", "reggae", "jazz", "blues", "singersongwriter",
+                                                                          "dance", "house", "edm", "dubstep", "trance"}:
                 continue
+            _tags = {str((x or {}).get("name", "")).lower() for x in (t.get("tags") or []) if isinstance(x, dict)}
+            if _tags & {"vocal", "vocals", "male", "female", "voice", "singer", "lyrics", "rap", "choir", "speech"}:
+                continue  # V7.5.3: Jamendo marks vocals in TAGS, not titles
             good.append(t)
         _r.shuffle(good)
         for t in good[:3]:

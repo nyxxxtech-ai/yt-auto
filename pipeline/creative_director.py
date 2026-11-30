@@ -446,6 +446,11 @@ Return ONLY JSON: {{"lines": ["...", "..."]}}"""
             caps = [w for w in re.findall(r"\b[A-Z]{3,}\b", marked) if w not in re.findall(r"\b[A-Z]{3,}\b", seg.get("narration", ""))]
             if len(caps) > 1:
                 continue
+            marked = re.sub(r"\s*<short pause>\s*(\S+[.!?])$", r" \1", marked)  # never pause before the final word
+            if seg is segs[0]:
+                marked = marked.replace("<short pause>", "").replace("  ", " ")  # never inside the hook
+            marked = re.sub(r"\b([A-Z]{3,})([.!?])$", lambda m: m.group(0) if m.group(1) in seg.get("narration", "")
+                            else m.group(1).lower() + m.group(2), marked)  # no shouted sentence-final word
             seg["tts_text"] = marked
     except Exception as e:
         print(f"[CreativeDirector] Performance markup skipped: {e}")

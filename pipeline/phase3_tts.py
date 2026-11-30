@@ -196,7 +196,17 @@ def generate_audio(script: dict) -> list[str]:
 
     # ── Diverse Voice Selection (Randomly rotates across all voices per video to prevent static pattern) ──
     explicit_voice = os.environ.get("GEMINI_VOICE_OVERRIDE") or script.get("voice")
-    gemini_voice = explicit_voice if explicit_voice else pick_voice(GEMINI_VOICES, "gemini")
+    # V7.5.3: one recognisable host voice per channel (rotating voices per video broke channel identity and
+    # re-voiced resumed runs). Rotation only if CHANNEL_VOICE_ROTATE=1.
+    if explicit_voice:
+        gemini_voice = explicit_voice
+    elif os.environ.get("CHANNEL_VOICE_ROTATE") == "1":
+        gemini_voice = pick_voice(GEMINI_VOICES, "gemini")
+    else:
+        gemini_voice = os.environ.get("GEMINI_VOICE_ID") or profile.get("channel_voice") or {
+            "science": "Iapetus", "nature": "Sulafat", "history": "Charon", "engineering": "Alnilam",
+            "business": "Kore", "mystery": "Algenib"}.get(channel_niche, profile.get("gemini_voice") or "Charon")
+    script["voice"] = gemini_voice
 
     try:
         from pipeline.config import EDGE_VOICES
