@@ -81,7 +81,7 @@ def _heuristic_frame_check(frames: list[bytes], topic: str = "", narration: str 
                             lum_blk = arr[r_i * bh_g:(r_i + 1) * bh_g, c_i * bw_g:(c_i + 1) * bw_g]
                             if float(blk.mean()) < 5.5 and float(lum_blk.std()) < 8.5:
                                 flat_blocks += 1
-                    if flat_blocks / total_blocks >= 0.62:
+                    if flat_blocks / total_blocks >= 0.80:  # V7: 0.62 rejected clean studio/backdrop product shots
                         return False, f"Heuristic reject: Blank/featureless background wall in frame {idx} ({flat_blocks}/64 flat blocks)"
 
             # 3. Murky low-contrast dark frame & out-of-focus dark sludge rejection

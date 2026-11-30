@@ -36,6 +36,11 @@ your you we our they their them he she his her not no can will would could shoul
 shot close closeup macro slow motion footage video clip view scene background cinematic 4k hd""".split())
 
 
+_CGI_RE = re.compile(r"\b(animation|animated|3d|render(ed|ing)?|cgi|abstract|digital art|wallpaper|illustration|"
+                     r"motion graphics?|loop(able|ing)?|visuali[sz]er|particles?|hologram|futuristic background|"
+                     r"screensaver|cartoon|generated|ai art)\b", re.I)
+
+
 def _words(s: str) -> set[str]:
     return {w for w in re.findall(r"[a-z]{3,}", str(s).lower()) if w not in _STOP}
 
@@ -189,6 +194,8 @@ def fetch(query: str, format_type: str, segment_index, duration: float, narratio
         q_hit = len(qwords & meta_words)
         n_hit = len(line & meta_words)
         sc = 40 * min(s_hit, 2) + 12 * min(q_hit, 3) + 6 * min(n_hit, 3)
+        if _CGI_RE.search(f"{c.get('title', '')} {' '.join(c.get('tags') or [])}"):
+            sc -= 80  # CGI/motion-graphics stock: deep inspection rejects it anyway, after ~60 s of vision calls
         try:
             d = float(c.get("duration") or 0)
             if d and d < max(4.0, duration * 0.8):
