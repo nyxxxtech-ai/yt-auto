@@ -28,7 +28,7 @@ def get_next_weekday_2pm_ist_utc():
 SLOP_RE = re.compile(
     r"\b(common sense says|you(?:'d| would) (?:expect|assume)|the (?:real |hidden )?(?:secret|truth)\b|flips everything|"
     r"completely (?:changes|safe)|endless|massive|incredible|insane|mind[- ]?blowing|impenetrable|invisible wall|"
-    r"game[- ]changer|and that'?s why|here'?s the (?:thing|twist)|unbelievable|shocking|this (?:weird|smart|strange|tiny) \w+)\b",
+    r"game[- ]changer|and that'?s why|powerful natural|natural wonder|truly (?:remarkable|amazing)|(?:shows|proves|reminds us) (?:that )?(?:\w+ )?(?:is|how) (?:a |so )?(?:powerful|amazing|fascinating)|here'?s the (?:thing|twist)|unbelievable|shocking|this (?:weird|smart|strange|tiny) \w+)\b",
     re.I)
 
 
@@ -55,6 +55,48 @@ def _slop_pass(script: dict, client) -> dict:
     return script
 
 
+_STOP3 = set("a an the of to in on and or but is are was were it its this that for with as at by from be".split())
+
+
+def _shared_ngram(a: str, b: str, n: int = 3):
+    ta = re.findall(r"[a-z0-9']+", a.lower()); tb = re.findall(r"[a-z0-9']+", b.lower())
+    gb = {tuple(tb[k:k + n]) for k in range(len(tb) - n + 1)}
+    for k in range(len(ta) - n + 1):
+        g = tuple(ta[k:k + n])
+        if g in gb and sum(w not in _STOP3 for w in g) >= 2:
+            return " ".join(g)
+    return None
+
+
+def _repeat_repair(script: dict, client) -> dict:
+    """V8.4: per-line fact rewrites can copy a phrase from a neighbour ("after years of quiet" twice).
+    Rewrite the LATER line once so every line adds something new; keep the original if the rewrite fails."""
+    segs = script.get("segments") or []
+    for j in range(1, len(segs)):
+        for i in range(j):
+            g = _shared_ngram(str(segs[i].get("narration", "")), str(segs[j].get("narration", "")))
+            if not g:
+                continue
+            narr = str(segs[j].get("narration", ""))
+            story = "\n".join(f"{k}. {s.get('narration', '')}" for k, s in enumerate(segs))
+            try:
+                p = (f"This YouTube Short repeats the phrase \"{g}\" in lines {i} and {j}.\nSCRIPT:\n{story}\n"
+                     f"Rewrite ONLY line {j} so it adds a NEW true detail instead of repeating, keeps its job and the same "
+                     f"visible subject, flows from line {j - 1}, same length (+-2 words), plain words, no hype.\n"
+                     'Return ONLY JSON: {"line": "..."}')
+                out = _robust_json_loads(client.generate_text(p, use_grounding=False, temperature=0.3, max_tokens=2048)) or {}
+                new = str(out.get("line") or "").strip() if isinstance(out, dict) else ""
+                if new and not _shared_ngram(str(segs[i].get("narration", "")), new) and not SLOP_RE.search(new) \
+                        and 0.6 <= len(new.split()) / max(1, len(narr.split())) <= 1.5:
+                    print(f"[RepeatRepair] '{g}': \"{narr}\" -> \"{new}\"")
+                    segs[j]["narration"] = new
+                    segs[j].pop("tts_text", None)
+            except Exception as e:
+                print(f"[RepeatRepair] skipped: {e}")
+            break
+    return script
+
+
 def _final_fact_gate(script: dict, topic: dict, client, max_rounds: int = 2) -> dict:
     """V7.5.3: grounded re-check of the FINAL spoken lines + title + on-screen text, AFTER every rewrite
     (repetition fixes, hook/title tournaments). Rewrites in place. fact_gate: pass | fixed | fail | unchecked."""
@@ -72,9 +114,14 @@ ON-SCREEN TEXT: "{script.get('hook_text', '')}"
 LINES:
 {listing}
 Mark "fix" if a claim is false, overstated (absolutes, 'instantly', 'impenetrable', 'every', 'endless' when not literal),
-contradicts the correction, or contradicts another line or the title. For "fix" give a true rewrite: same job in the story,
-at most the original word count + 2, 5th-grade words, no new technical terms, no hype words, and still about the
-same visible thing the original line described (each line is narrated over a fixed real shot).
+contradicts the correction, or contradicts another line or the title. Lines that are merely loose but true stay "ok".
+For "fix" give a true rewrite that a viewer hears as part of ONE flowing story:
+- same job in the story and still about the same visible thing (each line is narrated over a fixed real shot)
+- original word count -2 to +2; 5th-grade words; no new technical terms; no hype words
+- keep the original's concrete detail (numbers, names, physical images); replace a false number with the TRUE number,
+  never with vagueness. Never end on a generic verdict ("is a powerful place", "shows nature's power").
+- must NOT reuse any 3-word phrase that appears in another line (read the other lines and their rewrites together)
+- must still connect to the line before and after it.
 Return ONLY JSON: {{"title": {{"verdict": "ok", "rewrite": ""}}, "hook_text": {{"verdict": "ok", "rewrite": ""}},
 "lines": [{{"i": 0, "verdict": "ok", "why": "", "rewrite": ""}}]}}"""
         try:
@@ -95,6 +142,9 @@ Return ONLY JSON: {{"title": {{"verdict": "ok", "rewrite": ""}}, "hook_text": {{
             rw = str(item.get("rewrite") or "").strip()
             if item.get("verdict") == "fix" and rw and 0 <= i < len(segs):
                 print(f"[FactGate] line {i}: {str(item.get('why', ''))[:120]} -> \"{rw}\"")
+                _co = str(segs[i].get("callout") or "")
+                if _co and not all(w.lower() in rw.lower() for w in re.findall(r"[A-Za-z0-9.,%]+", _co)):
+                    segs[i].pop("callout", None)  # V8.4: stat card no longer matches the spoken line
                 segs[i]["narration"] = rw
                 segs[i].pop("tts_text", None)
                 fixes += 1
@@ -180,7 +230,7 @@ def generate_script(topic: dict, format_type: str) -> dict:
 Topic angle (short hook from research, rewrite freely): "{topic.get('short_hook', '')}".
 {lang_instruction}
 {footage_block}
-BEAT STRUCTURE ({segment_count} lines, {segment_count * 12}-{segment_count * 15} words total, spoken at ~2.7 words/second; each line hands off to the next, never a list of facts):
+BEAT STRUCTURE ({segment_count} lines, {segment_count * 15}-{segment_count * 18} words total (25-35 s), spoken at ~2.7 words/second; each line hands off to the next, never a list of facts):
 - LINE 1 HOOK (6-10 words): subject + the oddity in the first 4 words. Literal, true, camera-showable. No hype adjectives,
   never a question ("Did you know/Have you ever/What if/Could" are banned). e.g. "A hotter pan makes water last longer."
 - LINE 2 GAP: the concrete question the hook raises, with one real number or comparison. End on tension, not an answer.
@@ -1020,6 +1070,8 @@ Return ONLY raw JSON:
         script = _slop_pass(script, client)
         script = _final_fact_gate(script, topic, client)
         if script.get("fact_gate") == "fixed":
+            script = _slop_pass(script, client)
+            script = _repeat_repair(script, client)
             try:
                 from pipeline.creative_director import add_performance_markup
                 script = add_performance_markup(script, client=client)

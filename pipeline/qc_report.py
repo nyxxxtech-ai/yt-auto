@@ -130,6 +130,16 @@ def run(final_video: str, script: dict, thumbnail: str | None, fmt: str = "short
     m["hook"] = hook
     if len(hook.split()) > 13:
         soft.append(f"hook {len(hook.split())} words (target 6-10)")
+    try:  # V8.4: a phrase spoken twice reads as broken writing
+        from pipeline.phase2_script import _shared_ngram
+        reps = [g for j in range(1, len(segs)) for i in range(j)
+                for g in [_shared_ngram(str(segs[i].get("narration", "")), str(segs[j].get("narration", "")))] if g]
+        if reps:
+            hard.append(f"script repeats phrase(s): {reps[:3]}")
+    except Exception:
+        pass
+    if fmt == "short" and 0 < dur < 22:
+        soft.append(f"short is only {dur:.1f}s (target 25-35 s)")
     fg = script.get("fact_gate")
     m["fact_gate"] = fg
     if fg == "fail":
