@@ -69,9 +69,28 @@ def _pixabay_hits(q: str, words: list[str]) -> int:
         return 0
 
 
+def _nasa_hits(q: str, words: list[str]) -> int:
+    """NASA Image & Video Library: public-domain launch/ISS/solar footage, no API key."""
+    try:
+        r = requests.get("https://images-api.nasa.gov/search",
+                         params={"q": q, "media_type": "video", "page_size": 10}, timeout=12)
+        items = r.json().get("collection", {}).get("items", []) if r.status_code == 200 else []
+        n = 0
+        for it in items[:10]:
+            d = (it.get("data") or [{}])[0]
+            if _relevant(f"{d.get('title', '')} {' '.join(d.get('keywords') or [])}", words):
+                n += 1
+        return n
+    except Exception:
+        return 0
+
+
 def shot_hits(q: str) -> int:
     words = _key_words(q)
-    return _pexels_hits(q, words) + _pixabay_hits(q, words)
+    n = _pexels_hits(q, words) + _pixabay_hits(q, words)
+    if n < 2:
+        n += _nasa_hits(q, words)
+    return n
 
 
 def score_topic(item: dict) -> tuple[float, list[str]]:
@@ -81,8 +100,15 @@ def score_topic(item: dict) -> tuple[float, list[str]]:
         return 0.0, []
     with ThreadPoolExecutor(max_workers=4) as ex:
         hits = list(ex.map(shot_hits, shots))
-    verified = [s for s, h in zip(shots, hits) if h >= 2]
-    print(f"[Feasibility] '{str(item.get('topic',''))[:60]}' -> {len(verified)}/{len(shots)} shots filmable {dict(zip(shots, hits))}")
+    # V6.1 literal-shot rule: a shot only counts if it shows the topic's actual SUBJECT. Metaphor
+    # stand-ins ("vintage alarm clock" for a time paradox) exist as stock but produce generic B-roll.
+    subj_words = set(_key_words(str(item.get("subject") or "")))
+    if not subj_words:
+        subj_words = set(_key_words(str(item.get("topic") or ""))[:3])
+    literal = [s for s in shots if subj_words & set(_key_words(s))]
+    verified = [s for s, h in zip(shots, hits) if h >= 2 and s in literal]
+    print(f"[Feasibility] '{str(item.get('topic',''))[:60]}' -> {len(verified)}/{len(shots)} literal+filmable "
+          f"(subject={sorted(subj_words)}) {dict(zip(shots, hits))}")
     return len(verified) / len(shots), verified
 
 

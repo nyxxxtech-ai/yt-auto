@@ -3471,6 +3471,35 @@ def _fetch_broll_core(query: str, format_type: str, segment_index: int, duration
     if _YOUTUBE_DL_DISABLED:
         candidates = [c for c in candidates if str(c.get("source", "")).lower() != "youtube"]
     candidates = [c for c in candidates if c.get("_score", 0.0) > 0.0]
+    # ── V6.1 subject-literal ranking: the video's SUBJECT must be what the clip shows ─────────
+    try:
+        from pipeline.visual_feasibility import _key_words as _vk, _relevant as _vr
+        _tj = {}
+        if os.path.exists("output/topic.json"):
+            with open("output/topic.json", "r") as _tf:
+                _tj = json.load(_tf)
+        _subj = set(_vk(str(_tj.get("subject") or "")))
+        _vshots = [v for v in (_tj.get("verified_shots") or []) if isinstance(v, str)]
+        _qwords = _vk(query)
+        _shot_hit = next((v for v in _vshots if set(_vk(v)) & set(_qwords)), None)
+        if _subj:
+            for c in candidates:
+                src = str(c.get("source", "")).lower()
+                if src not in ("pexels", "pixabay", "coverr"):
+                    continue
+                tags = c.get("tags")
+                meta = f"{c.get('title', '')} {' '.join(map(str, tags)) if isinstance(tags, list) else tags or ''}"
+                if _vr(meta, sorted(_subj)):
+                    c["_score"] = c.get("_score", 0.0) + 45.0
+                    if _shot_hit and _vr(meta, _vk(_shot_hit)):
+                        c["_score"] += 25.0
+                else:
+                    c["_score"] = c.get("_score", 0.0) - 45.0
+            print(f"[B-roll] Subject-literal ranking applied (subject={sorted(_subj)}, verified_shot={_shot_hit!r}).")
+            candidates = [c for c in candidates if c.get("_score", 0.0) > 0.0]
+    except Exception as _sl_err:
+        print(f"[B-roll] subject-literal ranking note: {_sl_err}")
+
     try:
         from pipeline.media_policy import reddit_enabled as _reddit_ok2
         if not _reddit_ok2():

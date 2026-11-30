@@ -101,13 +101,13 @@ CHANNEL_NICHE = os.environ.get("CHANNEL_NICHE", "science")
 CHANNEL_BOUNDARY = {
     "channel_id": "ch1",
     "name": "Channel 1: Science & Frontier Tech",
-    "niche_description": "Cutting-edge physical sciences, quantum mechanics, astrophysics, cosmology, nanotechnology, metamaterials, advanced materials science, and breakthrough physics.",
+    "niche_description": "Science you can SEE: real physics, chemistry and space phenomena captured on camera — extreme cold and heat, visible electricity and magnetism, rocket launches, impossible materials and Earth forces in action.",
     "allowed_subclusters": [
-        "quantum mechanics, entanglement, and subatomic physics",
-        "astrophysics, neutron stars, and deep cosmic phenomena",
-        "nanotechnology, molecular machines, and advanced metamaterials",
-        "advanced materials science, superconductors, and crystal lattices",
-        "theoretical physics, thermodynamics, and spacetime paradoxes"
+        "extreme cold and heat you can see: liquid nitrogen, molten metal, thermite, supercooled water, dry ice and flash freezing",
+        "visible electricity and magnetism: lightning, Tesla coils, ferrofluid, magnetic levitation, auroras and plasma",
+        "space you can actually film: rocket launches and landings, ISS footage, solar flares, eclipses and meteor showers",
+        "materials and fluids behaving impossibly on camera: non-Newtonian fluids, superhydrophobic coatings, aerogel, glass and high-speed slow motion",
+        "Earth physics in action: volcanoes, geysers, tornadoes, sinkholes, avalanches and giant waves"
     ],
     "strict_negative_constraints": [
         "NO civil construction, infrastructure, tunnels, bridges, dams, excavators, or skyscrapers.",

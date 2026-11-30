@@ -195,7 +195,8 @@ Each object must have exactly these fields:
 - "everyday_anchor": the ordinary object or experience a 12-year-old already knows that this story connects to (e.g. "your phone battery", "a frying pan", "a supermarket receipt"). Empty = reject.
 - "plain_title": the topic restated in <= 8 words with ZERO technical terms (no element names, no Latin, no acronyms).
 - "appeal": integer 1-10, how likely a NON-enthusiast stops scrolling. Be harsh: lab-only phenomena with no everyday consequence score <= 4.
-- "shot_list": 4 strings, each a 2-3 word stock-footage search query for a concrete REAL shot that tells this story (e.g. "tunnel boring machine", "liquid nitrogen pour", "mantis shrimp strike"). No abstract words, no 'concept', 'animation', 'diagram'.
+- "subject": the 1-3 word physical subject the whole video is about (e.g. "mantis shrimp", "ferrofluid", "Bagger 293").
+- "shot_list": 4 strings, each a 2-4 word stock-footage search query that LITERALLY shows the subject itself doing the thing in the story. At least 3 of the 4 must contain the subject word(s) (e.g. "mantis shrimp strike", "mantis shrimp close up", "ferrofluid spikes magnet"). NO metaphor or stand-in shots (no "alarm clock" for time, no "smartphone" for signals, no "surprised face").
 """
 
     print(f"[Phase1] Requesting topics for {niche_name} — subcluster: '{current_subcluster}' | trending: {is_trending}")
