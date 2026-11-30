@@ -408,7 +408,7 @@ def _build_plan_inner() -> dict:
             li, tile, sc = int(ln.get("line")), str(ln.get("tile")), int(ln.get("score") or 0)
         except Exception:
             continue
-        if tile in index and sc >= int(os.environ.get("YT_MOMENT_MIN", "75")) and tile not in used_tiles \
+        if tile in index and sc >= int(os.environ.get("YT_MOMENT_MIN", "82")) and tile not in used_tiles \
                 and per_vid.get(index[tile]["id"], 0) < max_per_vid and str(li) not in plan["lines"]:
             used_tiles.add(tile)
             per_vid[index[tile]["id"]] = per_vid.get(index[tile]["id"], 0) + 1

@@ -2873,14 +2873,24 @@ def _has_baked_text_ocr(frame_path: str) -> bool:
                     except Exception:
                         pass
 
+        # V7.3: generic words ("example", "figure", "preview"...) only count when the frame really holds text;
+        # alone they are OCR noise on textures / a 2-word lab label and cost us real footage.
+        weak_words = {"episode", "chapter", "presentation", "lecture", "bullet points", "definition", "summary",
+                      "overview", "agenda", "slide", "lesson", "diagram", "figure", "problem", "solution",
+                      "example", "formula", "download", "preview", "terms", "subject to", "investment", "consent"}
+        strong_words = watermark_words - weak_words
+
+        def _hit(txt: str, n_words: int) -> bool:
+            return any(wm in txt for wm in strong_words) or (n_words >= 5 and any(wm in txt for wm in weak_words))
+
         for f in frames:
             fw, fh = f.size
 
             # 1. Full frame check (catches slides, documents, and large banners)
             full_text = run_ocr(f, psm=6).lower()
-            if any(wm in full_text for wm in watermark_words):
-                return True
             words_full = re.findall(r'\b[a-z]{3,}\b', full_text)
+            if _hit(full_text, len(words_full)):
+                return True
             slide_keywords = {"agenda", "summary", "conclusion", "presentation", "slide", "chapter", "overview", "bullet"}
             if any(sk in full_text for sk in slide_keywords) and len(words_full) >= 5:
                 return True
@@ -2891,7 +2901,7 @@ def _has_baked_text_ocr(frame_path: str) -> bool:
             sub_crop = f.crop((int(fw * 0.05), int(fh * 0.68), int(fw * 0.95), fh))
             sub_text = run_ocr(sub_crop, psm=6).lower()
             sub_words = re.findall(r'\b[a-z]{3,}\b', sub_text)
-            if any(wm in sub_text for wm in watermark_words):
+            if _hit(sub_text, len(sub_words)):
                 return True
             if len(sub_words) >= 6:
                 return True
