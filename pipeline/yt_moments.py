@@ -181,6 +181,31 @@ def _keyframes(path: str, duration: float, max_n: int = 20) -> list[tuple[float,
     return out
 
 
+def _clip_select(kfs: list[tuple[float, bytes]], texts: list[str], keep: int = 20) -> list[tuple[float, bytes]]:
+    """V7.3: local MobileCLIP picks WHICH keyframes reach the (quota-limited) Gemini contact sheet:
+    best match to any narration line / the subject, >=2 s apart, then back in time order."""
+    if len(kfs) <= keep:
+        return kfs
+    try:
+        from pipeline import clip_rank
+        sim = clip_rank.similarity([b for _, b in kfs], texts)
+    except Exception:
+        sim = None
+    if sim is None:  # no CLIP: uniform sampling as before
+        step = len(kfs) / keep
+        return [kfs[int(i * step)] for i in range(keep)]
+    score = sim.max(axis=1)
+    order = sorted(range(len(kfs)), key=lambda i: -float(score[i]))
+    chosen = []
+    for i in order:
+        if all(abs(kfs[i][0] - kfs[j][0]) >= 2.0 for j in chosen):
+            chosen.append(i)
+        if len(chosen) >= keep:
+            break
+    print(f"[YTMoments] CLIP kept {len(chosen)}/{len(kfs)} keyframes (best sim {float(score.max()):.3f})")
+    return [kfs[i] for i in sorted(chosen, key=lambda i: kfs[i][0])]
+
+
 def _sheet(tiles: list[tuple[str, bytes]]) -> bytes:
     from PIL import Image, ImageDraw
     ims = [Image.open(io.BytesIO(b)).convert("RGB") for _, b in tiles]
@@ -335,10 +360,12 @@ def _build_plan_inner() -> dict:
                 return True
         return False
     sheets, index = [], {}
+    line_texts = [str(sg.get("narration") or "")[:200] for sg in segments] + [subject]
     for vi, m in enumerate(vids, 1):
-        kfs = _keyframes(m["path"], m["duration"], max_n=20)
+        kfs = _keyframes(m["path"], m["duration"], max_n=48)
         tiles = []
         kfs = [(t, b) for t, b in kfs if not _used_before(m["id"], t)]
+        kfs = _clip_select(kfs, line_texts, keep=20)
         for k, (t, b) in enumerate(kfs, 1):
             lab = f"V{vi}-{k:02d}"
             index[lab] = {"id": m["id"], "t": t}

@@ -38,7 +38,7 @@ shot close closeup macro slow motion footage video clip view scene background ci
 
 _CGI_RE = re.compile(r"\b(animation|animated|3d|render(ed|ing)?|cgi|abstract|digital art|wallpaper|illustration|"
                      r"motion graphics?|loop(able|ing)?|visuali[sz]er|particles?|hologram|futuristic background|"
-                     r"screensaver|cartoon|generated|ai art)\b", re.I)
+                     r"screensaver|cartoon|generated|ai art|simulation|simulated|sim)\b", re.I)
 
 
 def _words(s: str) -> set[str]:
@@ -75,6 +75,40 @@ def _search(fn, *args):
             print(f"[Precision] search {fn.__name__}{args[:1]} failed: {e}")
             _SEARCH_CACHE[key] = []
     return _SEARCH_CACHE[key]
+
+
+def _svs_candidates(query: str, n: int = 4) -> list[dict]:
+    """NASA Scientific Visualization Studio: public-domain 1080p science footage (no API key)."""
+    out = []
+    try:
+        r = requests.get("https://svs.gsfc.nasa.gov/api/search/", params={"search": query, "limit": n * 2}, timeout=20)
+        for it in (r.json().get("results") or [])[: n * 2]:
+            if len(out) >= n:
+                break
+            try:
+                d = requests.get(f"https://svs.gsfc.nasa.gov/api/{it['id']}/", timeout=20).json()
+            except Exception:
+                continue
+            mp4s, thumb = [], None
+            for g in d.get("media_groups") or []:
+                for x in g.get("items") or []:
+                    inst = x.get("instance") or x
+                    u = str(inst.get("url") or "")
+                    if u.endswith(".mp4") and 1080 <= int(inst.get("height") or 0) <= 2160:
+                        mp4s.append((int(inst.get("height") or 0), u))
+                    elif u.lower().endswith((".png", ".jpg")) and not thumb:
+                        thumb = u
+            if not mp4s:
+                continue
+            mp4s.sort()
+            mi = d.get("main_image") or {}
+            out.append({"video_url": mp4s[0][1].replace("http://", "https://"), "width": 1920, "height": mp4s[0][0],
+                        "thumb_url": (mi.get("url") if isinstance(mi, dict) else None) or thumb,
+                        "title": str(d.get("title") or ""), "tags": [str(k) for k in (d.get("keywords") or [])][:12],
+                        "page_url": str(d.get("url") or ""), "source": "NASA SVS"})
+    except Exception as e:
+        print(f"[Precision] NASA SVS search failed '{query}': {e}")
+    return out
 
 
 def _strip(cand: dict) -> bytes | None:
@@ -197,6 +231,9 @@ def fetch(query: str, format_type: str, segment_index, duration: float, narratio
         jobs.append((pb._pixabay_candidates, q, 8))
         if space:
             jobs.append((pb._nasa_candidates, q, 4, topic, channel))
+    if space:
+        for q in queries[:2]:
+            jobs.append((_svs_candidates, q, 3))
     with ThreadPoolExecutor(max_workers=3) as ex:
         results = list(ex.map(lambda j: _search(j[0], *j[1:]), jobs))
 
@@ -242,6 +279,19 @@ def fetch(query: str, format_type: str, segment_index, duration: float, narratio
         strips = list(ex.map(_strip, short))
     cands = [c for c, s in zip(short, strips) if s]
     thumbs = [s for s in strips if s]
+    # V7.3 local CLIP pre-rank: Gemini (quota-limited) only sees the 5 most plausible clips
+    if len(cands) > 5:
+        try:
+            from pipeline import clip_rank
+            sim = clip_rank.similarity(thumbs, [narration[:200], meta.get("subject") or query, query])
+            if sim is not None:
+                cs = sim.max(axis=1)
+                order = sorted(range(len(cands)), key=lambda i: -(float(cs[i]) * 300 + cands[i]["_tscore"] * 0.3))
+                cands = [cands[i] for i in order[:5]]
+                thumbs = [thumbs[i] for i in order[:5]]
+                print(f"[Precision] Segment {segment_index}: CLIP pre-rank kept 5/{len(order)} (top sim {float(cs.max()):.3f})")
+        except Exception as _ce:
+            print(f"[Precision] CLIP pre-rank skipped: {_ce}")
     if not cands:
         return _hold(pb, segment_index, out_path, w, h, duration, channel, used_urls, query, narration, topic)
 

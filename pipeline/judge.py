@@ -208,7 +208,7 @@ def delete_file_from_gemini(file_name: str, api_key: str):
 
 
 _CGI_TITLE_RE = re.compile(r"\b(animation|animated|3d|render(ed|ing)?|cgi|abstract|digital art|wallpaper|illustration|"
-                           r"motion graphics?|visuali[sz]er|particles?|hologram|screensaver|cartoon|generated)\b", re.I)
+                           r"motion graphics?|visuali[sz]er|particles?|hologram|screensaver|cartoon|generated|simulation|simulated)\b", re.I)
 
 
 def _real_footage_backstop(report: dict) -> dict:

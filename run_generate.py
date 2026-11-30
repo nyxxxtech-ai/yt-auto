@@ -210,6 +210,11 @@ def main():
                     idx, bpath = fut.result()
                     broll_files[idx] = bpath
             
+        try:
+            from pipeline import clip_rank as _cr
+            _cr.release()  # V7.3: free local CLIP (~250 MB) before captions/music/render
+        except Exception:
+            pass
         print("[Phase 5] Generating captions with word-level timing...")
         # Pass args.format to customize resolution/style
         captions_ass = phase5.generate_captions(audio_files, script, args.format)
