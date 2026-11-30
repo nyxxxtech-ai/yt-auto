@@ -449,10 +449,13 @@ def clip_for_segment(segment_index, duration: float, out_path: str, w: int, h: i
     start = max(0.0, min(ln["t"] - 0.4, max(0.0, m["duration"] - need - 0.2)))
     sx = ln.get("subject_x", 0.5)
     vert = h > w
+    # V7.3: 12% tighter than a plain fill so corner logos and burned-in subtitle bands fall outside the frame
+    zh = int(h * 1.12) // 2 * 2
     if vert and m["width"] > m["height"]:
-        vf = f"scale=-2:{h}:flags=lanczos,crop={w}:{h}:x='(iw-{w})*{sx:.3f}':y=0,setsar=1"
+        vf = f"scale=-2:{zh}:flags=lanczos,crop={w}:{h}:x='(iw-{w})*{sx:.3f}':y='(ih-{h})/2',setsar=1"
     else:
-        vf = f"scale={w}:{h}:force_original_aspect_ratio=increase:flags=lanczos,crop={w}:{h},setsar=1"
+        vf = (f"scale={int(w * 1.12) // 2 * 2}:{zh}:force_original_aspect_ratio=increase:flags=lanczos,"
+              f"crop={w}:{h},setsar=1")
     tmp = out_path.replace(".mp4", "_ytm.mp4")
     try:
         subprocess.run(["ffmpeg", "-v", "error", "-y", "-ss", f"{start:.2f}", "-i", m["path"], "-t", f"{need:.2f}",
@@ -471,7 +474,7 @@ def clip_for_segment(segment_index, duration: float, out_path: str, w: int, h: i
                        "tile": ln["tile"], "t": ln["t"], "vscore": ln["score"], "why": ln.get("why"),
                        # on-canvas subject position (vertical crop keeps sx*W; y maps 1:1) for annotations
                        "subject_canvas": [round(ln.get("subject_x", 0.5) * w) if (vert and m["width"] > m["height"]) else round(ln.get("subject_x", 0.5) * w),
-                                          round(ln.get("subject_y", 0.5) * h)]}, wf)
+                                          round(ln.get("subject_y", 0.5) * zh - (zh - h) / 2)]}, wf)
     except Exception:
         pass
     print(f"[YTMoments] Segment {segment_index}: {m['title'][:45]} @ {ln['t']:.1f}s score={ln['score']} ({ln.get('why', '')[:70]})")

@@ -366,6 +366,7 @@ def verify_video_frames(
         f"You are inspecting {len(frames)} actual video frame(s) extracted from a candidate B-roll clip.\n"
         f"Evaluate whether these frames are high-quality, authentic documentary B-roll, or if they must be REJECTED.\n\n"
         f"CRITICAL REJECTION RULES (Return is_valid=false):\n"
+        f"0. SMALL OVERLAYS ARE NOT A REASON TO REJECT: a small corner channel logo, a short on-screen label or a thin subtitle line covering under ~10% of the frame does NOT invalidate real, on-topic footage (it is cropped/covered in editing). Reject for text ONLY when text dominates the frame (>15%), it is a title card/slide, or a presenter talks to camera.\n"
         f"1. TALKING HEADS: Reject if the video shows a person speaking to the camera, YouTuber, vlogger, podcast presenter, or interview facecam.\n"
         f"2. FANTASY / AI SLOP / CGI: Reject fantasy CGI art, cloaked warlocks/wizards, demons, apocalyptic clouds, anime, or video game graphics.\n"
         f"3. 2D CARTOONS & DOODLES: Reject 2D cartoon animations, smiling/crying animated blobs/emojis, or childish educational drawings.\n"
