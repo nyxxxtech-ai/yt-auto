@@ -180,6 +180,19 @@ def fetch(query: str, format_type: str, segment_index, duration: float, narratio
     from pipeline.vision_match import vision_rank_broll_detailed
 
     t0 = time.monotonic()
+    # V7.4 shot plan: literal "what the camera shows" for THIS line drives every matcher below
+    try:
+        from pipeline import shot_plan
+        _sp = shot_plan.for_segment(segment_index)
+    except Exception:
+        _sp = {}
+    shows = _sp.get("shows", "")
+    must = _sp.get("must", [])
+    if shows:
+        narration = f"{narration} || SHOT MUST LITERALLY SHOW: {shows}"  # vision + inspection judge against the shot
+    if _sp.get("query"):
+        alt_queries = [query] + list(alt_queries or [])
+        query = _sp["query"]
     orientation = "portrait" if format_type == "short" else "landscape"
     w, h = (1080, 1920) if format_type == "short" else (1920, 1080)
     out_path = f"output/broll_{segment_index}.mp4"
@@ -255,12 +268,13 @@ def fetch(query: str, format_type: str, segment_index, duration: float, narratio
 
     line = _stems(narration)
     qwords = _stems(" ".join(queries[:2]))
+    must_st = _stems(" ".join(must))
     for c in pool:
         meta_words = _stems(f"{c.get('title', '')} {' '.join(c.get('tags') or [])}")
         s_hit = len(subject & meta_words)
         q_hit = len(qwords & meta_words)
         n_hit = len(line & meta_words)
-        sc = 40 * min(s_hit, 2) + 12 * min(q_hit, 3) + 6 * min(n_hit, 3)
+        sc = 40 * min(s_hit, 2) + 12 * min(q_hit, 3) + 6 * min(n_hit, 3) + 15 * min(len(must_st & meta_words), 2)
         if _CGI_RE.search(f"{c.get('title', '')} {' '.join(c.get('tags') or [])}"):
             sc -= 80  # CGI/motion-graphics stock: deep inspection rejects it anyway, after ~60 s of vision calls
         try:
@@ -285,7 +299,7 @@ def fetch(query: str, format_type: str, segment_index, duration: float, narratio
     if len(cands) > 5:
         try:
             from pipeline import clip_rank
-            sim = clip_rank.similarity(thumbs, [narration[:200], meta.get("subject") or query, query])
+            sim = clip_rank.similarity(thumbs, [shows or narration[:200], meta.get("subject") or query, query])
             if sim is not None:
                 cs = sim.max(axis=1)
                 order = sorted(range(len(cands)), key=lambda i: -(float(cs[i]) * 300 + cands[i]["_tscore"] * 0.3))

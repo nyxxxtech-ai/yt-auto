@@ -380,7 +380,13 @@ def _build_plan_inner() -> dict:
                 return True
         return False
     sheets, index = [], {}
-    line_texts = [str(sg.get("narration") or "")[:200] for sg in segments] + [subject]
+    try:
+        from pipeline import shot_plan
+        _plan = shot_plan.build(script, meta)
+    except Exception:
+        _plan = {}
+    shows_by_line = {i: (_plan.get(str(i)) or {}).get("shows", "") for i in range(len(segments))}
+    line_texts = [shows_by_line[i] or str(sg.get("narration") or "")[:200] for i, sg in enumerate(segments)] + [subject]
     for vi, m in enumerate(vids, 1):
         kfs = _keyframes(m["path"], m["duration"], max_n=48)
         tiles = []
@@ -393,6 +399,9 @@ def _build_plan_inner() -> dict:
         if tiles:
             sheets.append(_sheet(tiles))
         plan["videos"][m["id"]] = m
+    if any(shows_by_line.values()):
+        segments = [{**sg, "narration": f"{sg.get('narration', '')}  [SHOT: {shows_by_line[i]}]" if shows_by_line[i] else sg.get("narration", "")}
+                    for i, sg in enumerate(segments)]
     lines = _vision_map(sheets, segments, topic, subject) if sheets else []
     used_tiles = set()
     per_vid: dict[str, int] = {}
