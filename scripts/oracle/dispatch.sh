@@ -62,10 +62,9 @@ if [ ! -f "$YTDLP_MARK" ] || [ -n "$(find "$YTDLP_MARK" -mmin +4320 2>/dev/null)
   fi
   log "yt-dlp ${before:-?} -> $("$FLEET_DIR/venv/bin/yt-dlp" --version 2>/dev/null)"
 fi
-# WARP proxy health (YouTube CC footage needs it; pipeline falls back to stock if it is down)
-if ! timeout 20 curl -s -o /dev/null -x socks5h://127.0.0.1:40000 https://www.youtube.com/generate_204; then
-  log "WARP socks proxy not answering; YouTube CC tier will fall back to stock this run"
-fi
+# WARP guard: daemon health + 6-hourly YouTube canary + automatic identity rotation on bot-check
+# (shares yt_block_state.json and the daily rotation cap with pipeline/yt_moments.py)
+timeout 600 python3 "$FLEET_DIR/warp_guard.py" >/dev/null 2>&1 || true
 # big per-run caches (source videos for moment cuts) are never needed after a run
 for c in "${CHANNELS[@]}"; do rm -rf "$FLEET_DIR/$c/output/yt_src" 2>/dev/null; done
 
