@@ -2993,7 +2993,10 @@ def _deep_inspect_video_frames(
                     return False, f"Blank or dark featureless screen at t={ts:.2f}s (mean={mean_lum:.1f}, std={std_lum:.1f})"
 
             frac_white = float(np.mean(gray > 225))
-            if (mean_lum > 205.0 and std_lum < 35.0) or frac_white > 0.55:
+            _gw = gray.astype(np.int16)
+            _edge_w = float(((np.abs(np.diff(_gw, axis=1))[:-1, :] + np.abs(np.diff(_gw, axis=0))[:, :-1]) > 30).mean())
+            # V7.3: white-backdrop studio / backlit lab footage with a real subject has edges; blank slides don't
+            if ((mean_lum > 205.0 and std_lum < 35.0) or frac_white > 0.55) and (frac_white > 0.92 or _edge_w < 0.004):
                 return False, f"Blank white screen detected at t={ts:.2f}s (mean={mean_lum:.1f}, std={std_lum:.1f}, frac_white={frac_white:.2f})"
 
             combined_text = f"{topic} {narration} {query}".lower()
