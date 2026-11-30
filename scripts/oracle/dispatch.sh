@@ -38,6 +38,17 @@ exec 8>"$LOCK_FILE.probe"
 if ! flock -n 8; then exit 0; fi
 if ! flock -n "$LOCK_FILE" true; then exit 0; fi
 
+# ── Dead-process reaper: fleet is idle, so any leftover render process is an orphan ──
+for pid in $(pgrep -u ubuntu -f "ffmpeg|run_generate.py|run_publish.py|yt-dlp" 2>/dev/null); do
+  [ "$pid" = "$$" ] && continue
+  # only reap processes working inside the fleet dir (never the auto-apply fleet or bots)
+  case "$(readlink -f /proc/$pid/cwd 2>/dev/null)" in "$FLEET_DIR"/*) ;; *) continue;; esac
+  log "reaping orphan pid=$pid $(ps -o etime=,args= -p "$pid" 2>/dev/null | cut -c1-80)"
+  kill "$pid" 2>/dev/null; sleep 1; kill -9 "$pid" 2>/dev/null
+done
+for c in "${CHANNELS[@]}"; do find "$FLEET_DIR/$c/output" -maxdepth 1 -name "*.part" -mmin +60 -delete 2>/dev/null; done
+find /tmp -maxdepth 1 -user ubuntu \( -name "*.mp3" -o -name "*.wav" -o -name "*.mp4" -o -name "tmp*" -o -name "freesound_*" \) -mmin +240 -exec rm -rf {} + 2>/dev/null
+
 # ── Staged code deploys (applied only while the fleet is idle) ──────────────────
 for stg in "$FLEET_DIR"/staging/*/; do
   [ -d "$stg" ] || continue
