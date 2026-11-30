@@ -61,6 +61,11 @@ def split_combined_audio(combined_path: str, segments: list[dict]):
                 if w_text and w.get("start") is not None and w.get("end") is not None:
                     asr.append({"text": w_text, "start": float(w["start"]), "end": float(w["end"])})
         aligned_words = _align(script_words, asr, get_wav_duration(combined_path))
+        try:
+            from pipeline.word_align import release as _rel
+            _rel()
+        except Exception:
+            pass
         if not aligned_words:
             raise RuntimeError("word alignment found too few anchors")
         print(f"[TTS] Aligned {len(aligned_words)} script words to {len(asr)} ASR words.")

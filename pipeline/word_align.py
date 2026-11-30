@@ -39,7 +39,12 @@ def whisper_words(audio_path: str, prompt: str = "") -> list[dict]:
             name = os.environ.get("ALIGN_WHISPER_MODEL", "base.en")
             print(f"[Align] Loading faster-whisper '{name}' int8...")
             _MODEL = WhisperModel(name, device="cpu", compute_type="int8", cpu_threads=2, num_workers=1)
-        segs, _ = _MODEL.transcribe(audio_path, word_timestamps=True, beam_size=1, language="en",
+        import subprocess
+        import numpy as np
+        pcm = subprocess.run(["ffmpeg", "-v", "error", "-i", audio_path, "-ac", "1", "-ar", "16000", "-f", "f32le", "-"],
+                             capture_output=True, check=True, timeout=120).stdout
+        audio = np.frombuffer(pcm, dtype=np.float32)  # bypasses PyAV (server's av lacks metadata_errors kwarg)
+        segs, _ = _MODEL.transcribe(audio, word_timestamps=True, beam_size=1, language="en",
                                     initial_prompt=(prompt[:600] or None), condition_on_previous_text=False)
         out = []
         for s in segs:
@@ -101,3 +106,11 @@ def align(script_words: list[str], asr: list[dict], total: float | None = None) 
         out.append({"word": w, "start": st, "end": en})
         last = st + 0.02
     return out
+
+
+def release() -> None:
+    """Free the whisper model (~250 MB) once the take is aligned; captions reuse saved timings."""
+    global _MODEL
+    _MODEL = None
+    import gc
+    gc.collect()
