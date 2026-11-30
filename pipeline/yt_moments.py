@@ -68,6 +68,31 @@ def _proxy() -> str:
     return p.replace("socks5h://", "socks5://")
 
 
+def _block_file() -> str:
+    base = os.path.dirname(os.path.abspath(os.environ.get("GEMINI_STATE_FILE", "gemini_state.json")))
+    return os.environ.get("YT_STATE_FILE", os.path.join(base, "yt_block_state.json"))
+
+
+def yt_blocked() -> bool:
+    try:
+        return time.time() < float(json.load(open(_block_file())).get("until", 0))
+    except Exception:
+        return False
+
+
+def _note_bot_block(text: str) -> None:
+    """YouTube 'confirm you're not a bot' = IP reputation block. Back off fleet-wide for 12 h so runs don't
+    burn minutes on doomed downloads and the exit IP can recover (blocks usually lift within hours)."""
+    if "not a bot" in (text or "") or "Sign in to confirm" in (text or ""):
+        try:
+            with open(_block_file(), "w") as f:
+                json.dump({"until": time.time() + float(os.environ.get("YT_BLOCK_BACKOFF_S", "43200")),
+                           "noted": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}, f)
+            print("[YTMoments] YouTube bot-check on this IP; YouTube tier paused 12 h (other real-footage sources continue).")
+        except Exception:
+            pass
+
+
 def _ytdlp() -> list[str]:
     from pipeline.phase4_broll import _get_ytdlp_bin
     return _get_ytdlp_bin()
@@ -106,7 +131,7 @@ def _download(vid: str) -> dict | None:
     if os.path.exists(out) and os.path.exists(meta_f):
         return json.load(open(meta_f))
     cmd = _ytdlp() + [
-        "--proxy", _proxy(), "--no-playlist", "--no-warnings",
+        "--proxy", _proxy(), "--no-playlist", "--no-warnings", "--sleep-requests", "1.5",
         "--match-filter", "license*='Creative Commons'",
         "-S", "vcodec:h264,res:1080,ext:mp4", "-f", "bv*[height>=720]/b[height>=720]",
         "--max-filesize", "150M", "-o", out,
@@ -119,6 +144,7 @@ def _download(vid: str) -> dict | None:
     except Exception as e:
         print(f"[YTMoments] download timeout {vid}: {e}")
         return None
+    _note_bot_block(r.stderr + r.stdout)
     line = next((l for l in r.stdout.splitlines() if "\t" in l), "")
     p = line.split("\t")
     if len(p) < 7 or "creative commons" not in p[0].lower() or not os.path.exists(out):
@@ -151,6 +177,109 @@ def _download(vid: str) -> dict | None:
     json.dump(meta, open(meta_f, "w"))
     print(f"[YTMoments] got {vid} {meta['width']}x{meta['height']} {meta['duration']:.0f}s '{meta['title'][:50]}' [{meta['license'][:30]}]")
     return meta
+
+
+_OK_LIC = re.compile(r"^(cc0|public domain|pd|cc[- ]by[- ]?\d(\.\d)?|cc by \d(\.\d)?|cc-by-\d(\.\d)?)$", re.I)
+
+
+def _commons_videos(q: str, n: int = 6) -> list[dict]:
+    """Wikimedia Commons videos under CC0 / PD / CC BY only (no share-alike, no NC)."""
+    import requests
+    from html import unescape
+    try:
+        r = requests.get("https://commons.wikimedia.org/w/api.php", params={
+            "action": "query", "format": "json", "generator": "search", "gsrnamespace": 6,
+            "gsrsearch": f"filetype:video {q}", "gsrlimit": n * 2, "prop": "imageinfo",
+            "iiprop": "url|size|extmetadata", "iiextmetadatafilter": "LicenseShortName|Artist"},
+            headers={"User-Agent": "yt-auto-research/1.0 (educational documentary pipeline)"}, timeout=20)
+        out = []
+        for pg in (r.json().get("query", {}).get("pages", {}) or {}).values():
+            ii = (pg.get("imageinfo") or [{}])[0]
+            em = ii.get("extmetadata") or {}
+            lic = str((em.get("LicenseShortName") or {}).get("value", "")).strip()
+            if not _OK_LIC.match(lic) or "sa" in lic.lower().split():
+                continue
+            if int(ii.get("height") or 0) < 480 or float(ii.get("duration") or 0) < 8 or int(ii.get("size") or 0) > 150e6:
+                continue
+            artist = re.sub(r"<[^>]+>", "", unescape(str((em.get("Artist") or {}).get("value", "")))).strip()[:60]
+            out.append({"id": "wm_" + str(pg.get("pageid")), "title": str(pg.get("title", "")).replace("File:", ""),
+                        "url": ii.get("url"), "page_url": ii.get("descriptionurl"), "license": lic,
+                        "uploader": artist or "Wikimedia Commons", "duration": float(ii.get("duration") or 0),
+                        "width": int(ii.get("width") or 0), "height": int(ii.get("height") or 0), "source": "Wikimedia Commons"})
+        return out[:n]
+    except Exception as e:
+        print(f"[YTMoments] Commons search failed '{q}': {e}")
+        return []
+
+
+def _archive_videos(q: str, n: int = 4) -> list[dict]:
+    """Internet Archive films that are public domain / CC0 / CC BY (licenceurl checked)."""
+    import requests
+    try:
+        r = requests.get("https://archive.org/advancedsearch.php", params={
+            "q": f'({q}) AND mediatype:movies AND (licenseurl:*publicdomain* OR licenseurl:*licenses/by/*)',
+            "fl[]": ["identifier", "title", "licenseurl", "creator"], "rows": n * 2, "output": "json"}, timeout=25)
+        out = []
+        for d in r.json().get("response", {}).get("docs", [])[: n * 2]:
+            lic = str(d.get("licenseurl") or "")
+            if "-sa" in lic or "-nc" in lic or "-nd" in lic:
+                continue
+            ident = d.get("identifier")
+            try:
+                md = requests.get(f"https://archive.org/metadata/{ident}", timeout=20).json()
+            except Exception:
+                continue
+            best = None
+            for f in md.get("files", []):
+                nm = str(f.get("name", ""))
+                sz = int(f.get("size") or 0)
+                if nm.lower().endswith(".mp4") and 2e6 < sz < 150e6 and (best is None or sz > best[1]):
+                    best = (nm, sz, float(f.get("length") or 0))
+            if not best:
+                continue
+            import urllib.parse as _up
+            out.append({"id": "ia_" + ident, "title": str(d.get("title") or ident), "page_url": f"https://archive.org/details/{ident}",
+                        "url": f"https://archive.org/download/{ident}/{_up.quote(best[0])}", "license": lic or "Public domain",
+                        "uploader": str(d.get("creator") or "Internet Archive")[:60] if not isinstance(d.get("creator"), list) else str(d["creator"][0])[:60],
+                        "duration": best[2], "width": 0, "height": 0, "source": "Internet Archive"})
+            if len(out) >= n:
+                break
+        return out
+    except Exception as e:
+        print(f"[YTMoments] Archive search failed '{q}': {e}")
+        return []
+
+
+def _download_direct(c: dict) -> dict | None:
+    """Download an open-licence video file and probe it (same meta shape as the YouTube path)."""
+    import requests
+    os.makedirs(CACHE, exist_ok=True)
+    out = os.path.join(CACHE, f"{c['id']}.mp4")
+    try:
+        if not os.path.exists(out):
+            with requests.get(c["url"], stream=True, timeout=60,
+                              headers={"User-Agent": "yt-auto-research/1.0 (educational documentary pipeline)"}) as r:
+                r.raise_for_status()
+                with open(out + ".part", "wb") as f:
+                    for ch in r.iter_content(1 << 16):
+                        f.write(ch)
+            os.replace(out + ".part", out)
+        pj = json.loads(subprocess.check_output(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+                                                 "stream=width,height:format=duration", "-of", "json", out], timeout=60))
+        st = (pj.get("streams") or [{}])[0]
+        meta = {**c, "path": out, "width": int(st.get("width") or 0), "height": int(st.get("height") or 0),
+                "duration": float((pj.get("format") or {}).get("duration") or 0), "channel_url": c.get("page_url", "")}
+        if meta["height"] < 480 or meta["duration"] < 6:
+            return None
+        print(f"[YTMoments] got {c['source']} {meta['width']}x{meta['height']} {meta['duration']:.0f}s '{meta['title'][:50]}' [{c['license'][:30]}]")
+        return meta
+    except Exception as e:
+        print(f"[YTMoments] direct download failed {c.get('id')}: {e}")
+        try:
+            os.remove(out + ".part")
+        except OSError:
+            pass
+        return None
 
 
 def _keyframes(path: str, duration: float, max_n: int = 20) -> list[tuple[float, bytes]]:
@@ -340,7 +469,12 @@ def _build_plan_inner() -> dict:
     for s in (meta.get("verified_shots") or [])[:1]:
         queries.append(s)
     found: dict[str, dict] = {}
-    for q in queries[:4]:
+    if yt_blocked():
+        print("[YTMoments] YouTube tier paused (recent bot-check); using Commons/Archive open-licence footage.")
+        queries_yt = []
+    else:
+        queries_yt = queries
+    for q in queries_yt[:4]:
         if time.monotonic() - t0 > 240:
             break
         for r in _search(q):
@@ -360,11 +494,34 @@ def _build_plan_inner() -> dict:
           "; ".join(r['title'][:40] for _, r in ranked[:4]))
     vids = []
     for _, r in ranked[:5]:
-        if len(vids) >= 3 or time.monotonic() - t0 > 420:
+        if len(vids) >= 3 or time.monotonic() - t0 > 420 or yt_blocked():
             break
         m = _download(r["id"])
         if m:
+            m.setdefault("source", "YouTube")
             vids.append(m)
+    # open-licence real-footage sources fill the remaining slots (and fully replace YouTube when it is blocked)
+    if len(vids) < 3:
+        alt = []
+        for q in [x for x in (head, subject) if x][:2]:
+            alt += _commons_videos(q, 4) + _archive_videos(q, 3)
+        seen_ids = set()
+        alt_ranked = []
+        for c in alt:
+            if c["id"] in seen_ids or _BAN.search(c["title"]) or _STOCK.search(c["title"]):
+                continue
+            seen_ids.add(c["id"])
+            tst = _stems(c["title"])
+            sc = 45 * min(len(head_st & tst), 2) + 15 * min(len(subj_st & tst), 2)
+            if sc > 0:
+                alt_ranked.append((sc, c))
+        alt_ranked.sort(key=lambda x: -x[0])
+        for _, c in alt_ranked:
+            if len(vids) >= 3 or time.monotonic() - t0 > 480:
+                break
+            m = _download_direct(c)
+            if m:
+                vids.append(m)
     if not vids:
         return plan
     try:
@@ -475,11 +632,12 @@ def clip_for_segment(segment_index, duration: float, out_path: str, w: int, h: i
         return None
     try:
         with open(f"output/broll_{segment_index}_credit.json", "w") as cf:
-            json.dump({"source": "YouTube", "uploader_name": m["uploader"], "uploader_handle": m["uploader"],
-                       "channel_url": m["channel_url"], "video_url": f"https://www.youtube.com/watch?v={m['id']}",
+            json.dump({"source": m.get("source", "YouTube"), "uploader_name": m["uploader"], "uploader_handle": m["uploader"],
+                       "channel_url": m.get("channel_url", ""),
+                       "video_url": m.get("page_url") or f"https://www.youtube.com/watch?v={m['id']}",
                        "title": m["title"], "license": m["license"]}, cf)
         with open(f"output/broll_{segment_index}_winner.json", "w") as wf:
-            json.dump({"matched_query": m["title"], "source": "YouTube CC", "engine": "yt_moments",
+            json.dump({"matched_query": m["title"], "source": f"{m.get('source', 'YouTube')} (open licence)", "engine": "yt_moments",
                        "tile": ln["tile"], "t": ln["t"], "vscore": ln["score"], "why": ln.get("why"),
                        # on-canvas subject position (vertical crop keeps sx*W; y maps 1:1) for annotations
                        "subject_canvas": [round(ln.get("subject_x", 0.5) * w) if (vert and m["width"] > m["height"]) else round(ln.get("subject_x", 0.5) * w),
