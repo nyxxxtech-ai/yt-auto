@@ -634,18 +634,35 @@ You MUST return your response ONLY as a raw JSON object with no markdown syntax.
     # --- FACT VERIFICATION ---
     if not is_fallback_script:
         print("Running fact verification on the generated script...")
-        verification_prompt = f"""You are a fact checker. Verify the scientific accuracy of each segment's narration in the following script JSON:
+        verification_prompt = f"""You are a rigorous science fact checker. Use Google Search to verify, do not rely on memory.
+TOPIC PREMISE: {topic.get('topic', '')}
+SCRIPT JSON:
 {json.dumps(script, indent=2)}
 
-Check if all claims are backed by credible scientific consensus.
-Return ONLY the modified script JSON with an added `"verified": true` or `"verified": false` field inside EACH segment object in the "segments" list.
-If a claim is unverifiable, speculative, or false, mark `"verified": false`.
+1. First check the TOPIC PREMISE and the script "title" themselves. Popular myths are common (e.g. dry ice
+   "screams" when METAL touches it, not when dropped in water). If the premise or title is wrong, set
+   "premise_ok": false, give "premise_correction" (one sentence, the true mechanism) and a corrected "title"
+   of similar length and style.
+2. Check every segment narration against credible sources. If a claim is false, exaggerated, unverifiable or
+   follows a wrong premise, set "verified": false in that segment AND rewrite its "narration" to be accurate
+   in the same punchy style and similar length.
+Return ONLY the script JSON with "premise_ok", optional "premise_correction", "title", and "verified" on EACH segment.
 """
         try:
-            verified_text = client.generate_text(verification_prompt, use_grounding=False, temperature=0.2)
+            # V7.3: grounded (Google Search) instead of model memory; the grounding cascade handles quota
+            verified_text = client.generate_text(verification_prompt, use_grounding=True, temperature=0.2)
             verified_script = _robust_json_loads(verified_text)
             if isinstance(verified_script, list):
                 verified_script = {"segments": verified_script}
+            if isinstance(verified_script, dict) and verified_script.get("premise_ok") is False:
+                corr = str(verified_script.get("premise_correction") or "").strip()
+                new_title = str(verified_script.get("title") or "").strip()
+                print(f"[FactCheck] Topic premise corrected: {corr[:160]}")
+                if new_title and len(new_title) <= 100:
+                    script["title"] = new_title
+                script["premise_correction"] = corr
+                if isinstance(topic, dict) and corr:
+                    topic["premise_correction"] = corr
             if isinstance(verified_script, dict) and "segments" in verified_script and isinstance(verified_script["segments"], list):
                 verified_map = {}
                 for s in verified_script["segments"]:
