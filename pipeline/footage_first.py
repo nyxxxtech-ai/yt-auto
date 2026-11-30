@@ -27,6 +27,7 @@ import time
 PATH = "output/footage_plan.json"
 MIN_SHOTS = int(os.environ.get("FOOTAGE_MIN_SHOTS", "4"))
 MIN_SCORE = int(os.environ.get("FOOTAGE_MIN_SCORE", "75"))
+TOPIC_MATCH_MIN = int(os.environ.get("FOOTAGE_TOPIC_MATCH_MIN", "70"))
 MAX_PER_SOURCE = int(os.environ.get("FOOTAGE_MAX_PER_SOURCE", "3"))
 
 
@@ -132,10 +133,14 @@ def _storyboard(sheets: list[bytes], topic: dict, subject: str, n: int, titles: 
         "score = how strong and clearly-on-subject that shot is as real footage (0-100).\n"
         "shows = what the camera LITERALLY shows (<= 18 words, concrete, no interpretation).\n"
         "subject_x / subject_y = centre of the main subject in the tile (0..1).\n"
+        "Prefer shots of the topic's EXACT event (e.g. for 'metal dropped into water': metal entering water, the splash, "
+        "the steam) over loosely related ones (metal near a vegetable, a pot boiling).\n"
         "story = one sentence: what this footage, in this order, actually shows (the TRUE phenomenon on screen).\n"
+        "topic_match = 0-100: how literally the chosen shots show the TOPIC's specific event as stated (100 = the exact "
+        "event is clearly visible in at least 2 shots; 40 = related subject but a different event).\n"
         "feasible = false if fewer than "
         f"{MIN_SHOTS} strong real on-subject shots exist.\n"
-        'Return JSON: {"feasible": true, "story": "...", "shots": [{"tile": "V1-03", "shows": "...", "score": 88, '
+        'Return JSON: {"feasible": true, "story": "...", "topic_match": 85, "shots": [{"tile": "V1-03", "shows": "...", "score": 88, '
         '"subject_x": 0.5, "subject_y": 0.5}]}'
     )
     parts = [{"text": prompt}] + [{"inlineData": {"mimeType": "image/jpeg", "data": base64.b64encode(s).decode()}}
@@ -252,7 +257,16 @@ def scout(topic: dict, n_shots: int = 5) -> dict | None:
         print(f"[Footage]   shot {i + 1}: {s['tile']} @{s['t']:.1f}s ({s['score']}) {s['shows'][:90]}")
     if not feasible:
         return None
-    plan = {"subject": subject, "story": str(sb.get("story") or "")[:300], "shots": shots,
+    try:
+        tm = int(sb.get("topic_match") if sb.get("topic_match") is not None else 100)
+    except (TypeError, ValueError):
+        tm = 100
+    # V8.5: footage of a related-but-different event -> tell THAT story (script/title follow the real footage)
+    retarget = tm < TOPIC_MATCH_MIN and bool(str(sb.get("story") or "").strip())
+    if retarget:
+        print(f"[Footage] topic_match {tm} < {TOPIC_MATCH_MIN}: retargeting the story to what the footage shows.")
+    plan = {"subject": subject, "story": str(sb.get("story") or "")[:300], "shots": shots, "topic_match": tm,
+            "retarget": retarget,
             "videos": {k: v for k, v in metas.items() if k in per}}
     os.makedirs("output", exist_ok=True)
     with open(PATH + ".tmp", "w") as f:
@@ -289,6 +303,19 @@ def commit(script: dict) -> None:
                          "subject_x": s["subject_x"], "subject_y": s["subject_y"], "why": s["shows"]}
         sp[str(i)] = {"shows": s["shows"], "must": [plan.get("subject", "")][:1],
                       "query": " ".join(str(sg.get("broll_query") or plan.get("subject", "")).split()[:4])}
+    # V8.5: script came back longer than the storyboard -> continue the LAST shot's source in time order
+    # (same scene, new frames) instead of letting the extra line search the web for an unrelated clip.
+    if plan["shots"] and len(segs) > len(plan["shots"]):
+        last = plan["shots"][-1]
+        dur = float((plan["videos"].get(last["id"]) or {}).get("duration") or 0)
+        for k, i in enumerate(range(len(plan["shots"]), len(segs)), 1):
+            t = last["t"] + 4.0 * k
+            if dur and t + 3.5 > dur:
+                break
+            lines[str(i)] = {"id": last["id"], "t": t, "tile": last["tile"] + f"+{k}", "score": last["score"],
+                             "subject_x": last["subject_x"], "subject_y": last["subject_y"], "why": last["shows"]}
+            sp[str(i)] = {"shows": last["shows"], "must": [plan.get("subject", "")][:1],
+                          "query": " ".join(str(segs[i].get("broll_query") or plan.get("subject", "")).split()[:4])}
     ym._save_plan({"lines": lines, "videos": plan["videos"], "served": []})
     try:
         with open("output/shot_plan.json", "w") as f:

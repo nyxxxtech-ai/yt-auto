@@ -149,6 +149,12 @@ def main():
                     print(f"[Footage] scout error: {_fe}")
                     _fp = None
                 if _fp:
+                    if _fp.get("retarget") and _fp.get("story"):
+                        topic = dict(topic, original_topic=topic.get("topic", ""),
+                                     topic=f"{_fp.get('subject', '')}: {_fp['story']}"[:240], short_hook=_fp["story"][:200])
+                        print(f"[Footage] topic retargeted to the real footage: '{topic['topic'][:110]}'")
+                        with open(topic_json_path, "w") as f:
+                            json.dump(topic, f, indent=2)
                     break
                 _tried.append(topic.get("topic", ""))
                 _alt = footage_first.pick_alternative_topic(_tried)
