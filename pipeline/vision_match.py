@@ -23,7 +23,8 @@ import re as _re_mod
 DARK_SUBJECT_RE = _re_mod.compile(
     r"\b(aurora|auroras|northern lights|southern lights|night sky|starry|stars?|milky way|galax\w*|nebula\w*|"
     r"space|orbit\w*|astronaut\w*|iss|planet\w*|moon|lunar|eclipse|meteor\w*|comet|telescope|cosmos|cosmic|"
-    r"deep sea|abyss\w*|bioluminesc\w*|firefl\w*|glow\w*|lightning|lava|volcan\w*|neon|night)\b", _re_mod.I)
+    r"deep sea|abyss\w*|bioluminesc\w*|firefl\w*|glow\w*|lightning|lava|volcan\w*|neon|night|"
+    r"steam|geysers?|smoke|fog|mist|clouds?|snow\w*|blizzard|waterfalls?|spray|underwater|ocean|sky)\b", _re_mod.I)
 
 
 def is_dark_subject(text: str) -> bool:
@@ -365,6 +366,7 @@ def verify_video_frames(
     narration: str,
     query: str,
     topic: str = "",
+    trusted: bool = False,
 ) -> tuple[bool, str]:
     """
     Performs deep multi-frame visual verification on downloaded candidate video frames.
@@ -442,7 +444,7 @@ def verify_video_frames(
     )
 
     # Fast local pre-check to reject pure black or blank white frames instantly
-    h_ok, h_reason = _heuristic_frame_check(frames, topic=topic, narration=narration, query=query)
+    h_ok, h_reason = _heuristic_frame_check(frames, topic=topic, narration=narration, query=query, trusted=trusted)
     if not h_ok:
         print(f"[VisionMatch] Candidate frame pre-check REJECTED: {h_reason}")
         return False, h_reason

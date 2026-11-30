@@ -3048,7 +3048,7 @@ def _deep_inspect_video_frames(
             try:
                 from pipeline.vision_match import verify_video_frames
                 selected_frames = [frame_bytes_list[0], frame_bytes_list[1], frame_bytes_list[2]] if len(frame_bytes_list) >= 3 else frame_bytes_list
-                is_valid, vision_reason = verify_video_frames(selected_frames, narration, query, topic=topic)
+                is_valid, vision_reason = verify_video_frames(selected_frames, narration, query, topic=topic, trusted=trusted)
                 if not is_valid:
                     return False, f"Vision rejected frames: {vision_reason}"
             except Exception as e_v:
