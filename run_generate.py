@@ -196,6 +196,8 @@ def main():
             try:
                 from pipeline import footage_first
                 footage_first.commit(script)
+                with open(script_json_path, "w") as f:  # commit may fold extra lines into their neighbour
+                    json.dump(script, f, indent=2)
             except Exception as _ce:
                 print(f"[Footage] commit failed: {_ce}")
         from pipeline.config import CHANNEL_NICHE

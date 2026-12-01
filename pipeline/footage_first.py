@@ -365,20 +365,29 @@ def commit(script: dict) -> None:
                          "subject_x": s["subject_x"], "subject_y": s["subject_y"], "why": s["shows"]}
         sp[str(i)] = {"shows": s["shows"], "must": [plan.get("subject", "")][:1],
                       "query": " ".join(str(sg.get("broll_query") or plan.get("subject", "")).split()[:4])}
-    # V8.5: script came back longer than the storyboard -> continue the LAST shot's source in time order
-    # (same scene, new frames) instead of letting the extra line search the web for an unrelated clip.
+    # V8.9: script came back longer than the storyboard -> extra lines take UNUSED storyboard spares (each already
+    # checked distinct from the shots); if none remain, the extra line is merged into the previous one. (V8.5
+    # continued the last shot 7 s later: on continuous footage that is the same picture -> judge duplicate.)
+    free = list(plan.get("spares") or [])
     if plan["shots"] and len(segs) > len(plan["shots"]):
-        last = plan["shots"][-1]
-        dur = float((plan["videos"].get(last["id"]) or {}).get("duration") or 0)
-        for k, i in enumerate(range(len(plan["shots"]), len(segs)), 1):
-            t = last["t"] + MIN_GAP_S * k
-            if dur and t + 3.5 > dur:
-                break
-            lines[str(i)] = {"id": last["id"], "t": t, "tile": last["tile"] + f"+{k}", "score": last["score"],
-                             "subject_x": last["subject_x"], "subject_y": last["subject_y"], "why": last["shows"]}
-            sp[str(i)] = {"shows": last["shows"], "must": [plan.get("subject", "")][:1],
-                          "query": " ".join(str(segs[i].get("broll_query") or plan.get("subject", "")).split()[:4])}
-    ym._save_plan({"lines": lines, "videos": plan["videos"], "served": [], "spares": plan.get("spares") or [],
+        i = len(plan["shots"])
+        while i < len(segs):
+            if free:
+                x = free.pop(0)
+                lines[str(i)] = {"id": x["id"], "t": x["t"], "tile": x["tile"], "score": x["score"],
+                                 "subject_x": x["subject_x"], "subject_y": x["subject_y"], "why": x.get("why", "")}
+                sp[str(i)] = {"shows": x.get("why", ""), "must": [plan.get("subject", "")][:1],
+                              "query": " ".join(str(segs[i].get("broll_query") or plan.get("subject", "")).split()[:4])}
+                i += 1
+                continue
+            prev = segs[i - 1]  # no distinct footage left: fold this line into the previous one
+            prev["narration"] = f"{str(prev.get('narration', '')).rstrip()} {str(segs[i].get('narration', '')).strip()}".strip()
+            prev.pop("tts_text", None)
+            print(f"[Footage] script line {i} merged into line {i - 1} (no distinct footage left)")
+            del segs[i]
+        if "segment_count" in script:
+            script["segment_count"] = len(segs)
+    ym._save_plan({"lines": lines, "videos": plan["videos"], "served": [], "spares": free,
                    "spares_used": []})
     try:
         with open("output/shot_plan.json", "w") as f:

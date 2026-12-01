@@ -778,6 +778,10 @@ def spare_for_segment(segment_index, duration: float, out_path: str, w: int, h: 
                     continue
                 if any(i == l.get("id") and abs(t2 - tt) < 7 for i, tt in taken):
                     continue
+                # V8.9: only CONTINUOUS footage: a hard cut between the proven moment and t2 means an edited
+                # compilation (rocket on pad -> lunar rover 9 s later), so that window proves nothing.
+                if m0.get("path") and _scene_cuts(m0["path"], min(t2, float(l.get("t", 0))), abs(dt)):
+                    continue
                 spares = spares + [{"id": l["id"], "t": t2, "tile": f"{l['tile']}{dt:+.0f}s", "score": l.get("score", 80) - 5,
                                     "why": l.get("why", ""), "subject_x": l.get("subject_x", 0.5),
                                     "subject_y": l.get("subject_y", 0.5)}]
