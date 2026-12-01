@@ -213,14 +213,21 @@ def generate_script(topic: dict, format_type: str) -> dict:
     if format_type == "short":
         segment_count = random.choices([4, 5, 6], weights=[15, 65, 20], k=1)[0]
         footage_block = ""
+        _words_lo = _words_hi = None
         try:  # V8: the storyboard fixes the number and content of lines
             from pipeline import footage_first as _ff
             _fplan = _ff.load()
             if _fplan:
                 segment_count = len(_fplan["shots"])
                 footage_block = _ff.prompt_block(_fplan)
+                _wb = [_ff.word_budget(x) for x in _fplan["shots"]]
+                if all(_wb):  # V9: total length follows the real shots, never the other way round
+                    _words_hi = min(segment_count * 18, sum(_wb))
+                    _words_lo = max(segment_count * 8, int(_words_hi * 0.75))
         except Exception as _ffe:
             print(f"[Phase2 Script] footage plan unavailable: {_ffe}")
+        if _words_hi is None:
+            _words_lo, _words_hi = segment_count * 15, segment_count * 18
         
         hook_pattern = random.choice(HOOK_PATTERNS)
         hook_formatted = hook_pattern.format(
@@ -274,7 +281,7 @@ def generate_script(topic: dict, format_type: str) -> dict:
 Topic angle (short hook from research, rewrite freely): "{topic.get('short_hook', '')}".
 {lang_instruction}
 {footage_block}
-BEAT STRUCTURE ({segment_count} lines, {segment_count * 15}-{segment_count * 18} words total (25-35 s), spoken at ~2.7 words/second; each line hands off to the next, never a list of facts):
+BEAT STRUCTURE ({segment_count} lines, {_words_lo}-{_words_hi} words total, spoken at ~2.7 words/second; each line hands off to the next, never a list of facts):
 - LINE 1 HOOK (6-10 words): subject + the oddity in the first 4 words. Literal, true, camera-showable. No hype adjectives,
   never a question ("Did you know/Have you ever/What if/Could" are banned). e.g. "A hotter pan makes water last longer."
 - LINE 2 GAP: the concrete question the hook raises, with one real number or comparison. End on tension, not an answer.

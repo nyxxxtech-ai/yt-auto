@@ -807,23 +807,52 @@ def _cut(segment_index, idx, ln, plan, duration, out_path, w, h):
     m = plan["videos"].get(ln["id"])
     if not m or not os.path.exists(m["path"]):
         return None
-    # 2x line length: phase7's jump-cut / shot B then shows NEW frames instead of replaying 0..dur
-    _room = m["duration"] - max(0.0, ln["t"] - 0.4) - 0.2
-    need = max(float(duration) + 0.8, min(2 * float(duration) + 1.0, _room))
-    start = max(0.0, min(ln["t"] - 0.4, max(0.0, m["duration"] - need - 0.2)))
-    start, need = _scene_bounds(m["path"], start, need, float(ln["t"]), float(duration))
-    sx = ln.get("subject_x", 0.5)
+    stretch, pan = 1.0, None
+    if "start" in ln and "end" in ln:
+        # V9: scene-true shot window (watched in/out when refined). Stay INSIDE the shot: start at the watched
+        # in-point, run to the shot's end at most; if the line is longer than the shot, slow the footage
+        # (<= 1.25x) instead of crossing a cut into unrelated material.
+        s0, s1 = float(ln["start"]), float(ln["end"])
+        a = float(ln.get("in", s0))
+        want = float(duration) + 0.3
+        if s1 - a >= want:
+            start, need = a, min(s1 - a, 2 * float(duration) + 1.0)
+        elif s1 - s0 >= want:
+            start, need = s1 - want, want
+        else:
+            start, need = s0, max(0.5, s1 - s0)
+            stretch = min(1.25, want / need)
+            if need * stretch < float(duration) - 0.05:
+                print(f"[YTMoments] Segment {segment_index}: shot {s1 - s0:.1f}s < line {duration:.1f}s even at 1.25x")
+        start, need = _scene_bounds(m["path"], start, need, start + 0.3, min(float(duration), need * stretch) / stretch - 0.3)
+        if "sx0" in ln and "sx1" in ln and abs(float(ln["sx1"]) - float(ln["sx0"])) > 0.06:
+            pan = (float(ln["sx0"]), float(ln["sx1"]), max(1.0, float(ln.get("out", s1)) - start))
+    else:
+        # 2x line length: phase7's jump-cut / shot B then shows NEW frames instead of replaying 0..dur
+        _room = m["duration"] - max(0.0, ln["t"] - 0.4) - 0.2
+        need = max(float(duration) + 0.8, min(2 * float(duration) + 1.0, _room))
+        start = max(0.0, min(ln["t"] - 0.4, max(0.0, m["duration"] - need - 0.2)))
+        start, need = _scene_bounds(m["path"], start, need, float(ln["t"]), float(duration))
+    sx = ln.get("sx0", ln.get("subject_x", 0.5))
     vert = h > w
     # V7.3: 12% tighter than a plain fill so corner logos and burned-in subtitle bands fall outside the frame
     zh = int(h * 1.12) // 2 * 2
     if vert and m["width"] > m["height"]:
-        vf = f"scale=-2:{zh}:flags=lanczos,crop={w}:{h}:x='(iw-{w})*{sx:.3f}':y='(ih-{h})/2',setsar=1"
+        if pan:  # V9 smart reframe: the crop follows the subject from its in-point x to its out-point x (eased)
+            x0, x1, T = pan
+            xe = f"(iw-{w})*({x0:.3f}+({x1 - x0:.3f})*(1-cos(PI*min(1,t/{T:.2f})))/2)"
+        else:
+            xe = f"(iw-{w})*{sx:.3f}"
+        vf = f"scale=-2:{zh}:flags=lanczos,crop={w}:{h}:x='{xe}':y='(ih-{h})/2',setsar=1"
     else:
         vf = (f"scale={int(w * 1.12) // 2 * 2}:{zh}:force_original_aspect_ratio=increase:flags=lanczos,"
               f"crop={w}:{h},setsar=1")
+    if stretch > 1.01:
+        vf += f",setpts={stretch:.3f}*PTS"
     tmp = out_path.replace(".mp4", "_ytm.mp4")
     try:
-        subprocess.run(["ffmpeg", "-v", "error", "-y", "-ss", f"{start:.2f}", "-i", m["path"], "-t", f"{need:.2f}",
+        # -t BEFORE -i: limits SOURCE seconds, so a 1.25x slow-down keeps all of its (longer) output
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-ss", f"{start:.2f}", "-t", f"{need:.2f}", "-i", m["path"],
                         "-vf", vf, "-an", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "16", "-pix_fmt", "yuv420p", tmp],
                        check=True, timeout=300)
     except Exception as e:

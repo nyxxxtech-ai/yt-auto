@@ -29,6 +29,7 @@ MIN_SHOTS = int(os.environ.get("FOOTAGE_MIN_SHOTS", "4"))
 MIN_SCORE = int(os.environ.get("FOOTAGE_MIN_SCORE", "75"))
 TOPIC_MATCH_MIN = int(os.environ.get("FOOTAGE_TOPIC_MATCH_MIN", "70"))
 MONTAGE_CUTS = int(os.environ.get("FOOTAGE_MONTAGE_CUTS", "3"))
+SAME_SHOT_GAP_S = float(os.environ.get("FOOTAGE_SAME_SHOT_GAP_S", "20"))
 MIN_GAP_S = float(os.environ.get("FOOTAGE_MIN_GAP_S", "7"))
 MAX_PER_SOURCE = int(os.environ.get("FOOTAGE_MAX_PER_SOURCE", "3"))
 
@@ -113,14 +114,25 @@ def _gather(topic: dict, subject: str, t0: float) -> list[dict]:
     return vids
 
 
-def _storyboard(sheets: list[bytes], topic: dict, subject: str, n: int, titles: list[str] | None = None) -> dict:
+def _storyboard(sheets: list[bytes], topic: dict, subject: str, n: int, titles: list[str] | None = None,
+                shot_mode: bool = False) -> dict:
     from pipeline.config import GEMINI_API_BASE, GEMINI_FLASH
     from pipeline.gemini import _post_with_rotation, VISION_MODELS
+    tiles_desc = (
+        "The images are contact sheets of REAL SHOTS from open-licence videos. Each tile is ONE continuous shot "
+        "(no cut inside it) shown as a filmstrip of up to 3 frames: start, middle, end. Its yellow label gives "
+        "the shot id and usable length, e.g. 'V2-S07  6.4s' (video 2, shot 7, 6.4 seconds). Read the strip to see "
+        "motion, whether the subject stays in frame, and whether text or a presenter appears. A strip with a caption, "
+        "subtitle, channel logo or watermark in ANY frame is unusable. Prefer shots >= 4 s; "
+        "the hook shot may be 3 s if it is the most striking moment. (A sheet of single frames labelled like "
+        "'V4-07' is an older keyframe grid: each tile is one moment, not a whole shot.)\n"
+        if shot_mode else
+        "The images are contact sheets of keyframes from real open-licence videos. Each tile has a yellow label "
+        "like V2-07 (video 2, tile 7); tiles of one video are in time order.\n")
     prompt = (
         f"You are the editor of a premium documentary YouTube Short (vertical, ~25 s).\n"
         f"TOPIC: {topic.get('topic', '')}\nSUBJECT: {subject}\n\n"
-        "The images are contact sheets of keyframes from real open-licence videos. Each tile has a yellow label "
-        "like V2-07 (video 2, tile 7); tiles of one video are in time order.\n"
+        + tiles_desc +
         + "SOURCE VIDEOS:\n" + "\n".join(f"  V{k + 1}: {t}" for k, t in enumerate(titles or [])) + "\n"
         "Every shot must be footage of the SAME named subject/place as the topic. If a source video is of a different "
         "named place or thing (e.g. Iceland geysers for a Yellowstone topic), do not use it, however similar it looks.\n"
@@ -147,7 +159,7 @@ def _storyboard(sheets: list[bytes], topic: dict, subject: str, n: int, titles: 
         f"{MIN_SHOTS} strong real on-subject shots exist.\n"
         "spares = up to 5 OTHER strong on-subject tiles (not in shots) that could replace a shot if its clip turns out "
         "bad; same fields.\n"
-        'Return JSON: {"feasible": true, "story": "...", "topic_match": 85, "shots": [{"tile": "V1-03", "shows": "...", "score": 88, '
+        'Return JSON (tile = the label id only, e.g. "V1-03" or "V1-S03"): {"feasible": true, "story": "...", "topic_match": 85, "shots": [{"tile": "V1-03", "shows": "...", "score": 88, '
         '"subject_x": 0.5, "subject_y": 0.5}], "spares": [{"tile": "V2-05", "shows": "...", "score": 80, '
         '"subject_x": 0.5, "subject_y": 0.5}]}'
     )
@@ -200,13 +212,15 @@ def _too_similar(a, others) -> bool:
         return False
 
 
-def _shot_ok(m: dict, t: float) -> bool:
-    """Local check on the real frames of the shot (t+0.6, t+2.4): blur/black/flat only."""
+def _shot_ok(m: dict, t: float, win: tuple | None = None) -> bool:
+    """Local check on the real frames of the shot (t+0.6, t+2.4): blur/black/flat only. With a known scene-true
+    window (V9 shot index) the frames come from inside it and the montage scan is unnecessary."""
     try:
         from pipeline.vision_match import _heuristic_frame_check
         frames = []
-        for dt in (0.6, 2.4):
-            b = subprocess.run(["ffmpeg", "-v", "error", "-ss", f"{max(0.0, t + dt):.2f}", "-i", m["path"], "-frames:v", "1",
+        pts = ((win[0] + 0.3, min(win[1] - 0.3, win[0] + 2.4)) if win else (t + 0.6, t + 2.4))
+        for tt in pts:
+            b = subprocess.run(["ffmpeg", "-v", "error", "-ss", f"{max(0.0, tt):.2f}", "-i", m["path"], "-frames:v", "1",
                                 "-vf", "scale=540:-2", "-f", "image2pipe", "-vcodec", "mjpeg", "-"],
                                capture_output=True, timeout=40).stdout
             if b:
@@ -219,6 +233,8 @@ def _shot_ok(m: dict, t: float) -> bool:
             return False
         # V8.9: fast-cut montage/compilation around this moment -> the keyframe was a 1-second glimpse; the cut
         # (and every neighbouring spare) lands on unrelated material (rocket -> ISS -> lunar rover).
+        if win:
+            return True
         from pipeline import yt_moments as _ym
         cuts = _ym._scene_cuts(m["path"], max(0.0, t - 4.0), 12.0)
         if len(cuts) >= MONTAGE_CUTS:
@@ -227,6 +243,58 @@ def _shot_ok(m: dict, t: float) -> bool:
         return ok
     except Exception:
         return True
+
+
+def _win(ix: dict):
+    return (ix["start"], ix["end"]) if "start" in ix and "end" in ix else None
+
+
+def _win_keys(ix: dict) -> dict:
+    return {"start": ix["start"], "end": ix["end"]} if "start" in ix and "end" in ix else {}
+
+
+def _clip_prio(kfs: list, texts: list[str], cap: int = 200):
+    """(priority per keyframe = best CLIP similarity to the subject texts, L2-normalised image embeddings or None).
+    The embeddings also tell the segmenter whether two keyframes are the same shot moving or a dissolve."""
+    if not kfs or len(kfs) > cap:
+        return [0.0] * len(kfs), None
+    try:
+        from pipeline import clip_rank
+        E = clip_rank.embed_images([b for _, b in kfs])
+        T = clip_rank.embed_texts(texts)
+        if E is None or T is None:
+            return [0.0] * len(kfs), None
+        return [float(v) for v in (E @ T.T).max(axis=1)], E
+    except Exception as e:
+        print(f"[Footage] CLIP priority unavailable: {e}")
+        return [0.0] * len(kfs), None
+
+
+def _shot_tiles(vi: int, m: dict, texts: list[str], index: dict, keep: int = 8) -> list | None:
+    """V9: scene-true shot windows of one source -> filmstrip tiles (label, seconds, frames); fills index."""
+    from pipeline import shot_index as si
+    kfs = si.all_keyframes(m["path"], m["duration"])
+    if len(kfs) < 2:
+        return None
+    prio, emb = _clip_prio(kfs, texts)
+    wins = si.segment(m["path"], m["duration"], kfs, prio, emb)
+    if not wins:
+        return None
+    for w in wins:
+        near = w["kf"] or [min(range(len(kfs)), key=lambda i: abs(kfs[i][0] - (w["start"] + w["end"]) / 2))]
+        w["score"] = max(prio[i] for i in near)
+    top = sorted(sorted(wins, key=lambda w: -w["score"])[:keep], key=lambda w: w["start"])
+    seeks, tiles = [si.SEEK_BUDGET], []
+    for k, w in enumerate(top, 1):
+        frames = si.strip_frames(m["path"], w, kfs, seeks)
+        if not frames:
+            continue
+        lab = f"V{vi}-S{k:02d}"
+        index[lab] = {"id": m["id"], "t": w["start"], "start": w["start"], "end": w["end"],
+                      "seg": f"{m['id']}#{w['seg']}", "thumb": _thumb(frames[len(frames) // 2])}
+        tiles.append((lab, w["end"] - w["start"], frames))
+    print(f"[Footage] V{vi}: {len(kfs)} keyframes -> {len(wins)} real shots -> {len(tiles)} filmstrips")
+    return tiles or None
 
 
 def scout(topic: dict, n_shots: int = 5) -> dict | None:
@@ -248,7 +316,25 @@ def scout(topic: dict, n_shots: int = 5) -> dict | None:
         return None
     texts = [subject, f"{subject} close up", str(topic.get("plain_title") or topic.get("topic") or "")[:120]]
     sheets, index, metas = [], {}, {}
+    shot_mode = os.environ.get("SHOT_INDEX", "1") == "1"
+    used_shot_mode = False
+    t_shots = time.monotonic() + float(os.environ.get("SHOT_INDEX_BUDGET_S", "360"))
     for vi, m in enumerate(vids, 1):
+        if shot_mode and time.monotonic() > t_shots:
+            print("[Footage] shot-index time budget spent; remaining sources use keyframe tiles")
+            shot_mode = False
+        if shot_mode:
+            try:
+                tv = _shot_tiles(vi, m, texts, index)
+            except Exception as e:
+                print(f"[Footage] shot index failed {m.get('id')}: {e}")
+                tv = None
+            if tv:
+                from pipeline import shot_index as _si
+                sheets.append(_si.strip_sheet(tv))
+                metas[m["id"]] = m
+                used_shot_mode = True
+                continue
         try:
             kfs = ym._keyframes(m["path"], m["duration"], max_n=40)
             kfs = [(t, b) for t, b in kfs if t + 3.5 < m["duration"]]
@@ -271,7 +357,8 @@ def scout(topic: dict, n_shots: int = 5) -> dict | None:
         pass
     if not sheets:
         return None
-    sb = _storyboard(sheets, topic, subject, n_shots, titles=[str(v.get("title", "")) for v in vids])
+    sb = _storyboard(sheets, topic, subject, n_shots, titles=[str(v.get("title", "")) for v in vids],
+                     shot_mode=used_shot_mode)
     shots, per = [], {}
     for sh in sb.get("shots") or []:
         try:
@@ -285,19 +372,23 @@ def scout(topic: dict, n_shots: int = 5) -> dict | None:
             continue
         # V8.6: same-source shots closer than MIN_GAP_S read as one shot twice (judge: "visual duplicate";
         # each cut also runs ~2x the line length into the next tile)
-        if any(x["id"] == vid and abs(x["t"] - index[tile]["t"]) < MIN_GAP_S for x in shots):
-            print(f"[Footage] shot {tile} skipped: within {MIN_GAP_S:.0f}s of another shot from the same video")
+        # same continuous shot: windows of one shot read as a jump cut; only allowed far apart (evolving timelapse)
+        _gap = SAME_SHOT_GAP_S if index[tile].get("seg") else MIN_GAP_S
+        if any(x["id"] == vid and abs(x["t"] - index[tile]["t"]) < _gap
+               and index[x["tile"]].get("seg") == index[tile].get("seg") for x in shots):
+            print(f"[Footage] shot {tile} skipped: within {_gap:.0f}s of another window of the same shot/video")
             continue
         if _too_similar(index[tile].get("thumb"), [index[x["tile"]].get("thumb") for x in shots]):
             print(f"[Footage] shot {tile} skipped: looks like a shot already chosen (judge would flag a duplicate)")
             continue
-        if not _shot_ok(metas[vid], index[tile]["t"]):
+        if not _shot_ok(metas[vid], index[tile]["t"], _win(index[tile])):
             continue
         per[vid] = per.get(vid, 0) + 1
         shots.append({"id": vid, "t": index[tile]["t"], "tile": tile, "score": sc,
                       "shows": re.sub(r"\s+", " ", str(sh.get("shows") or "")).strip()[:160],
                       "subject_x": max(0.0, min(1.0, float(sh.get("subject_x") if sh.get("subject_x") is not None else 0.5))),
-                      "subject_y": max(0.0, min(1.0, float(sh.get("subject_y") if sh.get("subject_y") is not None else 0.5)))})
+                      "subject_y": max(0.0, min(1.0, float(sh.get("subject_y") if sh.get("subject_y") is not None else 0.5))),
+                      **_win_keys(index[tile])})
         if len(shots) >= 6:
             break
     spares = []
@@ -311,14 +402,37 @@ def scout(topic: dict, n_shots: int = 5) -> dict | None:
         vid = index[tile]["id"]
         if _too_similar(index[tile].get("thumb"), [index[x["tile"]].get("thumb") for x in shots + spares]):
             continue
-        if vid not in metas or not _shot_ok(metas[vid], index[tile]["t"]):
+        if vid not in metas or not _shot_ok(metas[vid], index[tile]["t"], _win(index[tile])):
             continue
         spares.append({"id": vid, "t": index[tile]["t"], "tile": tile, "score": sc,
                        "why": re.sub(r"\s+", " ", str(sh.get("shows") or "")).strip()[:160],
                        "subject_x": max(0.0, min(1.0, float(sh.get("subject_x") if sh.get("subject_x") is not None else 0.5))),
-                       "subject_y": max(0.0, min(1.0, float(sh.get("subject_y") if sh.get("subject_y") is not None else 0.5)))})
+                       "subject_y": max(0.0, min(1.0, float(sh.get("subject_y") if sh.get("subject_y") is not None else 0.5))),
+                       **_win_keys(index[tile])})
         if len(spares) >= 5:
             break
+    # V9 fine pass: the model WATCHES each chosen shot (small proxy) -> exact in/out + subject x at in/out.
+    # A shot it rejects on watching is replaced in place by the best-matching spare from the same storyboard.
+    if shots and any("start" in x for x in shots):
+        try:
+            from pipeline import shot_index as _si
+            _si.refine(shots, metas, subject)
+        except Exception as e:
+            print(f"[Footage] fine pass skipped: {e}")
+        for k_, x in enumerate(list(shots)):
+            if not x.get("bad"):
+                continue
+            want = set(re.findall(r"[a-z]{4,}", x.get("shows", "").lower()))
+            pool = [sp_ for sp_ in spares if not any(o["tile"] == sp_["tile"] for o in shots)]
+            pool.sort(key=lambda sp_: -len(want & set(re.findall(r"[a-z]{4,}", sp_.get("why", "").lower()))))
+            if pool:
+                rep = pool[0]
+                spares.remove(rep)
+                shots[k_] = {**{kk: vv for kk, vv in rep.items() if kk != "why"}, "shows": rep.get("why", "")}
+                print(f"[Footage] shot {k_ + 1} ({x['tile']}) replaced by spare {rep['tile']}")
+            else:
+                shots[k_] = None
+        shots = [x for x in shots if x]
     feasible = len(shots) >= MIN_SHOTS and sb.get("feasible", True) is not False
     print(f"[Footage] storyboard {len(shots)} shots from {len(per)} source(s) in {time.monotonic() - t0:.0f}s "
           f"-> {'FEASIBLE' if feasible else 'NOT FEASIBLE'} | {str(sb.get('story', ''))[:140]}")
@@ -338,7 +452,7 @@ def scout(topic: dict, n_shots: int = 5) -> dict | None:
     plan = {"subject": subject, "story": str(sb.get("story") or "")[:300], "shots": shots, "topic_match": tm,
             "retarget": retarget,
             "spares": spares,
-            "videos": {k: v for k, v in metas.items() if k in per or any(x["id"] == k for x in spares)}}
+            "videos": {k: v for k, v in metas.items() if any(x["id"] == k for x in shots + spares)}}
     os.makedirs("output", exist_ok=True)
     with open(PATH + ".tmp", "w") as f:
         json.dump(plan, f)
@@ -346,14 +460,33 @@ def scout(topic: dict, n_shots: int = 5) -> dict | None:
     return plan
 
 
+def usable_s(sh: dict) -> float | None:
+    """Seconds of clean footage this shot can cover (watched window if refined, else the scene-true window)."""
+    if "in" in sh and "end" in sh:
+        return max(0.0, float(sh["end"]) - float(sh["in"]))
+    if "start" in sh and "end" in sh:
+        return max(0.0, float(sh["end"]) - float(sh["start"]))
+    return None
+
+
+def word_budget(sh: dict) -> int | None:
+    """V9: a line must not outlast its shot (phase 4 may slow footage to 1.25x at most, never cross a cut)."""
+    u = usable_s(sh)
+    return None if u is None else max(6, min(22, int(u * 2.6 * 1.25)))
+
+
 def prompt_block(plan: dict) -> str:
-    lines = "\n".join(f"  LINE {i + 1} is spoken over SHOT {i + 1}: {s['shows']}" for i, s in enumerate(plan["shots"]))
+    def _len(s):
+        wb = word_budget(s)
+        return f" [{usable_s(s):.1f} s of footage -> at most {wb} words]" if wb else ""
+    lines = "\n".join(f"  LINE {i + 1} is spoken over SHOT {i + 1}{_len(s)}: {s['shows']}" for i, s in enumerate(plan["shots"]))
     return f"""
 FIXED VISUAL SEQUENCE (real footage is already chosen; you are writing the voice-over FOR these shots, in this order):
 What the footage shows: {plan.get('story', '')}
 {lines}
 FOOTAGE RULES (most important rule of all):
-- Write exactly {len(plan['shots'])} lines. Line i plays while shot i is on screen, so line i must be ABOUT what shot i shows:
+- Write exactly {len(plan['shots'])} lines, each within its word limit (a line longer than its shot would run onto
+  unrelated footage). Line i plays while shot i is on screen, so line i must be ABOUT what shot i shows:
   name the visible thing/action, then add the true fact that explains it. The viewer must SEE what they HEAR.
 - Never describe anything the shot does not show. No invisible mechanisms without the visible thing they cause.
 - The 'broll_query' of line i should describe shot i in 2-4 words.
@@ -371,7 +504,8 @@ def commit(script: dict) -> None:
     for i, sg in enumerate(segs[:len(plan["shots"])]):
         s = plan["shots"][i]
         lines[str(i)] = {"id": s["id"], "t": s["t"], "tile": s["tile"], "score": s["score"],
-                         "subject_x": s["subject_x"], "subject_y": s["subject_y"], "why": s["shows"]}
+                         "subject_x": s["subject_x"], "subject_y": s["subject_y"], "why": s["shows"],
+                         **{k: s[k] for k in ("start", "end", "in", "out", "sx0", "sx1") if k in s}}
         sp[str(i)] = {"shows": s["shows"], "must": [plan.get("subject", "")][:1],
                       "query": " ".join(str(sg.get("broll_query") or plan.get("subject", "")).split()[:4])}
     # V8.9: script came back longer than the storyboard -> extra lines take UNUSED storyboard spares (each already
@@ -384,7 +518,8 @@ def commit(script: dict) -> None:
             if free:
                 x = free.pop(0)
                 lines[str(i)] = {"id": x["id"], "t": x["t"], "tile": x["tile"], "score": x["score"],
-                                 "subject_x": x["subject_x"], "subject_y": x["subject_y"], "why": x.get("why", "")}
+                                 "subject_x": x["subject_x"], "subject_y": x["subject_y"], "why": x.get("why", ""),
+                                 **{k: x[k] for k in ("start", "end", "in", "out", "sx0", "sx1") if k in x}}
                 sp[str(i)] = {"shows": x.get("why", ""), "must": [plan.get("subject", "")][:1],
                               "query": " ".join(str(segs[i].get("broll_query") or plan.get("subject", "")).split()[:4])}
                 i += 1
