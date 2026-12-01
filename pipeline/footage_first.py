@@ -255,30 +255,88 @@ def _win_keys(ix: dict) -> dict:
     return {"start": ix["start"], "end": ix["end"]} if "start" in ix and "end" in ix else {}
 
 
+# V9.1 junk-source gate: generic "not footage" classes. Zero-shot (softmax x100) against the subject texts
+# separated real footage (p>=0.72 in 11/12) from gameplay/lecture/podcast thumbnails (p<=0.08 in 11/12).
+_NEG_TEXTS = ["a video game screenshot", "a person talking to the camera", "a slide with text", "a cartoon",
+              "a computer screen", "a crowd of people"]
+
+
 def _clip_prio(kfs: list, texts: list[str], cap: int = 200):
-    """(priority per keyframe = best CLIP similarity to the subject texts, L2-normalised image embeddings or None).
-    The embeddings also tell the segmenter whether two keyframes are the same shot moving or a dissolve."""
-    if not kfs or len(kfs) > cap:
-        return [0.0] * len(kfs), None
+    """(priority per keyframe = best CLIP similarity to the subject texts, L2-normalised image embeddings or None,
+    stats {"on": share of frames that look like the subject rather than a junk class, "pos": best similarity}).
+    The embeddings also tell the segmenter whether two keyframes are the same shot moving or a dissolve.
+    > cap keyframes: a uniform subsample is embedded for priority/stats only (embeddings of a subsample would
+    make neighbouring keyframes look identical, so the segmenter gets None and uses its histogram path)."""
+    if not kfs:
+        return [], None, None
     try:
+        import numpy as np
         from pipeline import clip_rank
-        E = clip_rank.embed_images([b for _, b in kfs])
+        idx = list(range(len(kfs))) if len(kfs) <= cap else \
+            sorted({int(i * (len(kfs) - 1) / (cap - 1)) for i in range(cap)})
+        E = clip_rank.embed_images([kfs[i][1] for i in idx])
         T = clip_rank.embed_texts(texts)
         if E is None or T is None:
-            return [0.0] * len(kfs), None
-        return [float(v) for v in (E @ T.T).max(axis=1)], E
+            return [0.0] * len(kfs), None, None
+        ps = (E @ T.T).max(axis=1)
+        stats = None
+        N = clip_rank.embed_texts(_NEG_TEXTS)
+        if N is not None:
+            lg = np.concatenate([ps[:, None], E @ N.T], axis=1) * 100.0
+            lg = np.exp(lg - lg.max(axis=1, keepdims=True))
+            pon = lg[:, 0] / lg.sum(axis=1)
+            stats = {"on": float((pon >= 0.5).mean()), "pos": float(ps.max())}
+        if len(idx) == len(kfs):
+            return [float(v) for v in ps], E, stats
+        pos = np.array([kfs[i][0] for i in idx])
+        prio = [float(ps[int(np.abs(pos - t).argmin())]) for t, _ in kfs]
+        return prio, None, stats
     except Exception as e:
         print(f"[Footage] CLIP priority unavailable: {e}")
-        return [0.0] * len(kfs), None
+        return [0.0] * len(kfs), None, None
 
 
-def _shot_tiles(vi: int, m: dict, texts: list[str], index: dict, keep: int = 8) -> list | None:
+def _junk_gate(vids: list[dict], texts: list[str], pre: dict) -> list[dict]:
+    """Drop sources whose frames are almost never the subject (gameplay that shares a word with the topic,
+    talking heads, slides) BEFORE the scene scan spends ~2 min each on them. Fills pre[id] = (kfs, prio, emb)
+    so _shot_tiles reuses the work. Never drops everything: if no source passes, CLIP does not know the
+    subject (e.g. 'SAR arcs') and the storyboard judges them all as before."""
+    from pipeline import shot_index as si
+    ok, bad = [], []
+    for m in vids:
+        try:
+            kfs = si.all_keyframes(m["path"], m["duration"])
+            prio, emb, st = _clip_prio(kfs, texts)
+        except Exception as e:
+            print(f"[Footage] gate skipped {m.get('id')}: {e}")
+            ok.append(m)
+            continue
+        pre[m["id"]] = (kfs, prio, emb)
+        if st:
+            print(f"[Footage] gate {str(m.get('id'))[:24]}: on-subject {st['on']:.0%}, best {st['pos']:.2f}")
+        if st and st["on"] < 0.08 and st["pos"] < 0.20:
+            bad.append((m, st))
+        else:
+            ok.append(m)
+    if bad and ok:
+        for m, st in bad:
+            pre.pop(m["id"], None)
+            print(f"[Footage] junk source dropped: '{str(m.get('title', m.get('id')))[:50]}' "
+                  f"(on-subject {st['on']:.0%}, best {st['pos']:.2f})")
+        return ok
+    return vids
+
+
+def _shot_tiles(vi: int, m: dict, texts: list[str], index: dict, keep: int = 8,
+                pre: dict | None = None) -> list | None:
     """V9: scene-true shot windows of one source -> filmstrip tiles (label, seconds, frames); fills index."""
     from pipeline import shot_index as si
-    kfs = si.all_keyframes(m["path"], m["duration"])
+    kfs, prio, emb = (pre or {}).pop(m["id"], None) or (None, None, None)
+    if kfs is None:
+        kfs = si.all_keyframes(m["path"], m["duration"])
+        prio, emb, _ = _clip_prio(kfs, texts)
     if len(kfs) < 2:
         return None
-    prio, emb = _clip_prio(kfs, texts)
     wins = si.segment(m["path"], m["duration"], kfs, prio, emb)
     if not wins:
         return None
@@ -321,13 +379,16 @@ def scout(topic: dict, n_shots: int = 5) -> dict | None:
     shot_mode = os.environ.get("SHOT_INDEX", "1") == "1"
     used_shot_mode = False
     t_shots = time.monotonic() + float(os.environ.get("SHOT_INDEX_BUDGET_S", "540"))
+    pre: dict = {}
+    if shot_mode and len(vids) > 1:
+        vids = _junk_gate(vids, texts, pre)
     for vi, m in enumerate(vids, 1):
         if shot_mode and time.monotonic() > t_shots:
             print("[Footage] shot-index time budget spent; remaining sources use keyframe tiles")
             shot_mode = False
         if shot_mode:
             try:
-                tv = _shot_tiles(vi, m, texts, index)
+                tv = _shot_tiles(vi, m, texts, index, pre=pre)
             except Exception as e:
                 print(f"[Footage] shot index failed {m.get('id')}: {e}")
                 tv = None
