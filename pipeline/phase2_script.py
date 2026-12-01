@@ -223,7 +223,7 @@ def generate_script(topic: dict, format_type: str) -> dict:
                 _wb = [_ff.word_budget(x) for x in _fplan["shots"]]
                 if all(_wb):  # V9: total length follows the real shots, never the other way round
                     _words_hi = min(segment_count * 18, sum(_wb))
-                    _words_lo = max(segment_count * 8, int(_words_hi * 0.75))
+                    _words_lo = max(segment_count * 8, int(_words_hi * 0.85))  # V9.13: 57-word 20 s shorts
         except Exception as _ffe:
             print(f"[Phase2 Script] footage plan unavailable: {_ffe}")
         if _words_hi is None:

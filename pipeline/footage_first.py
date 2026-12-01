@@ -656,15 +656,15 @@ def word_budget(sh: dict) -> int | None:
 def prompt_block(plan: dict) -> str:
     def _len(s):
         wb = word_budget(s)
-        return f" [{usable_s(s):.1f} s of footage -> at most {wb} words]" if wb else ""
+        return f" [{usable_s(s):.1f} s of footage -> {max(6, wb - 3)}-{wb} words]" if wb else ""
     lines = "\n".join(f"  LINE {i + 1} is spoken over SHOT {i + 1}{_len(s)}: {s['shows']}" for i, s in enumerate(plan["shots"]))
     return f"""
 FIXED VISUAL SEQUENCE (real footage is already chosen; you are writing the voice-over FOR these shots, in this order):
 What the footage shows: {plan.get('story', '')}
 {lines}
 FOOTAGE RULES (most important rule of all):
-- Write exactly {len(plan['shots'])} lines, each within its word limit (a line longer than its shot would run onto
-  unrelated footage). Line i plays while shot i is on screen, so line i must be ABOUT what shot i shows:
+- Write exactly {len(plan['shots'])} lines, each inside its word range (a line longer than its shot would run onto
+  unrelated footage; a line much shorter wastes real footage and makes the Short too short). Line i plays while shot i is on screen, so line i must be ABOUT what shot i shows:
   name the visible thing/action, then add the true fact that explains it. The viewer must SEE what they HEAR.
 - Never describe anything the shot does not show. No invisible mechanisms without the visible thing they cause.
 - The 'broll_query' of line i should describe shot i in 2-4 words.

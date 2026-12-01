@@ -495,7 +495,8 @@ def generate_captions(audio_files: List[str], script: Dict[str, Any], format_typ
                     ass_events.extend(_ann(seg.get("callout"), time_offset + 0.3,
                                            time_offset + min(duration - 0.15, 2.1), look,  # short: real subjects move
                                            res=(play_res_x, play_res_y), anchor=_anchor, side=_side))
-                else:
+                elif re.search(r"\d", str(seg.get("callout"))) or len(str(seg.get("callout")).split()) >= 2:
+                    # V9.13: a stat card must carry a number or a 2+ word claim; a lone word ("LOCKED") is filler
                     ass_events.extend(stat_card_events(
                         seg.get("callout"), kicker, time_offset + 0.25,
                         time_offset + min(duration - 0.15, 2.7), look,
