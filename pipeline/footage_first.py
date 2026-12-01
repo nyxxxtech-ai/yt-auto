@@ -134,6 +134,8 @@ def _storyboard(sheets: list[bytes], topic: dict, subject: str, n: int, titles: 
         f"TOPIC: {topic.get('topic', '')}\nSUBJECT: {subject}\n\n"
         + tiles_desc +
         + "SOURCE VIDEOS:\n" + "\n".join(f"  V{k + 1}: {t}" for k, t in enumerate(titles or [])) + "\n"
+        "Prefer SHARP sources: 1080p or better, steady, professionally shot. Use 720p or soft phone footage only "
+        "when no sharp source shows that moment (it looks blurry in a vertical Short).\n"
         "Every shot must be footage of the SAME named subject/place as the topic. If a source video is of a different "
         "named place or thing (e.g. Iceland geysers for a Yellowstone topic), do not use it, however similar it looks.\n"
         f"Build the VISUAL STORY first: choose an ordered sequence of {n} shots (minimum {MIN_SHOTS}) that SHOWS the topic "
@@ -357,7 +359,8 @@ def scout(topic: dict, n_shots: int = 5) -> dict | None:
         pass
     if not sheets:
         return None
-    sb = _storyboard(sheets, topic, subject, n_shots, titles=[str(v.get("title", "")) for v in vids],
+    sb = _storyboard(sheets, topic, subject, n_shots,
+                     titles=[f"{v.get('title', '')} [{v.get('width', '?')}x{v.get('height', '?')}]" for v in vids],
                      shot_mode=used_shot_mode)
     shots, per = [], {}
     for sh in sb.get("shots") or []:

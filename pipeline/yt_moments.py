@@ -842,7 +842,17 @@ def _cut(segment_index, idx, ln, plan, duration, out_path, w, h):
     vert = h > w
     # V7.3: 12% tighter than a plain fill so corner logos and burned-in subtitle bands fall outside the frame
     zh = int(h * 1.12) // 2 * 2
-    if vert and m["width"] > m["height"]:
+    fit = vert and m["width"] > m["height"] and 0 < int(m.get("height") or 0) < int(os.environ.get("FOOTAGE_FIT_BELOW_H", "1000"))
+    if fit:
+        # V9: a 9:16 crop of a sub-1080p landscape source is a ~3x upscale (judge: "blurry 2010 phone crop").
+        # Keep the whole frame sharp across the width (~1.5x) over a soft, darkened fill of the same footage.
+        fg_h = int(h * 0.5) // 2 * 2   # sharp band = middle half of the screen, cropped around the subject
+        vf = (f"split[bgs][fgs];[bgs]scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},"
+              f"boxblur=40:3,eq=brightness=-0.30:saturation=0.6[bg];"
+              f"[fgs]scale=-2:{fg_h}:flags=lanczos,crop={w}:{fg_h}:x='(iw-{w})*{sx:.3f}':y=0,"
+              f"unsharp=5:5:0.45:5:5:0[fg];"
+              f"[bg][fg]overlay=(W-w)/2:(H-h)/2-{int(h * 0.04)},setsar=1")
+    elif vert and m["width"] > m["height"]:
         if pan:  # V9 smart reframe: the crop follows the subject from its in-point x to its out-point x (eased)
             x0, x1, T = pan
             xe = f"(iw-{w})*({x0:.3f}+({x1 - x0:.3f})*(1-cos(PI*min(1,t/{T:.2f})))/2)"
