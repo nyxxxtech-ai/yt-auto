@@ -191,6 +191,9 @@ Return ONLY JSON: [{{"angle": "...", "title": "..."}}]"""
             if any(a.lower() not in fact_text for a in _ABSOLUTE_RE.findall(t)):
                 continue
             pool.append(t)
+        _orig = re.sub(r"\s+", " ", str(script.get("title") or "")).strip()
+        if 16 <= len(_orig) <= 44 and not HYPE_RE.search(_orig) and not _EMOJI_RE.search(_orig):
+            pool.append(_orig)  # V8.7: the writer's own title competes too (it sometimes beats all 8)
         pool = list(dict.fromkeys(pool))
         if not pool:
             print("[CreativeDirector] Title tournament: no candidate survived filters; keeping script title.")
@@ -210,27 +213,30 @@ T5 Complements hook: adds an angle the spoken hook lacks; no repetition.
 T6 Search noun: contains the word a person would type to find this.
 T7 Human voice: a sharp human editor would write it; AI cadence ("X can Y?") scores low.
 T8 Punch: short, hard, stops a thumb mid-scroll; zero filler words (very, really, actually, just, amazing).
+T9 Wonder: paints one vivid picture or feeling a non-expert instantly wants to see ("Earth wears a glowing halo"
+   beats "ISS airglow lights the upper air"); acronyms and textbook terms score low.
 
 Titles:
 {listing}
-Return ONLY JSON: {{"scores": [{{"i": 0, "T1": 0, "T2": 0, "T3": 0, "T4": 0, "T5": 0, "T6": 0, "T7": 0, "T8": 0}}]}}"""
+Return ONLY JSON: {{"scores": [{{"i": 0, "T1": 0, "T2": 0, "T3": 0, "T4": 0, "T5": 0, "T6": 0, "T7": 0, "T8": 0, "T9": 0}}]}}"""
         verdict = _robust_json(client.generate_text(judge, use_grounding=False, temperature=0.1)) or {}
         best, best_t = None, -1.0
         for sc in verdict.get("scores") or [] if isinstance(verdict, dict) else []:
             try:
                 k = int(sc.get("i"))
-                v = {f"T{n}": float(sc.get(f"T{n}") or 0) for n in range(1, 9)}
+                v = {f"T{n}": float(sc.get(f"T{n}") or 0) for n in range(1, 10)}
             except (TypeError, ValueError, AttributeError):
                 continue
             if not (0 <= k < len(order)) or v["T1"] < 4:
                 continue
-            t = 2 * v["T1"] + 2 * v["T3"] + 2 * v["T8"] + v["T2"] + v["T4"] + v["T5"] + v["T6"] + v["T7"]
+            t = (2 * v["T1"] + 2 * v["T3"] + 2 * v["T8"] + 2 * v["T4"] + 2 * v["T9"]
+                 + v["T2"] + v["T5"] + v["T6"] + v["T7"])
             if t > best_t:
                 best, best_t = pool[order[k]], t
         if not best:
             print("[CreativeDirector] Title tournament: judge disqualified all; keeping script title.")
             return script
-        print(f"[CreativeDirector] Title tournament winner ({best_t:.0f}/60): \"{best}\" (was: \"{script.get('title', '')}\")")
+        print(f"[CreativeDirector] Title tournament winner ({best_t:.0f}/70): \"{best}\" (was: \"{script.get('title', '')}\")")
         script.setdefault("creative", {})["title_candidates"] = pool
         script["title"] = best
     except Exception as e:
