@@ -412,7 +412,7 @@ def _shot_tiles(vi: int, m: dict, texts: list[str], index: dict, keep: int = 8,
     return tiles or None
 
 
-def scout(topic: dict, n_shots: int = 5) -> dict | None:
+def scout(topic: dict, n_shots: int = int(os.environ.get("FOOTAGE_TARGET_SHOTS", "6"))) -> dict | None:
     """Return a feasible footage plan (also saved to PATH) or None."""
     if os.environ.get("FOOTAGE_FIRST", "1") != "1":
         return None
