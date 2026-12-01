@@ -31,7 +31,7 @@ TOPIC_MATCH_MIN = int(os.environ.get("FOOTAGE_TOPIC_MATCH_MIN", "70"))
 MONTAGE_CUTS = int(os.environ.get("FOOTAGE_MONTAGE_CUTS", "3"))
 SAME_SHOT_GAP_S = float(os.environ.get("FOOTAGE_SAME_SHOT_GAP_S", "20"))
 MIN_GAP_S = float(os.environ.get("FOOTAGE_MIN_GAP_S", "7"))
-MAX_PER_SOURCE = int(os.environ.get("FOOTAGE_MAX_PER_SOURCE", "3"))
+MAX_PER_SOURCE = int(os.environ.get("FOOTAGE_MAX_PER_SOURCE", "2"))  # V9.9: 3rd shot of one source = promotion only
 
 
 def load() -> dict | None:
@@ -166,7 +166,7 @@ def _storyboard(sheets: list[bytes], topic: dict, subject: str, n: int, titles: 
         "shots from one video must be at least 7 s apart and look clearly different (new angle or stage); "
         "never two look-alike shots (same sky/horizon/framing) anywhere in the sequence - an editor rejects them as "
         "duplicates; vary wide / close / detail / brightness; "
-        f"use at most {MAX_PER_SOURCE} tiles from any one video and at least 2 videos when available.\n"
+        f"use at most {MAX_PER_SOURCE} tiles from any one video and as many DIFFERENT videos as possible (a viewer notices the same clip coming back).\n"
         "NEVER choose: a person talking to camera/presenters/lecturers, title cards, slides, diagrams, screen "
         "recordings, CGI/animation, frames dominated by text/logos/subtitles, black/blurry frames, intros/outros.\n"
         "score = how strong and clearly-on-subject that shot is as real footage (0-100).\n"
@@ -581,7 +581,7 @@ def scout(topic: dict, n_shots: int = int(os.environ.get("FOOTAGE_TARGET_SHOTS",
                 break
             vid, tile = sp_["id"], sp_["tile"]
             _gap = SAME_SHOT_GAP_S if index[tile].get("seg") else MIN_GAP_S
-            if sum(1 for x in shots if x["id"] == vid) >= MAX_PER_SOURCE or \
+            if sum(1 for x in shots if x["id"] == vid) >= MAX_PER_SOURCE + 1 or \
                     any(x["id"] == vid and abs(x["t"] - sp_["t"]) < _gap and
                         index[x["tile"]].get("seg") == index[tile].get("seg") for x in shots) or \
                     _too_similar(index[tile].get("thumb"), [index[x["tile"]].get("thumb") for x in shots]):

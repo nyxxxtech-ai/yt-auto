@@ -875,8 +875,16 @@ def spare_for_segment(segment_index, duration: float, out_path: str, w: int, h: 
         if not cands:
             return None
         want = _stems(f"{words} {line.get('why', '')}")
-        cands.sort(key=lambda sp: (len(want & _stems(sp.get("why", ""))), sp["id"] == line.get("id"), sp["score"]),
-                   reverse=True)
+        # V9.9 (user: "don't repeat video, only in extreme conditions"): a fresh storyboard spare from a source
+        # the video uses least beats a better word match; neighbour windows (+-9 s of a shot already on screen)
+        # read as the same clip again, so they are the last resort.
+        _uses: dict = {}
+        for o in others:
+            _uses[o.get("id")] = _uses.get(o.get("id"), 0) + 1
+        cands.sort(key=lambda sp: (bool(re.search(r"[+-]\d+s$", str(sp.get("tile", "")))), _uses.get(sp["id"], 0),
+                                   -len(want & _stems(sp.get("why", ""))), -float(sp.get("score") or 0)))
+        if re.search(r"[+-]\d+s$", str(cands[0].get("tile", ""))):
+            print(f"[YTMoments] Segment {segment_index}: only neighbour windows left (repeat = last resort)")
         sp = cands[0]
         plan["spares_used"] = sorted(used | {sp["tile"]})
         try:
