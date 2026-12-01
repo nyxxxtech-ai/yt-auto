@@ -28,6 +28,7 @@ PATH = "output/footage_plan.json"
 MIN_SHOTS = int(os.environ.get("FOOTAGE_MIN_SHOTS", "4"))
 MIN_SCORE = int(os.environ.get("FOOTAGE_MIN_SCORE", "75"))
 TOPIC_MATCH_MIN = int(os.environ.get("FOOTAGE_TOPIC_MATCH_MIN", "70"))
+MONTAGE_CUTS = int(os.environ.get("FOOTAGE_MONTAGE_CUTS", "3"))
 MIN_GAP_S = float(os.environ.get("FOOTAGE_MIN_GAP_S", "7"))
 MAX_PER_SOURCE = int(os.environ.get("FOOTAGE_MAX_PER_SOURCE", "3"))
 
@@ -215,6 +216,14 @@ def _shot_ok(m: dict, t: float) -> bool:
         ok, why = _heuristic_frame_check(frames, trusted=True)
         if not ok:
             print(f"[Footage] shot @{t:.1f}s dropped: {why}")
+            return False
+        # V8.9: fast-cut montage/compilation around this moment -> the keyframe was a 1-second glimpse; the cut
+        # (and every neighbouring spare) lands on unrelated material (rocket -> ISS -> lunar rover).
+        from pipeline import yt_moments as _ym
+        cuts = _ym._scene_cuts(m["path"], max(0.0, t - 4.0), 12.0)
+        if len(cuts) >= MONTAGE_CUTS:
+            print(f"[Footage] shot @{t:.1f}s dropped: fast-cut montage ({len(cuts)} cuts in 12 s)")
+            return False
         return ok
     except Exception:
         return True
