@@ -20,6 +20,7 @@ import io
 import json
 import os
 import re
+import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor
 
@@ -233,6 +234,22 @@ def fetch(query: str, format_type: str, segment_index, duration: float, narratio
             # the planner saw ONE keyframe; the cut spans seconds -> verify start/mid/end like any stock clip
             _in = narration if _kind == "plan" else narration.split(" || ")[0]  # a spare is judged on the LINE
             ok_cut, why_cut = pb._deep_inspect_video_frames(yp, query=query, narration=_in, topic=topic, trusted=True)
+            if not ok_cut:  # V8.7: a bad frame AFTER the line's length -> trim the cut there instead of losing the shot
+                _bt = re.search(r"at t=([\d.]+)s", str(why_cut))
+                if _bt and float(_bt.group(1)) - 0.25 >= float(duration) + 0.3:
+                    _trim = yp.replace(".mp4", "_trim.mp4")
+                    try:
+                        subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", yp, "-t", f"{float(_bt.group(1)) - 0.25:.2f}",
+                                        "-c", "copy", _trim], check=True, timeout=60)
+                        ok2, why2 = pb._deep_inspect_video_frames(_trim, query=query, narration=_in, topic=topic, trusted=True)
+                        if ok2:
+                            os.replace(_trim, yp)
+                            ok_cut = True
+                            print(f"[YTMoments] Segment {segment_index}: trimmed cut before bad frame at {_bt.group(1)}s")
+                        else:
+                            os.remove(_trim)
+                    except Exception:
+                        pass
             if ok_cut:
                 break
             print(f"[YTMoments] Segment {segment_index} cut rejected by frame inspection: {why_cut}")
