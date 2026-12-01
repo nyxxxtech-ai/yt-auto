@@ -877,6 +877,25 @@ def spare_for_segment(segment_index, duration: float, out_path: str, w: int, h: 
                  and not any(o.get("id") == sp["id"] and abs(float(o.get("t", 0)) - sp["t"]) < 7 for o in others)]
         if not cands:
             return None
+        if not allow_repeat:
+            # V9.12: a spare from a source already on screen is a REPEAT unless that source is a long video and
+            # the spare is a different shot of it (a 30 s stock clip looks identical at any moment: ice run 12-01)
+            _on = {o.get("id"): o for o in others}
+            def _is_repeat(sp):
+                if sp["id"] not in _on:
+                    return False
+                vd = float((plan.get("videos", {}).get(sp["id"]) or {}).get("duration") or 0)
+                if vd < 90:
+                    return True
+                seg = sp.get("seg")
+                return bool(seg) and any(o.get("seg") == seg for o in others if o.get("id") == sp["id"])
+            fresh = [sp for sp in cands if not _is_repeat(sp)]
+            if len(fresh) < len(cands):
+                print(f"[YTMoments] Segment {segment_index}: {len(cands) - len(fresh)} spare(s) held back "
+                      f"(same clip already on screen; repeat only as last resort)")
+            cands = fresh
+            if not cands:
+                return None
         want = _stems(f"{words} {line.get('why', '')}")
         # V9.9 (user: "don't repeat video, only in extreme conditions"): a fresh storyboard spare from a source
         # the video uses least beats a better word match; neighbour windows (+-9 s of a shot already on screen)
