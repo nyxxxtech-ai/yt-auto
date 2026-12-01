@@ -1,8 +1,52 @@
 {
  "science": [
   {
-   "topic": "Why dry ice skips liquid: it turns straight into gas, and the fog is frozen water from the air",
-   "short_hook": "Dry ice skips water entirely.",
+   "topic": "Why water droplets bounce on a hot pan instead of boiling",
+   "short_hook": "Water that refuses to boil.",
+   "hook_type": "curiosity_gap",
+   "for_format": "both",
+   "subject": "water droplet",
+   "shot_list": [
+    "water droplet",
+    "water drop slow motion",
+    "water drops pan",
+    "hot pan water"
+   ],
+   "verified_shots": [
+    "water droplet",
+    "water drop slow motion",
+    "water drops pan",
+    "hot pan water"
+   ],
+   "everyday_anchor": "cooking pancakes",
+   "plain_title": "Water that refuses to boil.",
+   "visual_score": 1.0
+  },
+  {
+   "topic": "Why soap bubbles turn black in patches just before they pop",
+   "short_hook": "The black spot means it is about to pop.",
+   "hook_type": "curiosity_gap",
+   "for_format": "both",
+   "subject": "soap bubble",
+   "shot_list": [
+    "soap bubble",
+    "soap bubble close up",
+    "bubble popping",
+    "soap bubble slow motion"
+   ],
+   "verified_shots": [
+    "soap bubble",
+    "soap bubble close up",
+    "bubble popping",
+    "soap bubble slow motion"
+   ],
+   "everyday_anchor": "washing dishes",
+   "plain_title": "The black spot means it is about to pop.",
+   "visual_score": 1.0
+  },
+  {
+   "topic": "Why the white fog from dry ice is not carbon dioxide at all, but water from the air",
+   "short_hook": "That fog is not what you think.",
    "hook_type": "curiosity_gap",
    "for_format": "both",
    "subject": "dry ice",
@@ -19,55 +63,12 @@
     "dry ice bubbles"
    ],
    "everyday_anchor": "the fog at concerts",
-   "plain_title": "Dry ice skips water entirely.",
+   "plain_title": "That fog is not what you think.",
    "visual_score": 1.0
   },
   {
-   "topic": "Why lightning heats the air hotter than the surface of the sun",
-   "short_hook": "Lightning is hotter than the sun.",
-   "hook_type": "curiosity_gap",
-   "for_format": "both",
-   "subject": "lightning",
-   "shot_list": [
-    "lightning strike",
-    "lightning storm",
-    "lightning bolt",
-    "lightning slow motion"
-   ],
-   "verified_shots": [
-    "lightning strike",
-    "lightning storm",
-    "lightning bolt",
-    "lightning slow motion"
-   ],
-   "everyday_anchor": "summer thunderstorms",
-   "plain_title": "Lightning is hotter than the sun.",
-   "visual_score": 1.0
-  },
-  {
-   "topic": "How auroras are solar wind crashing into Earth's magnetic shield",
-   "short_hook": "The sky is being hit by the sun.",
-   "hook_type": "curiosity_gap",
-   "for_format": "both",
-   "subject": "aurora",
-   "shot_list": [
-    "aurora borealis",
-    "aurora night sky",
-    "northern lights",
-    "aurora timelapse"
-   ],
-   "verified_shots": [
-    "aurora borealis",
-    "aurora night sky",
-    "northern lights"
-   ],
-   "everyday_anchor": "night sky",
-   "plain_title": "The sky is being hit by the sun.",
-   "visual_score": 0.75
-  },
-  {
-   "topic": "How a candle flame is really a tiny factory of glowing soot",
-   "short_hook": "A candle flame is burning soot.",
+   "topic": "Why the hottest part of a candle flame is the faint blue base, not the bright yellow glow",
+   "short_hook": "The bright part is not the hottest.",
    "hook_type": "curiosity_gap",
    "for_format": "both",
    "subject": "candle flame",
@@ -84,142 +85,34 @@
     "candle wick"
    ],
    "everyday_anchor": "birthday candles",
-   "plain_title": "A candle flame is burning soot.",
+   "plain_title": "The bright part is not the hottest.",
    "visual_score": 1.0
   },
   {
-   "topic": "Why soap bubbles shimmer in rainbow colors before they pop",
-   "short_hook": "Bubble colors come from a film thinner than hair.",
+   "topic": "Why auroras glow green low down and red high up: two different glows of oxygen",
+   "short_hook": "Red and green come from the same gas.",
    "hook_type": "curiosity_gap",
    "for_format": "both",
-   "subject": "soap bubble",
+   "subject": "aurora",
    "shot_list": [
-    "soap bubble",
-    "soap bubble close up",
-    "bubble popping",
-    "soap bubbles slow motion"
+    "aurora borealis",
+    "aurora night sky",
+    "northern lights",
+    "aurora timelapse"
    ],
    "verified_shots": [
-    "soap bubble",
-    "soap bubble close up",
-    "soap bubbles slow motion"
+    "aurora borealis",
+    "aurora night sky",
+    "northern lights",
+    "aurora timelapse"
    ],
-   "everyday_anchor": "washing dishes",
-   "plain_title": "Bubble colors come from a film thinner than hair.",
-   "visual_score": 0.75
-  },
-  {
-   "topic": "Why a rocket needs more fuel to leave the pad than for the rest of the trip",
-   "short_hook": "Most rocket fuel is gone in minutes.",
-   "hook_type": "curiosity_gap",
-   "for_format": "both",
-   "subject": "rocket",
-   "shot_list": [
-    "rocket launch",
-    "rocket liftoff",
-    "rocket engine",
-    "rocket smoke"
-   ],
-   "verified_shots": [
-    "rocket launch",
-    "rocket engine",
-    "rocket smoke"
-   ],
-   "everyday_anchor": "a car burning fuel",
-   "plain_title": "Most rocket fuel is gone in minutes.",
-   "visual_score": 0.75
-  },
-  {
-   "topic": "How a volcano turns solid rock into rivers of lava",
-   "short_hook": "This rock flows like water.",
-   "hook_type": "curiosity_gap",
-   "for_format": "both",
-   "subject": "lava",
-   "shot_list": [
-    "lava flow",
-    "lava close up",
-    "volcano lava",
-    "molten lava"
-   ],
-   "verified_shots": [
-    "lava flow",
-    "lava close up",
-    "volcano lava",
-    "molten lava"
-   ],
-   "everyday_anchor": "melting butter",
-   "plain_title": "This rock flows like water.",
+   "everyday_anchor": "night sky",
+   "plain_title": "Red and green come from the same gas.",
    "visual_score": 1.0
   },
   {
-   "topic": "Why water droplets bounce on a hot pan instead of boiling",
-   "short_hook": "Water that refuses to boil.",
-   "hook_type": "curiosity_gap",
-   "for_format": "both",
-   "subject": "water droplet",
-   "shot_list": [
-    "water droplet",
-    "water drop slow motion",
-    "boiling water",
-    "water drops pan"
-   ],
-   "verified_shots": [
-    "water droplet",
-    "water drop slow motion",
-    "boiling water",
-    "water drops pan"
-   ],
-   "everyday_anchor": "cooking pancakes",
-   "plain_title": "Water that refuses to boil.",
-   "visual_score": 1.0
-  },
-  {
-   "topic": "How a plasma ball makes lightning follow your finger",
-   "short_hook": "Lightning that follows your finger.",
-   "hook_type": "curiosity_gap",
-   "for_format": "both",
-   "subject": "plasma ball",
-   "shot_list": [
-    "plasma ball",
-    "plasma globe",
-    "plasma lamp",
-    "plasma ball touch"
-   ],
-   "verified_shots": [
-    "plasma ball",
-    "plasma globe",
-    "plasma lamp",
-    "plasma ball touch"
-   ],
-   "everyday_anchor": "a desk lamp",
-   "plain_title": "Lightning that follows your finger.",
-   "visual_score": 1.0
-  },
-  {
-   "topic": "Why the moon looks bigger near the horizon even though it is not",
-   "short_hook": "The moon is lying to your eyes.",
-   "hook_type": "curiosity_gap",
-   "for_format": "both",
-   "subject": "moon",
-   "shot_list": [
-    "moon rising",
-    "full moon",
-    "moon timelapse",
-    "moon horizon"
-   ],
-   "verified_shots": [
-    "moon rising",
-    "full moon",
-    "moon timelapse",
-    "moon horizon"
-   ],
-   "everyday_anchor": "evening walk",
-   "plain_title": "The moon is lying to your eyes.",
-   "visual_score": 1.0
-  },
-  {
-   "topic": "How fireworks get their colors from burning metal salts",
-   "short_hook": "Most firework colors come from metal salts.",
+   "topic": "Why blue is the hardest firework color to make",
+   "short_hook": "Blue fireworks are the hardest to make.",
    "hook_type": "curiosity_gap",
    "for_format": "both",
    "subject": "fireworks",
@@ -227,60 +120,105 @@
     "fireworks",
     "fireworks night",
     "fireworks slow motion",
-    "colorful fireworks"
+    "blue fireworks"
    ],
    "verified_shots": [
     "fireworks",
     "fireworks night",
     "fireworks slow motion",
-    "colorful fireworks"
+    "blue fireworks"
    ],
    "everyday_anchor": "New Year's Eve",
-   "plain_title": "Most firework colors come from metal salts.",
+   "plain_title": "Blue fireworks are the hardest to make.",
    "visual_score": 1.0
   },
   {
-   "topic": "Why ice floats when almost every other solid sinks",
-   "short_hook": "Ice breaks the rules of chemistry.",
+   "topic": "Why ferrofluid grows sharp spikes the moment a magnet comes near",
+   "short_hook": "A liquid that grows spikes.",
+   "hook_type": "curiosity_gap",
+   "for_format": "both",
+   "subject": "ferrofluid",
+   "shot_list": [
+    "ferrofluid",
+    "ferrofluid magnet",
+    "ferrofluid spikes",
+    "ferrofluid close up"
+   ],
+   "verified_shots": [
+    "ferrofluid",
+    "ferrofluid magnet",
+    "ferrofluid spikes",
+    "ferrofluid close up"
+   ],
+   "everyday_anchor": "a fridge magnet",
+   "plain_title": "A liquid that grows spikes.",
+   "visual_score": 1.0
+  },
+  {
+   "topic": "Why you can run across a pool of cornstarch and water but sink if you stand still",
+   "short_hook": "Run and it holds you. Stop and it swallows you.",
+   "hook_type": "curiosity_gap",
+   "for_format": "both",
+   "subject": "oobleck",
+   "shot_list": [
+    "oobleck",
+    "cornstarch water",
+    "non newtonian fluid",
+    "oobleck slow motion"
+   ],
+   "verified_shots": [
+    "oobleck",
+    "cornstarch water",
+    "non newtonian fluid",
+    "oobleck slow motion"
+   ],
+   "everyday_anchor": "pudding",
+   "plain_title": "Run and it holds you. Stop and it swallows you.",
+   "visual_score": 1.0
+  },
+  {
+   "topic": "Why the Empire State Building is hit by lightning about 20 times a year",
+   "short_hook": "Lightning strikes the same place again and again.",
+   "hook_type": "curiosity_gap",
+   "for_format": "both",
+   "subject": "lightning",
+   "shot_list": [
+    "lightning strike",
+    "lightning storm",
+    "lightning bolt",
+    "lightning city"
+   ],
+   "verified_shots": [
+    "lightning strike",
+    "lightning storm",
+    "lightning bolt",
+    "lightning city"
+   ],
+   "everyday_anchor": "summer thunderstorms",
+   "plain_title": "Lightning strikes the same place again and again.",
+   "visual_score": 1.0
+  },
+  {
+   "topic": "Why the clearest ice is made by freezing water from only one side",
+   "short_hook": "Clear ice is frozen from one direction.",
    "hook_type": "curiosity_gap",
    "for_format": "both",
    "subject": "ice",
    "shot_list": [
-    "ice cubes water",
-    "ice melting",
-    "floating ice",
-    "ice crystals"
+    "clear ice",
+    "ice cube close up",
+    "ice crystals",
+    "ice melting"
    ],
    "verified_shots": [
-    "ice cubes water",
-    "ice melting",
-    "floating ice",
-    "ice crystals"
+    "clear ice",
+    "ice cube close up",
+    "ice crystals",
+    "ice melting"
    ],
    "everyday_anchor": "ice in a drink",
-   "plain_title": "Ice breaks the rules of chemistry.",
+   "plain_title": "Clear ice is frozen from one direction.",
    "visual_score": 1.0
-  },
-  {
-   "topic": "How a magnifying glass focuses sunlight hot enough to burn wood",
-   "short_hook": "Sunlight hot enough to burn.",
-   "hook_type": "curiosity_gap",
-   "for_format": "both",
-   "subject": "magnifying glass",
-   "shot_list": [
-    "magnifying glass",
-    "magnifying glass sun",
-    "magnifying glass fire",
-    "magnifying glass burning"
-   ],
-   "verified_shots": [
-    "magnifying glass",
-    "magnifying glass sun",
-    "magnifying glass fire"
-   ],
-   "everyday_anchor": "reading glasses",
-   "plain_title": "Sunlight hot enough to burn.",
-   "visual_score": 0.75
   }
  ],
  "nature": [
@@ -307,50 +245,139 @@
    "visual_score": 1.0
   },
   {
-   "topic": "Why jellyfish have survived 500 million years without a brain",
-   "short_hook": "No brain, 500 million years.",
+   "topic": "How a mantis shrimp punches so fast the water around its claw briefly boils into bubbles",
+   "short_hook": "A punch that makes water collapse.",
    "hook_type": "curiosity_gap",
    "for_format": "both",
-   "subject": "jellyfish",
+   "subject": "mantis shrimp",
    "shot_list": [
-    "jellyfish",
-    "jellyfish underwater",
-    "jellyfish glowing",
-    "jellyfish swimming"
+    "mantis shrimp",
+    "mantis shrimp close up",
+    "mantis shrimp underwater",
+    "mantis shrimp strike"
    ],
    "verified_shots": [
-    "jellyfish",
-    "jellyfish underwater",
-    "jellyfish glowing",
-    "jellyfish swimming"
+    "mantis shrimp",
+    "mantis shrimp close up",
+    "mantis shrimp underwater",
+    "mantis shrimp strike"
    ],
-   "everyday_anchor": "a plastic bag in water",
-   "plain_title": "No brain, 500 million years.",
+   "everyday_anchor": "a punch",
+   "plain_title": "A punch that makes water collapse.",
    "visual_score": 1.0
   },
   {
-   "topic": "How a chameleon's tongue fires faster than a fighter jet accelerates",
-   "short_hook": "This tongue accelerates faster than a fighter jet.",
+   "topic": "How owls turn their heads 270 degrees without cutting off blood to the brain",
+   "short_hook": "An owl can look almost all the way behind itself.",
    "hook_type": "curiosity_gap",
    "for_format": "both",
-   "subject": "chameleon",
+   "subject": "owl",
    "shot_list": [
-    "chameleon",
-    "chameleon tongue",
-    "chameleon close up",
-    "chameleon eye"
+    "owl head turn",
+    "owl close up",
+    "owl eyes",
+    "barn owl"
    ],
    "verified_shots": [
-    "chameleon",
-    "chameleon close up",
-    "chameleon eye"
+    "owl head turn",
+    "owl close up",
+    "owl eyes",
+    "barn owl"
    ],
-   "everyday_anchor": "a slingshot",
-   "plain_title": "This tongue accelerates faster than a fighter jet.",
-   "visual_score": 0.75
+   "everyday_anchor": "turning to look behind you",
+   "plain_title": "An owl can look almost all the way behind itself.",
+   "visual_score": 1.0
   },
   {
-   "topic": "Why hummingbirds drop into torpor every night to survive until breakfast",
+   "topic": "Why flamingos standing on one leg use less effort than standing on two",
+   "short_hook": "One leg is the lazy option.",
+   "hook_type": "curiosity_gap",
+   "for_format": "both",
+   "subject": "flamingo",
+   "shot_list": [
+    "flamingo",
+    "flamingo standing",
+    "flamingo one leg",
+    "flamingos flock"
+   ],
+   "verified_shots": [
+    "flamingo",
+    "flamingo standing",
+    "flamingo one leg",
+    "flamingos flock"
+   ],
+   "everyday_anchor": "standing in line",
+   "plain_title": "One leg is the lazy option.",
+   "visual_score": 1.0
+  },
+  {
+   "topic": "How a woodpecker's tongue wraps around its skull like a seatbelt",
+   "short_hook": "Its tongue wraps around its skull.",
+   "hook_type": "curiosity_gap",
+   "for_format": "both",
+   "subject": "woodpecker",
+   "shot_list": [
+    "woodpecker",
+    "woodpecker pecking",
+    "woodpecker close up",
+    "woodpecker tree"
+   ],
+   "verified_shots": [
+    "woodpecker",
+    "woodpecker pecking",
+    "woodpecker close up",
+    "woodpecker tree"
+   ],
+   "everyday_anchor": "a seatbelt",
+   "plain_title": "Its tongue wraps around its skull.",
+   "visual_score": 1.0
+  },
+  {
+   "topic": "How whole forests of fireflies learn to flash in perfect sync",
+   "short_hook": "Thousands of lights blinking as one.",
+   "hook_type": "curiosity_gap",
+   "for_format": "both",
+   "subject": "firefly",
+   "shot_list": [
+    "firefly",
+    "fireflies night",
+    "fireflies forest",
+    "glowing fireflies"
+   ],
+   "verified_shots": [
+    "firefly",
+    "fireflies night",
+    "fireflies forest",
+    "glowing fireflies"
+   ],
+   "everyday_anchor": "a light bulb",
+   "plain_title": "Thousands of lights blinking as one.",
+   "visual_score": 1.0
+  },
+  {
+   "topic": "How baby spiders fly hundreds of kilometres on silk threads lifted by Earth's electric field",
+   "short_hook": "Spiders that fly on electricity.",
+   "hook_type": "curiosity_gap",
+   "for_format": "both",
+   "subject": "spider",
+   "shot_list": [
+    "spider web",
+    "spider silk",
+    "spider close up",
+    "spider web dew"
+   ],
+   "verified_shots": [
+    "spider web",
+    "spider silk",
+    "spider close up",
+    "spider web dew"
+   ],
+   "everyday_anchor": "a kite",
+   "plain_title": "Spiders that fly on electricity.",
+   "visual_score": 1.0
+  },
+  {
+   "topic": "How hummingbirds drop into torpor at night so their heartbeat slows to a crawl",
    "short_hook": "Hummingbirds power down every night.",
    "hook_type": "curiosity_gap",
    "for_format": "both",
@@ -372,30 +399,8 @@
    "visual_score": 1.0
   },
   {
-   "topic": "How a spider spins silk stronger than steel from liquid protein",
-   "short_hook": "Liquid that becomes steel.",
-   "hook_type": "curiosity_gap",
-   "for_format": "both",
-   "subject": "spider",
-   "shot_list": [
-    "spider web",
-    "spider spinning web",
-    "spider close up",
-    "spider silk"
-   ],
-   "verified_shots": [
-    "spider web",
-    "spider spinning web",
-    "spider close up",
-    "spider silk"
-   ],
-   "everyday_anchor": "a garden in the morning",
-   "plain_title": "Liquid that becomes steel.",
-   "visual_score": 1.0
-  },
-  {
-   "topic": "Why some sharks drown if they stop swimming while others rest on the seafloor",
-   "short_hook": "Some sharks drown if they stop.",
+   "topic": "How sharks feel the electric field of a hidden heartbeat buried in sand",
+   "short_hook": "Sharks can feel your heartbeat.",
    "hook_type": "curiosity_gap",
    "for_format": "both",
    "subject": "shark",
@@ -403,104 +408,38 @@
     "shark",
     "shark underwater",
     "shark swimming",
-    "great white shark"
+    "shark close up"
    ],
    "verified_shots": [
     "shark",
     "shark underwater",
     "shark swimming",
-    "great white shark"
+    "shark close up"
    ],
-   "everyday_anchor": "holding your breath",
-   "plain_title": "Some sharks drown if they stop.",
+   "everyday_anchor": "a metal detector",
+   "plain_title": "Sharks can feel your heartbeat.",
    "visual_score": 1.0
   },
   {
-   "topic": "How fireflies make cold light with almost zero wasted heat",
-   "short_hook": "Light with no heat.",
+   "topic": "How one jellyfish species can turn back into a baby polyp instead of dying",
+   "short_hook": "A jellyfish that ages backwards.",
    "hook_type": "curiosity_gap",
    "for_format": "both",
-   "subject": "firefly",
+   "subject": "jellyfish",
    "shot_list": [
-    "firefly",
-    "fireflies night",
-    "fireflies forest",
-    "glowing fireflies"
+    "jellyfish",
+    "jellyfish underwater",
+    "jellyfish glowing",
+    "jellyfish swimming"
    ],
    "verified_shots": [
-    "firefly",
-    "fireflies night",
-    "fireflies forest",
-    "glowing fireflies"
+    "jellyfish",
+    "jellyfish underwater",
+    "jellyfish glowing",
+    "jellyfish swimming"
    ],
-   "everyday_anchor": "a light bulb",
-   "plain_title": "Light with no heat.",
-   "visual_score": 1.0
-  },
-  {
-   "topic": "How bees build perfect hexagons without any measuring tools",
-   "short_hook": "Bees do geometry by instinct.",
-   "hook_type": "curiosity_gap",
-   "for_format": "both",
-   "subject": "bees",
-   "shot_list": [
-    "honeycomb bees",
-    "bees hive",
-    "honeycomb",
-    "bees close up"
-   ],
-   "verified_shots": [
-    "honeycomb bees",
-    "bees hive",
-    "honeycomb",
-    "bees close up"
-   ],
-   "everyday_anchor": "honey on toast",
-   "plain_title": "Bees do geometry by instinct.",
-   "visual_score": 1.0
-  },
-  {
-   "topic": "Why owls fly in total silence while other birds flap loudly",
-   "short_hook": "Owls fly almost silently.",
-   "hook_type": "curiosity_gap",
-   "for_format": "both",
-   "subject": "owl",
-   "shot_list": [
-    "owl flying",
-    "owl close up",
-    "owl eyes",
-    "barn owl"
-   ],
-   "verified_shots": [
-    "owl flying",
-    "owl close up",
-    "owl eyes",
-    "barn owl"
-   ],
-   "everyday_anchor": "a pillow",
-   "plain_title": "Owls fly almost silently.",
-   "visual_score": 1.0
-  },
-  {
-   "topic": "Why flamingos are pink only because of what they eat",
-   "short_hook": "Flamingos are born grey.",
-   "hook_type": "curiosity_gap",
-   "for_format": "both",
-   "subject": "flamingo",
-   "shot_list": [
-    "flamingo",
-    "flamingos flock",
-    "flamingo standing",
-    "pink flamingo"
-   ],
-   "verified_shots": [
-    "flamingo",
-    "flamingos flock",
-    "flamingo standing",
-    "pink flamingo"
-   ],
-   "everyday_anchor": "carrots",
-   "plain_title": "Flamingos are born grey.",
+   "everyday_anchor": "a plastic bag in water",
+   "plain_title": "A jellyfish that ages backwards.",
    "visual_score": 1.0
   }
  ],
@@ -515,13 +454,13 @@
     "roman ruins",
     "roman columns",
     "ancient roman ruins",
-    "roman forum"
+    "roman harbor"
    ],
    "verified_shots": [
     "roman ruins",
     "roman columns",
     "ancient roman ruins",
-    "roman forum"
+    "roman harbor"
    ],
    "everyday_anchor": "a cracked sidewalk",
    "plain_title": "2,000-year-old concrete still winning.",
@@ -529,7 +468,7 @@
   },
   {
    "topic": "How the Pont du Gard carried water 50 km with a slope of only about 25 cm per km",
-   "short_hook": "An aqueduct with a perfect slope.",
+   "short_hook": "An aqueduct with an almost flat slope.",
    "hook_type": "curiosity_gap",
    "for_format": "both",
    "subject": "aqueduct",
@@ -546,34 +485,12 @@
     "ancient aqueduct"
    ],
    "everyday_anchor": "a water pipe",
-   "plain_title": "An aqueduct with a perfect slope.",
+   "plain_title": "An aqueduct with an almost flat slope.",
    "visual_score": 1.0
   },
   {
-   "topic": "How castle walls were built to survive months of siege",
-   "short_hook": "Walls built to outlast an army.",
-   "hook_type": "curiosity_gap",
-   "for_format": "both",
-   "subject": "castle",
-   "shot_list": [
-    "castle walls",
-    "medieval castle",
-    "castle aerial",
-    "castle tower"
-   ],
-   "verified_shots": [
-    "castle walls",
-    "medieval castle",
-    "castle aerial",
-    "castle tower"
-   ],
-   "everyday_anchor": "a locked door",
-   "plain_title": "Walls built to outlast an army.",
-   "visual_score": 1.0
-  },
-  {
-   "topic": "How the Great Wall used watchtower smoke signals to send messages faster than horses",
-   "short_hook": "Smoke faster than a horse.",
+   "topic": "Why parts of the Great Wall were held together with sticky rice",
+   "short_hook": "Rice holding up a wall.",
    "hook_type": "curiosity_gap",
    "for_format": "both",
    "subject": "great wall",
@@ -589,8 +506,96 @@
     "great wall tower",
     "great wall mountains"
    ],
-   "everyday_anchor": "text messages",
-   "plain_title": "Smoke faster than a horse.",
+   "everyday_anchor": "a bowl of rice",
+   "plain_title": "Rice holding up a wall.",
+   "visual_score": 1.0
+  },
+  {
+   "topic": "Why the soft soil that tilts the Leaning Tower of Pisa also protects it from earthquakes",
+   "short_hook": "The ground that tilts it also saves it.",
+   "hook_type": "curiosity_gap",
+   "for_format": "both",
+   "subject": "tower of pisa",
+   "shot_list": [
+    "leaning tower of pisa",
+    "pisa tower",
+    "tower pisa italy",
+    "pisa tower aerial"
+   ],
+   "verified_shots": [
+    "leaning tower of pisa",
+    "pisa tower",
+    "tower pisa italy",
+    "pisa tower aerial"
+   ],
+   "everyday_anchor": "a wobbly table",
+   "plain_title": "The ground that tilts it also saves it.",
+   "visual_score": 1.0
+  },
+  {
+   "topic": "How sailors stretched a giant retractable sun roof over the Colosseum",
+   "short_hook": "The Colosseum had a sun roof.",
+   "hook_type": "curiosity_gap",
+   "for_format": "both",
+   "subject": "colosseum",
+   "shot_list": [
+    "colosseum",
+    "colosseum rome",
+    "colosseum aerial",
+    "colosseum interior"
+   ],
+   "verified_shots": [
+    "colosseum",
+    "colosseum rome",
+    "colosseum aerial",
+    "colosseum interior"
+   ],
+   "everyday_anchor": "a beach umbrella",
+   "plain_title": "The Colosseum had a sun roof.",
+   "visual_score": 1.0
+  },
+  {
+   "topic": "Why Notre-Dame's medieval roof was nicknamed 'the forest'",
+   "short_hook": "A roof made of a forest.",
+   "hook_type": "curiosity_gap",
+   "for_format": "both",
+   "subject": "notre dame",
+   "shot_list": [
+    "notre dame cathedral",
+    "notre dame paris",
+    "cathedral roof",
+    "gothic cathedral"
+   ],
+   "verified_shots": [
+    "notre dame cathedral",
+    "notre dame paris",
+    "cathedral roof",
+    "gothic cathedral"
+   ],
+   "everyday_anchor": "a wooden floor",
+   "plain_title": "A roof made of a forest.",
+   "visual_score": 1.0
+  },
+  {
+   "topic": "Why Viking longships were built to bend with the waves instead of fighting them",
+   "short_hook": "A ship designed to flex.",
+   "hook_type": "curiosity_gap",
+   "for_format": "both",
+   "subject": "viking ship",
+   "shot_list": [
+    "viking ship",
+    "viking boat",
+    "longship",
+    "viking ship sea"
+   ],
+   "verified_shots": [
+    "viking ship",
+    "viking boat",
+    "longship",
+    "viking ship sea"
+   ],
+   "everyday_anchor": "a canoe",
+   "plain_title": "A ship designed to flex.",
    "visual_score": 1.0
   },
   {
@@ -614,72 +619,6 @@
    "everyday_anchor": "a compass",
    "plain_title": "Pyramids that point true north.",
    "visual_score": 1.0
-  },
-  {
-   "topic": "Why medieval knights' armor weighed less than a modern soldier's kit",
-   "short_hook": "Armor was lighter than you think.",
-   "hook_type": "curiosity_gap",
-   "for_format": "both",
-   "subject": "armor",
-   "shot_list": [
-    "knight armor",
-    "medieval armor",
-    "armor close up",
-    "knights armor"
-   ],
-   "verified_shots": [
-    "knight armor",
-    "medieval armor",
-    "armor close up",
-    "knights armor"
-   ],
-   "everyday_anchor": "a backpack",
-   "plain_title": "Armor was lighter than you think.",
-   "visual_score": 1.0
-  },
-  {
-   "topic": "How Viking longships could sail oceans and still row up shallow rivers",
-   "short_hook": "One ship for oceans and rivers.",
-   "hook_type": "curiosity_gap",
-   "for_format": "both",
-   "subject": "viking ship",
-   "shot_list": [
-    "viking ship",
-    "viking boat",
-    "longship",
-    "viking ship sea"
-   ],
-   "verified_shots": [
-    "viking ship",
-    "viking boat",
-    "longship",
-    "viking ship sea"
-   ],
-   "everyday_anchor": "a canoe",
-   "plain_title": "One ship for oceans and rivers.",
-   "visual_score": 1.0
-  },
-  {
-   "topic": "Why the Leaning Tower of Pisa started leaning before it was finished",
-   "short_hook": "It leaned before it was done.",
-   "hook_type": "curiosity_gap",
-   "for_format": "both",
-   "subject": "tower of pisa",
-   "shot_list": [
-    "leaning tower of pisa",
-    "pisa tower",
-    "tower pisa italy",
-    "pisa tower aerial"
-   ],
-   "verified_shots": [
-    "leaning tower of pisa",
-    "pisa tower",
-    "tower pisa italy",
-    "pisa tower aerial"
-   ],
-   "everyday_anchor": "a wobbly table",
-   "plain_title": "It leaned before it was done.",
-   "visual_score": 1.0
   }
  ],
  "engineering": [
@@ -698,79 +637,125 @@
    "verified_shots": [
     "tower crane",
     "construction crane",
+    "crane lifting",
     "crane construction site"
    ],
    "everyday_anchor": "a ladder",
    "plain_title": "This crane lifts itself up.",
-   "visual_score": 0.75
-  },
-  {
-   "topic": "How container ships carry 20,000 boxes without tipping over",
-   "short_hook": "20,000 boxes stacked to stay upright at sea.",
-   "hook_type": "curiosity_gap",
-   "for_format": "both",
-   "subject": "container ship",
-   "shot_list": [
-    "container ship",
-    "cargo ship",
-    "container ship port",
-    "container ship aerial"
-   ],
-   "verified_shots": [
-    "container ship",
-    "cargo ship",
-    "container ship port",
-    "container ship aerial"
-   ],
-   "everyday_anchor": "stacking groceries",
-   "plain_title": "20,000 boxes stacked to stay upright at sea.",
    "visual_score": 1.0
   },
   {
-   "topic": "How a wind turbine blade longer than a football field turns so slowly yet makes so much power",
-   "short_hook": "Slow blades, huge power.",
+   "topic": "Why Taipei 101 hides a 660-ton steel ball that sways to keep the tower still",
+   "short_hook": "A giant ball keeps this tower still.",
+   "hook_type": "curiosity_gap",
+   "for_format": "both",
+   "subject": "skyscraper",
+   "shot_list": [
+    "taipei 101",
+    "skyscraper",
+    "skyscraper aerial",
+    "tall building wind"
+   ],
+   "verified_shots": [
+    "taipei 101",
+    "skyscraper",
+    "skyscraper aerial",
+    "tall building wind"
+   ],
+   "everyday_anchor": "a pendulum clock",
+   "plain_title": "A giant ball keeps this tower still.",
+   "visual_score": 1.0
+  },
+  {
+   "topic": "Why Japan's bullet train got a kingfisher-shaped nose to stop tunnel booms",
+   "short_hook": "A bird fixed a train's sonic boom.",
+   "hook_type": "curiosity_gap",
+   "for_format": "both",
+   "subject": "bullet train",
+   "shot_list": [
+    "bullet train",
+    "shinkansen",
+    "high speed train",
+    "train tunnel"
+   ],
+   "verified_shots": [
+    "bullet train",
+    "shinkansen",
+    "high speed train",
+    "train tunnel"
+   ],
+   "everyday_anchor": "a bird diving",
+   "plain_title": "A bird fixed a train's sonic boom.",
+   "visual_score": 1.0
+  },
+  {
+   "topic": "Why the tips of slow-looking wind turbine blades move faster than 300 km/h",
+   "short_hook": "Slow blades, race-car tips.",
    "hook_type": "curiosity_gap",
    "for_format": "both",
    "subject": "wind turbine",
    "shot_list": [
     "wind turbine",
-    "wind turbines field",
     "wind turbine blades",
+    "wind turbines field",
     "offshore wind turbine"
    ],
    "verified_shots": [
     "wind turbine",
-    "wind turbines field",
     "wind turbine blades",
+    "wind turbines field",
     "offshore wind turbine"
    ],
    "everyday_anchor": "a desk fan",
-   "plain_title": "Slow blades, huge power.",
+   "plain_title": "Slow blades, race-car tips.",
    "visual_score": 1.0
   },
   {
-   "topic": "How excavators lift heavy loads with nothing but pressurised oil in steel cylinders",
-   "short_hook": "Oil pressure lifts this arm.",
+   "topic": "Why jet engine turbine blades are grown as a single metal crystal",
+   "short_hook": "Each blade is one single crystal.",
    "hook_type": "curiosity_gap",
    "for_format": "both",
-   "subject": "excavator",
+   "subject": "jet engine",
    "shot_list": [
-    "excavator",
-    "excavator digging",
-    "excavator construction",
-    "excavator bucket"
+    "jet engine",
+    "airplane engine",
+    "jet engine close up",
+    "airplane takeoff"
    ],
    "verified_shots": [
-    "excavator",
-    "excavator construction",
-    "excavator bucket"
+    "jet engine",
+    "airplane engine",
+    "jet engine close up",
+    "airplane takeoff"
    ],
-   "everyday_anchor": "a syringe",
-   "plain_title": "Oil pressure lifts this arm.",
-   "visual_score": 0.75
+   "everyday_anchor": "a vacuum cleaner",
+   "plain_title": "Each blade is one single crystal.",
+   "visual_score": 1.0
   },
   {
-   "topic": "How a dam holds back a lake with a curved wall",
+   "topic": "Why some tunnel boring machines are buried forever after digging one tunnel",
+   "short_hook": "Some giant machines are left underground.",
+   "hook_type": "curiosity_gap",
+   "for_format": "both",
+   "subject": "tunnel",
+   "shot_list": [
+    "tunnel construction",
+    "tunnel boring machine",
+    "tunnel",
+    "underground tunnel"
+   ],
+   "verified_shots": [
+    "tunnel construction",
+    "tunnel boring machine",
+    "tunnel",
+    "underground tunnel"
+   ],
+   "everyday_anchor": "a drill",
+   "plain_title": "Some giant machines are left underground.",
+   "visual_score": 1.0
+  },
+  {
+   "topic": "How an arch dam pushes the weight of a whole lake into the canyon walls",
    "short_hook": "A curve that holds back a lake.",
    "hook_type": "curiosity_gap",
    "for_format": "both",
@@ -792,182 +777,75 @@
    "visual_score": 1.0
   },
   {
-   "topic": "Why bridges are built with gaps that open and close in summer heat",
-   "short_hook": "Bridges that grow in summer.",
+   "topic": "How container ships save huge amounts of fuel by deliberately sailing slower",
+   "short_hook": "Going slower saves a fortune.",
    "hook_type": "curiosity_gap",
    "for_format": "both",
-   "subject": "bridge",
+   "subject": "container ship",
    "shot_list": [
-    "suspension bridge",
-    "bridge aerial",
-    "bridge traffic",
-    "steel bridge"
+    "container ship",
+    "cargo ship",
+    "container ship ocean",
+    "container ship aerial"
    ],
    "verified_shots": [
-    "suspension bridge",
-    "bridge aerial",
-    "bridge traffic",
-    "steel bridge"
+    "container ship",
+    "cargo ship",
+    "container ship ocean",
+    "container ship aerial"
    ],
-   "everyday_anchor": "a stuck jar lid",
-   "plain_title": "Bridges that grow in summer.",
+   "everyday_anchor": "driving on the highway",
+   "plain_title": "Going slower saves a fortune.",
    "visual_score": 1.0
-  },
-  {
-   "topic": "How a jet engine sucks in a ton of air every second",
-   "short_hook": "An engine that inhales a ton.",
-   "hook_type": "curiosity_gap",
-   "for_format": "both",
-   "subject": "jet engine",
-   "shot_list": [
-    "jet engine",
-    "airplane engine",
-    "jet engine close up",
-    "airplane takeoff"
-   ],
-   "verified_shots": [
-    "jet engine",
-    "airplane engine",
-    "airplane takeoff"
-   ],
-   "everyday_anchor": "a vacuum cleaner",
-   "plain_title": "An engine that inhales a ton.",
-   "visual_score": 0.75
-  },
-  {
-   "topic": "How cargo port cranes unload a giant ship in under a day",
-   "short_hook": "A giant ship unloaded in hours.",
-   "hook_type": "curiosity_gap",
-   "for_format": "both",
-   "subject": "port crane",
-   "shot_list": [
-    "port crane",
-    "container port",
-    "port cranes containers",
-    "shipping port"
-   ],
-   "verified_shots": [
-    "port crane",
-    "container port",
-    "port cranes containers",
-    "shipping port"
-   ],
-   "everyday_anchor": "unloading a car trunk",
-   "plain_title": "A giant ship unloaded in hours.",
-   "visual_score": 1.0
-  },
-  {
-   "topic": "How robots weld a car body in under a minute",
-   "short_hook": "A car body welded in a minute.",
-   "hook_type": "curiosity_gap",
-   "for_format": "both",
-   "subject": "robot arm",
-   "shot_list": [
-    "robot arm",
-    "car factory robots",
-    "welding robot",
-    "industrial robot"
-   ],
-   "verified_shots": [
-    "robot arm",
-    "car factory robots",
-    "industrial robot"
-   ],
-   "everyday_anchor": "a hot glue gun",
-   "plain_title": "A car body welded in a minute.",
-   "visual_score": 0.75
-  },
-  {
-   "topic": "How a bullet train tilts into curves at 300 km/h",
-   "short_hook": "A train that leans into turns.",
-   "hook_type": "curiosity_gap",
-   "for_format": "both",
-   "subject": "bullet train",
-   "shot_list": [
-    "bullet train",
-    "high speed train",
-    "shinkansen",
-    "train speed"
-   ],
-   "verified_shots": [
-    "bullet train",
-    "high speed train",
-    "shinkansen",
-    "train speed"
-   ],
-   "everyday_anchor": "riding a bike",
-   "plain_title": "A train that leans into turns.",
-   "visual_score": 1.0
-  },
-  {
-   "topic": "How tunnel boring machines chew through mountains",
-   "short_hook": "A machine that eats mountains.",
-   "hook_type": "curiosity_gap",
-   "for_format": "both",
-   "subject": "tunnel",
-   "shot_list": [
-    "tunnel construction",
-    "tunnel boring machine",
-    "tunnel",
-    "underground tunnel"
-   ],
-   "verified_shots": [
-    "tunnel construction",
-    "tunnel",
-    "underground tunnel"
-   ],
-   "everyday_anchor": "a drill",
-   "plain_title": "A machine that eats mountains.",
-   "visual_score": 0.75
   }
  ],
  "business": [
   {
-   "topic": "Why prices end in .99 and how your brain falls for it",
-   "short_hook": "Your brain rounds .99 down.",
+   "topic": "Why US dollar bills are made of cotton and linen, not paper",
+   "short_hook": "Your money is fabric.",
    "hook_type": "curiosity_gap",
    "for_format": "both",
-   "subject": "price tag",
+   "subject": "money",
    "shot_list": [
-    "price tag",
-    "shopping",
-    "sale sign",
-    "cash register"
+    "dollar bills",
+    "money cash",
+    "banknotes",
+    "money counting"
    ],
    "verified_shots": [
-    "price tag",
-    "shopping",
-    "sale sign",
-    "cash register"
+    "dollar bills",
+    "money cash",
+    "banknotes",
+    "money counting"
    ],
-   "everyday_anchor": "shopping",
-   "plain_title": "Your brain rounds .99 down.",
+   "everyday_anchor": "a cotton t-shirt",
+   "plain_title": "Your money is fabric.",
    "visual_score": 1.0
   },
   {
-   "topic": "How Amazon warehouses use robots to pick orders in minutes",
-   "short_hook": "Robots pick your order.",
+   "topic": "Why all the gold ever mined would fit in about four Olympic swimming pools",
+   "short_hook": "All the gold fits in four pools.",
    "hook_type": "curiosity_gap",
    "for_format": "both",
-   "subject": "warehouse",
+   "subject": "gold bars",
    "shot_list": [
-    "warehouse",
-    "warehouse robots",
-    "warehouse boxes",
-    "logistics warehouse"
+    "gold bars",
+    "gold bullion",
+    "gold",
+    "gold coins"
    ],
    "verified_shots": [
-    "warehouse",
-    "warehouse robots",
-    "warehouse boxes",
-    "logistics warehouse"
+    "gold bars",
+    "gold bullion",
+    "gold",
+    "gold coins"
    ],
-   "everyday_anchor": "online shopping",
-   "plain_title": "Robots pick your order.",
+   "everyday_anchor": "a swimming pool",
+   "plain_title": "All the gold fits in four pools.",
    "visual_score": 1.0
   },
   {
-   "topic": "How oil tankers move the world's energy through narrow straits",
+   "topic": "Why about a fifth of the world's oil squeezes through one narrow strait",
    "short_hook": "One strait carries a fifth of all oil.",
    "hook_type": "curiosity_gap",
    "for_format": "both",
@@ -989,8 +867,52 @@
    "visual_score": 1.0
   },
   {
-   "topic": "Why diamonds are cheap to make but kept expensive",
-   "short_hook": "Diamonds aren't rare.",
+   "topic": "Why stores pay a cut of every card payment you make, even when you pay on time",
+   "short_hook": "Every tap costs the store.",
+   "hook_type": "curiosity_gap",
+   "for_format": "both",
+   "subject": "credit card",
+   "shot_list": [
+    "credit card",
+    "credit card payment",
+    "contactless payment",
+    "card terminal"
+   ],
+   "verified_shots": [
+    "credit card",
+    "credit card payment",
+    "contactless payment",
+    "card terminal"
+   ],
+   "everyday_anchor": "buying lunch",
+   "plain_title": "Every tap costs the store.",
+   "visual_score": 1.0
+  },
+  {
+   "topic": "How warehouse robots bring entire shelves to the workers instead of the other way round",
+   "short_hook": "The shelves walk to you.",
+   "hook_type": "curiosity_gap",
+   "for_format": "both",
+   "subject": "warehouse",
+   "shot_list": [
+    "warehouse robots",
+    "warehouse",
+    "warehouse boxes",
+    "logistics warehouse"
+   ],
+   "verified_shots": [
+    "warehouse robots",
+    "warehouse",
+    "warehouse boxes",
+    "logistics warehouse"
+   ],
+   "everyday_anchor": "online shopping",
+   "plain_title": "The shelves walk to you.",
+   "visual_score": 1.0
+  },
+  {
+   "topic": "Why lab-grown diamonds are real diamonds yet cost a fraction of mined ones",
+   "short_hook": "Same diamond, very different price.",
    "hook_type": "curiosity_gap",
    "for_format": "both",
    "subject": "diamond",
@@ -1007,94 +929,29 @@
     "jewelry"
    ],
    "everyday_anchor": "an engagement ring",
-   "plain_title": "Diamonds aren't rare.",
+   "plain_title": "Same diamond, very different price.",
    "visual_score": 1.0
   },
   {
-   "topic": "How credit cards make money even when you pay on time",
-   "short_hook": "You pay even when you don't.",
+   "topic": "How port cranes unload a ship carrying thousands of containers in about a day",
+   "short_hook": "A giant ship unloaded in hours.",
    "hook_type": "curiosity_gap",
    "for_format": "both",
-   "subject": "credit card",
+   "subject": "port crane",
    "shot_list": [
-    "credit card",
-    "credit card payment",
-    "contactless payment",
-    "card terminal"
+    "port crane",
+    "container port",
+    "port cranes containers",
+    "shipping port"
    ],
    "verified_shots": [
-    "credit card",
-    "credit card payment",
-    "contactless payment"
+    "port crane",
+    "container port",
+    "port cranes containers",
+    "shipping port"
    ],
-   "everyday_anchor": "buying lunch",
-   "plain_title": "You pay even when you don't.",
-   "visual_score": 0.75
-  },
-  {
-   "topic": "How stock exchange trading floors went silent when computers took over",
-   "short_hook": "The shouting stopped.",
-   "hook_type": "curiosity_gap",
-   "for_format": "both",
-   "subject": "stock market",
-   "shot_list": [
-    "stock market",
-    "stock exchange",
-    "trading screens",
-    "stock chart"
-   ],
-   "verified_shots": [
-    "stock market",
-    "stock exchange",
-    "trading screens",
-    "stock chart"
-   ],
-   "everyday_anchor": "a phone app",
-   "plain_title": "The shouting stopped.",
-   "visual_score": 1.0
-  },
-  {
-   "topic": "How a single container ship carries more cargo than 10,000 trucks",
-   "short_hook": "One ship, 10,000 trucks.",
-   "hook_type": "curiosity_gap",
-   "for_format": "both",
-   "subject": "container ship",
-   "shot_list": [
-    "container ship",
-    "cargo ship",
-    "container ship port",
-    "container ship ocean"
-   ],
-   "verified_shots": [
-    "container ship",
-    "cargo ship",
-    "container ship port",
-    "container ship ocean"
-   ],
-   "everyday_anchor": "online shopping",
-   "plain_title": "One ship, 10,000 trucks.",
-   "visual_score": 1.0
-  },
-  {
-   "topic": "Why gold bars are still stacked in vaults when money is digital",
-   "short_hook": "Digital money, physical gold.",
-   "hook_type": "curiosity_gap",
-   "for_format": "both",
-   "subject": "gold bars",
-   "shot_list": [
-    "gold bars",
-    "gold bullion",
-    "gold",
-    "gold coins"
-   ],
-   "verified_shots": [
-    "gold bars",
-    "gold bullion",
-    "gold",
-    "gold coins"
-   ],
-   "everyday_anchor": "a savings account",
-   "plain_title": "Digital money, physical gold.",
+   "everyday_anchor": "unloading a car trunk",
+   "plain_title": "A giant ship unloaded in hours.",
    "visual_score": 1.0
   }
  ]
