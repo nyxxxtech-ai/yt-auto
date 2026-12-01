@@ -682,6 +682,26 @@ def assemble_video(broll_files: list[str], tts_files: list[str], captions_ass: s
                 whip_in=sp.get("whip_in", False), whip_out=sp.get("whip_out", False),
                 locked=sp.get("locked", False),
             )
+            # V9: judge repairs re-render the whole video; an unchanged sub-shot (same source file, offset, length
+            # and filter chain) is reused instead of re-encoded on the 1/8-OCPU box.
+            try:
+                import hashlib as _hl
+                _st = os.stat(broll_path)
+                _nkey = _hl.sha1(json.dumps([broll_path, _st.st_size, int(_st.st_mtime), round(ss_eff, 3),
+                                             round(render_dur, 3), vf_chain]).encode()).hexdigest()
+            except Exception:
+                _nkey = None
+            if _nkey and os.path.exists(sp["norm_path"]) and os.path.getsize(sp["norm_path"]) > 10_000:
+                try:
+                    if open(sp["norm_path"] + ".key").read().strip() == _nkey:
+                        print(f"Reusing normalized segment {i} ({sp['sub']}) (unchanged since last render)")
+                        continue
+                except OSError:
+                    pass
+            try:
+                os.remove(sp["norm_path"] + ".key")
+            except OSError:
+                pass
             print(f"Normalizing segment {i} ({sp['sub']}) to {render_dur:.3f}s (logical={sp['logical_dur']:.3f}s, offset={ss_eff:.3f}s, preframed={sp.get('preframed', False)})...")
 
             lowram_in = ["-threads", "2", "-analyzeduration", "500000", "-probesize", "500000"]
@@ -768,6 +788,13 @@ def assemble_video(broll_files: list[str], tts_files: list[str], captions_ass: s
                         seg_query, seg_narration, sp["norm_path"], w, h, render_dur,
                         script_topic=script.get("title", "") or script.get("topic", ""), channel=chan_niche,
                     )
+                    _nkey = None  # emergency visual: never reuse it, the next render must try real footage again
+            if _nkey:
+                try:
+                    with open(sp["norm_path"] + ".key", "w") as _kf:
+                        _kf.write(_nkey)
+                except OSError:
+                    pass
 
     if footage_credits:
         try:
