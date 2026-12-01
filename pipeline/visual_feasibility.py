@@ -155,7 +155,8 @@ def _census_rerank(ranked: list[dict]) -> list[dict]:
         return ranked
     n = int(os.environ.get("TOPIC_CENSUS_N", "3"))
     rescored = []
-    for c in ranked[:n]:
+    pool = list(ranked[:n])
+    for c in pool:
         subj = str(c.get("subject") or "").strip()
         if not subj:
             continue
@@ -175,6 +176,9 @@ def _census_rerank(ranked: list[dict]) -> list[dict]:
         score = (0.35 * appeal + 0.5 * cs + 0.15 * float(c.get("visual_score", 0))) * (1.0 if r["ok"] else 0.5)
         c["topic_rank_score"] = round(score, 3)
         rescored.append(c)
+        # V8.9: first n all THIN -> census the remaining finalists too before giving up on this batch
+        if c is pool[-1] and len(pool) < len(ranked) and not any(x["census"]["ok"] for x in rescored):
+            pool.extend(ranked[len(pool):len(pool) + n])
     if not rescored:
         return ranked
     rescored.sort(key=lambda c: c["topic_rank_score"], reverse=True)
