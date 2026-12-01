@@ -132,7 +132,7 @@ def _storyboard(sheets: list[bytes], topic: dict, subject: str, n: int, titles: 
     prompt = (
         f"You are the editor of a premium documentary YouTube Short (vertical, ~25 s).\n"
         f"TOPIC: {topic.get('topic', '')}\nSUBJECT: {subject}\n\n"
-        + tiles_desc +
+        + tiles_desc
         + "SOURCE VIDEOS:\n" + "\n".join(f"  V{k + 1}: {t}" for k, t in enumerate(titles or [])) + "\n"
         "Prefer SHARP sources: 1080p or better, steady, professionally shot. Use 720p or soft phone footage only "
         "when no sharp source shows that moment (it looks blurry in a vertical Short).\n"
