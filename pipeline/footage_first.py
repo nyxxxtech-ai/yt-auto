@@ -86,7 +86,7 @@ def _gather(topic: dict, subject: str, t0: float) -> list[dict]:
     for _, r in ranked[:6]:
         if len(vids) >= 3 or time.monotonic() - t0 > 420 or ym.yt_blocked():
             break
-        m = ym._download(r["id"])
+        m = ym._download_analysis(r["id"]) if os.environ.get("FOOTAGE_LAZY_HIRES", "1") == "1" else ym._download(r["id"])
         if m:
             m.setdefault("source", "YouTube")
             vids.append(m)
@@ -444,6 +444,21 @@ def scout(topic: dict, n_shots: int = 5) -> dict | None:
     sb = _storyboard(sheets, topic, subject, n_shots,
                      titles=[f"{v.get('title', '')} [{v.get('width', '?')}x{v.get('height', '?')}]" for v in vids],
                      shot_mode=used_shot_mode)
+    # V9.6 lazy hi-res: fetch full quality ONLY for sources the storyboard picked, before any blur/quality check,
+    # fine pass or cut touches their frames. A source whose hi-res fetch fails loses its tiles.
+    _picked = {index[_norm_tile(x.get("tile"), index)]["id"] for x in (sb.get("shots") or []) + (sb.get("spares") or [])
+               if isinstance(x, dict) and _norm_tile(x.get("tile"), index) in index}
+    for _vid in sorted(_picked):
+        _m = metas.get(_vid)
+        if _m and _m.get("lazy"):
+            _t = time.monotonic()
+            if ym.fetch_hires(_m):
+                print(f"[Footage] hi-res fetched for {_vid}: {_m['width']}x{_m['height']} in {time.monotonic() - _t:.0f}s")
+            else:
+                print(f"[Footage] hi-res fetch failed for {_vid}: its tiles are dropped")
+                for _k in [k for k, v in index.items() if v.get("id") == _vid]:
+                    index.pop(_k, None)
+                metas.pop(_vid, None)
     shots, per = [], {}
     print(f"[Footage] storyboard returned {len(sb.get('shots') or [])} shots, {len(sb.get('spares') or [])} spares, "
           f"feasible={sb.get('feasible')}, topic_match={sb.get('topic_match')}")

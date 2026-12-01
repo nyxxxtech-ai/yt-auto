@@ -181,6 +181,90 @@ def _search(q: str, n: int = 12) -> list[dict]:
     return res
 
 
+def _download_analysis(vid: str, _retry: bool = True) -> dict | None:
+    """V9.6 lazy hi-res: <=480p copy for ANALYSIS only (keyframes, CLIP, scene scans, filmstrips ~4-5x cheaper to
+    decode on 1/8 OCPU; 5-10x fewer bytes through WARP). Same video timeline as the hi-res rendition, so every
+    timestamp found here is valid there. meta['lazy']=True -> fetch_hires() before any frame is judged for quality
+    or cut. Refuses videos whose best rendition is < 720p (same rule as _download). Full cache wins."""
+    os.makedirs(CACHE, exist_ok=True)
+    full_meta = os.path.join(CACHE, f"{vid}.json")
+    if os.path.exists(os.path.join(CACHE, f"{vid}.mp4")) and os.path.exists(full_meta):
+        return json.load(open(full_meta))
+    out, meta_f = os.path.join(CACHE, f"{vid}.ana.mp4"), os.path.join(CACHE, f"{vid}.ana.json")
+    if os.path.exists(out) and os.path.exists(meta_f):
+        return json.load(open(meta_f))
+    cmd = _ytdlp() + [
+        "--proxy", _proxy(), "--no-playlist", "--no-warnings", "--sleep-requests", "1.5",
+        "--match-filter", "license*='Creative Commons'",
+        "-S", "res:480,vcodec:h264,ext:mp4", "-f", "bv*[height<=480]/b[height<=480]",
+        "--max-filesize", "60M", "-o", out,
+        "--print", "after_move:%(license)s\t%(uploader)s\t%(channel_url)s\t%(duration)s\t%(formats.:.height)j\t%(title)s",
+        "--print-to-file", "after_move:%(heatmap)j", os.path.join(CACHE, f"{vid}.heat.json"),
+        f"https://www.youtube.com/watch?v={vid}",
+    ]
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=150)
+    except Exception as e:
+        print(f"[YTMoments] analysis download timeout {vid}: {e}")
+        return None
+    _out = r.stderr + r.stdout
+    if "not a bot" in _out or "Sign in to confirm" in _out:
+        if _retry and _rotate_warp():
+            return _download_analysis(vid, _retry=False)
+        _note_bot_block(_out)
+        return None
+    line = next((l for l in r.stdout.splitlines() if "\t" in l), "")
+    p = line.split("\t")
+    try:
+        heights = [int(h) for h in json.loads(p[4]) if h] if len(p) >= 6 else []
+    except Exception:
+        heights = []
+    best_h = max(heights or [0])
+    if len(p) < 6 or "creative commons" not in p[0].lower() or not os.path.exists(out) or best_h < 720:
+        why = f"best rendition {best_h}p < 720p" if len(p) >= 6 and best_h < 720 else (r.stderr or r.stdout)[-160:].strip()
+        print(f"[YTMoments] {vid} skipped (licence/format): {why}")
+        try:
+            os.remove(out)
+        except OSError:
+            pass
+        return None
+    try:
+        pj = json.loads(subprocess.check_output(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+                                                 "stream=width,height:format=duration", "-of", "json", out], timeout=30))
+        st = (pj.get("streams") or [{}])[0]
+        aw, ah = int(st.get("width") or 0), int(st.get("height") or 0)
+        dur = float((pj.get("format") or {}).get("duration") or p[3] or 0)
+    except Exception:
+        return None
+    if not aw or not ah or dur < 5:
+        return None
+    hh = min(best_h, 1080)
+    meta = {"id": vid, "license": p[0], "uploader": p[1], "channel_url": p[2], "duration": dur, "title": p[5],
+            "path": out, "lazy": True, "ana_w": aw, "ana_h": ah,
+            # expected hi-res geometry (storyboard sharpness hint + framing decisions are re-read after fetch)
+            "width": int(round(aw * hh / ah / 2) * 2), "height": hh}
+    json.dump(meta, open(meta_f, "w"))
+    print(f"[YTMoments] got {vid} for analysis {aw}x{ah} (hi-res {meta['width']}x{hh} on demand) {dur:.0f}s "
+          f"'{meta['title'][:50]}' [{meta['license'][:30]}]")
+    return meta
+
+
+def fetch_hires(m: dict) -> bool:
+    """Swap a lazy analysis meta to the full-quality file in place. False -> the source must not be used."""
+    if not m.get("lazy"):
+        return True
+    hm = _download(m["id"])
+    if not hm:
+        return False
+    if abs(float(hm.get("duration") or 0) - float(m.get("duration") or 0)) > 2.0:
+        print(f"[YTMoments] {m['id']} hi-res duration {hm.get('duration')} != analysis {m.get('duration')}: not used")
+        return False
+    m.update({k: hm[k] for k in ("path", "width", "height", "duration", "license", "uploader", "channel_url", "title")
+              if k in hm})
+    m["lazy"] = False
+    return True
+
+
 def _download(vid: str, _retry: bool = True) -> dict | None:
     os.makedirs(CACHE, exist_ok=True)
     out = os.path.join(CACHE, f"{vid}.mp4")

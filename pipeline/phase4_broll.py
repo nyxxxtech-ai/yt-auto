@@ -1,6 +1,7 @@
 
 import gc
 import json
+import shutil
 import os
 import re
 import random
@@ -2212,6 +2213,25 @@ def _image_to_ken_burns_video(
     is_video = ext in [".mp4", ".webm", ".ogv", ".mov", ".avi"] or "video" in img_path.lower() or img_path.endswith("_video")
     lowram_in = ["-threads", "2", "-analyzeduration", "500000", "-probesize", "500000"]
 
+    if is_video and start_offset <= 0.05 and os.environ.get("BROLL_COPY_READY", "1") == "1":
+        # V9.6: footage cuts (yt_moments) are already WxH yuv420p H.264; re-encoding them here only changed fps
+        # (~70 s per clip on 1/8 OCPU, plus one more generation of loss). Phase 7 re-times to 30 fps with
+        # -stream_loop anyway, so a canvas-ready clip that is long enough is copied as is.
+        try:
+            pr = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+                                 "stream=codec_name,width,height,pix_fmt:format=duration", "-of", "json", img_path],
+                                capture_output=True, text=True, timeout=30)
+            info = json.loads(pr.stdout or "{}")
+            st = (info.get("streams") or [{}])[0]
+            d_in = float((info.get("format") or {}).get("duration") or 0)
+            if (st.get("codec_name") == "h264" and int(st.get("width") or 0) == int(w)
+                    and int(st.get("height") or 0) == int(h) and st.get("pix_fmt") == "yuv420p"
+                    and d_in >= duration - 0.05):
+                shutil.copyfile(img_path, out_path)
+                print(f"[B-roll] Canvas-ready clip copied without re-encode: {img_path} -> {out_path} ({d_in:.2f}s)")
+                return
+        except Exception as e:
+            print(f"[B-roll] canvas-ready probe failed ({e}); normalizing")
     if is_video:
         print(f"[B-roll] Normalizing video asset: {img_path} -> {out_path} (offset={start_offset:.2f}s)")
         cmd = ["ffmpeg", "-y", *lowram_in]
