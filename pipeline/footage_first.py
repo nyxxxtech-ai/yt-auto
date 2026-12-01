@@ -28,6 +28,7 @@ PATH = "output/footage_plan.json"
 MIN_SHOTS = int(os.environ.get("FOOTAGE_MIN_SHOTS", "4"))
 MIN_SCORE = int(os.environ.get("FOOTAGE_MIN_SCORE", "75"))
 TOPIC_MATCH_MIN = int(os.environ.get("FOOTAGE_TOPIC_MATCH_MIN", "70"))
+MIN_GAP_S = float(os.environ.get("FOOTAGE_MIN_GAP_S", "7"))
 MAX_PER_SOURCE = int(os.environ.get("FOOTAGE_MAX_PER_SOURCE", "3"))
 
 
@@ -126,8 +127,9 @@ def _storyboard(sheets: list[bytes], topic: dict, subject: str, n: int, titles: 
         "happening, so a narrator can describe what is on screen line by line:\n"
         "  shot 1 = the single most striking real moment (the hook: impact, motion, reaction, close-up of the subject)\n"
         "  then setup/context -> the process happening -> the result/payoff -> a final striking callback shot.\n"
-        "Continuity matters more than variety: prefer consecutive tiles from the SAME video in time order, so cuts "
-        f"flow; use at most {MAX_PER_SOURCE} tiles from any one video and at least 2 videos when available.\n"
+        "Continuity matters more than variety: prefer tiles from the SAME video in time order, so cuts flow, but two "
+        "shots from one video must be at least 7 s apart and look clearly different (new angle or stage); "
+        f"use at most {MAX_PER_SOURCE} tiles from any one video and at least 2 videos when available.\n"
         "NEVER choose: a person talking to camera/presenters/lecturers, title cards, slides, diagrams, screen "
         "recordings, CGI/animation, frames dominated by text/logos/subtitles, black/blurry frames, intros/outros.\n"
         "score = how strong and clearly-on-subject that shot is as real footage (0-100).\n"
@@ -241,6 +243,11 @@ def scout(topic: dict, n_shots: int = 5) -> dict | None:
         vid = index[tile]["id"]
         if per.get(vid, 0) >= MAX_PER_SOURCE:
             continue
+        # V8.6: same-source shots closer than MIN_GAP_S read as one shot twice (judge: "visual duplicate";
+        # each cut also runs ~2x the line length into the next tile)
+        if any(x["id"] == vid and abs(x["t"] - index[tile]["t"]) < MIN_GAP_S for x in shots):
+            print(f"[Footage] shot {tile} skipped: within {MIN_GAP_S:.0f}s of another shot from the same video")
+            continue
         if not _shot_ok(metas[vid], index[tile]["t"]):
             continue
         per[vid] = per.get(vid, 0) + 1
@@ -309,7 +316,7 @@ def commit(script: dict) -> None:
         last = plan["shots"][-1]
         dur = float((plan["videos"].get(last["id"]) or {}).get("duration") or 0)
         for k, i in enumerate(range(len(plan["shots"]), len(segs)), 1):
-            t = last["t"] + 4.0 * k
+            t = last["t"] + MIN_GAP_S * k
             if dur and t + 3.5 > dur:
                 break
             lines[str(i)] = {"id": last["id"], "t": t, "tile": last["tile"] + f"+{k}", "score": last["score"],

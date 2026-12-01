@@ -668,9 +668,9 @@ def _scene_cuts(path: str, start: float, length: float) -> list[float]:
     """Hard cuts (absolute seconds) inside [start, start+length]; cheap 160 px scan."""
     try:
         r = subprocess.run(["ffmpeg", "-v", "info", "-nostats", "-ss", f"{start:.2f}", "-i", path, "-t", f"{length:.2f}",
-                            "-vf", "scale=160:-2,select='gt(scene,0.38)',showinfo", "-an", "-f", "null", "-"],
+                            "-vf", "setpts=PTS-STARTPTS,scale=160:-2,select='gt(scene,0.38)',showinfo", "-an", "-f", "null", "-"],
                            capture_output=True, text=True, timeout=90)
-        return [start + float(x) for x in re.findall(r"pts_time:([\d.]+)", r.stderr)]
+        return [start + float(x) for x in re.findall(r"pts_time:([\d.]+)", r.stderr) if 0 < float(x) < length]
     except Exception:
         return []
 
@@ -686,7 +686,7 @@ def _scene_bounds(path: str, start: float, need: float, t: float, dur: float) ->
     before = [c for c in cuts if c <= t + 0.2]
     s2 = max(before) + 0.05 if before else start
     after = [c for c in cuts if c > max(t + 0.2, s2 + 0.3)]
-    e2 = min(after) - 0.05 if after else start + need
+    e2 = min(min(after) - 0.05, start + need) if after else start + need
     if e2 - s2 >= dur + 0.3:
         if (s2, e2) != (start, start + need):
             print(f"[YTMoments] scene-trimmed cut {start:.1f}+{need:.1f}s -> {s2:.1f}+{e2 - s2:.1f}s")

@@ -97,7 +97,7 @@ def _repeat_repair(script: dict, client) -> dict:
     return script
 
 
-def _final_fact_gate(script: dict, topic: dict, client, max_rounds: int = 2) -> dict:
+def _final_fact_gate(script: dict, topic: dict, client, max_rounds: int = 3) -> dict:
     """V7.5.3: grounded re-check of the FINAL spoken lines + title + on-screen text, AFTER every rewrite
     (repetition fixes, hook/title tournaments). Rewrites in place. fact_gate: pass | fixed | fail | unchecked."""
     if os.environ.get("FACT_GATE", "1") != "1":
@@ -159,7 +159,7 @@ Return ONLY JSON: {{"title": {{"verdict": "ok", "rewrite": ""}}, "hook_text": {{
             script["fact_gate"] = "fixed" if fixed_any else "pass"
             return script
         fixed_any = True
-    script["fact_gate"] = "fail"  # still finding false claims after 2 rounds -> QC blocks publish
+    script["fact_gate"] = "fail"  # still finding false claims after 3 rounds -> QC blocks publish
     return script
 
 
@@ -1069,9 +1069,10 @@ Return ONLY raw JSON:
             print(f"[CreativeDirector] Post-pass skipped: {_cd_err}")
         script = _slop_pass(script, client)
         script = _final_fact_gate(script, topic, client)
-        if script.get("fact_gate") == "fixed":
+        if script.get("fact_gate") in ("fixed", "fail"):
             script = _slop_pass(script, client)
-            script = _repeat_repair(script, client)
+        script = _repeat_repair(script, client)  # V8.6: always; any rewrite (gate, slop, director) can echo a line
+        if script.get("fact_gate") in ("fixed", "fail"):
             try:
                 from pipeline.creative_director import add_performance_markup
                 script = add_performance_markup(script, client=client)
