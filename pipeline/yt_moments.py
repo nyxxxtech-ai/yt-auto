@@ -50,7 +50,40 @@ def _proxy_alive() -> bool:
     except OSError:
         return False
 
-CACHE = "output/yt_src"
+# V9.18 footage bank foundation: downloads, analysis copies and shot-index sidecars (.kf/.cuts) persist ACROSS runs
+# (output/ is wiped every run, so every scout re-downloaded and re-analysed the same sources). LRU-capped.
+CACHE = os.environ.get("FOOTAGE_CACHE_DIR") or (
+    "/opt/yt-auto-fleet/footage_cache" if os.path.isdir("/opt/yt-auto-fleet") and os.access("/opt/yt-auto-fleet", os.W_OK)
+    else "output/yt_src")
+
+
+def prune_cache(max_gb: float | None = None) -> None:
+    """Keep the persistent footage cache under FOOTAGE_CACHE_GB (default 3): drop least-recently-used sources whole."""
+    if not CACHE.startswith("/") or not os.path.isdir(CACHE):
+        return
+    cap = float(max_gb if max_gb is not None else os.environ.get("FOOTAGE_CACHE_GB", "3")) * 1e9
+    groups: dict = {}
+    for f in os.listdir(CACHE):
+        fp = os.path.join(CACHE, f)
+        if not os.path.isfile(fp):
+            continue
+        stem = f.split(".")[0]
+        st = os.stat(fp)
+        g = groups.setdefault(stem, [0, 0.0, []])
+        g[0] += st.st_size
+        g[1] = max(g[1], st.st_atime, st.st_mtime)
+        g[2].append(fp)
+    total = sum(g[0] for g in groups.values())
+    for stem, (sz, last, files) in sorted(groups.items(), key=lambda kv: kv[1][1]):
+        if total <= cap:
+            break
+        for fp in files:
+            try:
+                os.remove(fp)
+            except OSError:
+                pass
+        total -= sz
+        print(f"[YTMoments] cache pruned {stem} ({sz / 1e6:.0f} MB)")
 CC_FILTER = "EgIwAQ%253D%253D"
 _STOCK = re.compile(r"\b(free (stock )?(footage|video)|stock (footage|video)|green ?screen|no copyright|copyright free|"
                     r"royalty free|background (video|loop)|screensaver|overlay)\b", re.I)

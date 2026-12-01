@@ -158,7 +158,7 @@ def _storyboard(sheets: list[bytes], topic: dict, subject: str, n: int, titles: 
         "when no sharp source shows that moment (it looks blurry in a vertical Short).\n"
         "Every shot must be footage of the SAME named subject/place as the topic. If a source video is of a different "
         "named place or thing (e.g. Iceland geysers for a Yellowstone topic), do not use it, however similar it looks.\n"
-        f"Build the VISUAL STORY first: choose an ordered sequence of {n} shots (minimum {MIN_SHOTS}) that SHOWS the topic "
+        f"Build the VISUAL STORY first: choose an ordered sequence of {n} shots (exactly {n} whenever the tiles allow; minimum {MIN_SHOTS}) that SHOWS the topic "
         "happening, so a narrator can describe what is on screen line by line:\n"
         "  shot 1 = the single most striking real moment (the hook: impact, motion, reaction, close-up of the subject)\n"
         "  then setup/context -> the process happening -> the result/payoff -> a final striking callback shot.\n"
@@ -179,7 +179,7 @@ def _storyboard(sheets: list[bytes], topic: dict, subject: str, n: int, titles: 
         "event is clearly visible in at least 2 shots; 40 = related subject but a different event).\n"
         "feasible = false if fewer than "
         f"{MIN_SHOTS} strong real on-subject shots exist.\n"
-        "spares = up to 5 OTHER strong on-subject tiles (not in shots) that could replace a shot if its clip turns out "
+        "spares = up to 6 OTHER strong on-subject tiles (not in shots) that could replace a shot if its clip turns out "
         "bad; same fields.\n"
         'Return JSON (tile = the label id only, e.g. "V1-03" or "V1-S03"): {"feasible": true, "story": "...", "topic_match": 85, "shots": [{"tile": "V1-03", "shows": "...", "score": 88, '
         '"subject_x": 0.5, "subject_y": 0.5}], "spares": [{"tile": "V2-05", "shows": "...", "score": 80, '
@@ -422,6 +422,10 @@ def scout(topic: dict, n_shots: int = int(os.environ.get("FOOTAGE_TARGET_SHOTS",
     if not subject:
         return None
     try:
+        ym.prune_cache()
+    except Exception as e:
+        print(f"[Footage] cache prune skipped: {e}")
+    try:
         vids = _gather(topic, subject, t0)
     except Exception as e:
         print(f"[Footage] gather failed: {e}")
@@ -548,7 +552,7 @@ def scout(topic: dict, n_shots: int = int(os.environ.get("FOOTAGE_TARGET_SHOTS",
                        "subject_x": max(0.0, min(1.0, float(sh.get("subject_x") if sh.get("subject_x") is not None else 0.5))),
                        "subject_y": max(0.0, min(1.0, float(sh.get("subject_y") if sh.get("subject_y") is not None else 0.5))),
                        **_win_keys(index[tile])})
-        if len(spares) >= 5:
+        if len(spares) >= 6:
             break
     # V9 fine pass: the model WATCHES each chosen shot (small proxy) -> exact in/out + subject x at in/out.
     # A shot it rejects on watching is replaced in place by the best-matching spare from the same storyboard.
@@ -575,31 +579,40 @@ def scout(topic: dict, n_shots: int = int(os.environ.get("FOOTAGE_TARGET_SHOTS",
     # V9.2: shots dropped by validation (gap / duplicate / per-source) or the fine pass were never refilled, so
     # 3 good shots + 2 good spares was thrown away as NOT FEASIBLE (moon, Leidenfrost 2026-12-01). Promote spares
     # that pass the SAME rules; each is watched by the fine pass too, inserted before the closing shot.
-    if len(shots) < MIN_SHOTS and spares:
-        for sp_ in list(spares):
-            if len(shots) >= MIN_SHOTS:
-                break
+    # V9.18: fill to the TARGET (n_shots), not just the minimum: 46 real shots were found but the plan had 4 (20 s)
+    _target = max(MIN_SHOTS, int(n_shots))
+    if len(shots) < _target and spares:
+        def _fits(sp_, chosen):
             vid, tile = sp_["id"], sp_["tile"]
             _gap = SAME_SHOT_GAP_S if index[tile].get("seg") else MIN_GAP_S
-            if sum(1 for x in shots if x["id"] == vid) >= MAX_PER_SOURCE + 1 or \
-                    any(x["id"] == vid and abs(x["t"] - sp_["t"]) < _gap and
-                        index[x["tile"]].get("seg") == index[tile].get("seg") for x in shots) or \
-                    _too_similar(index[tile].get("thumb"), [index[x["tile"]].get("thumb") for x in shots]):
-                continue
-            cand = {**{kk: vv for kk, vv in sp_.items() if kk != "why"}, "shows": sp_.get("why", "")}
-            if "start" in cand:
-                try:
-                    from pipeline import shot_index as _si
-                    _si.refine([cand], metas, subject)
-                except Exception as e:
-                    print(f"[Footage] fine pass (spare) skipped: {e}")
-                if cand.get("bad"):
-                    spares.remove(sp_)
-                    continue
+            return not (sum(1 for x in chosen if x["id"] == vid) >= MAX_PER_SOURCE + 1 or
+                        any(x["id"] == vid and abs(x["t"] - sp_["t"]) < _gap and
+                            index[x["tile"]].get("seg") == index[tile].get("seg") for x in chosen) or
+                        _too_similar(index[tile].get("thumb"), [index[x["tile"]].get("thumb") for x in chosen]))
+        need = _target - len(shots)
+        cands, trial = [], list(shots)
+        for sp_ in list(spares):  # pick up to need+1 candidates that pass the rules against each other too
+            if len(cands) >= need + 1:
+                break
+            if _fits(sp_, trial):
+                c = {**{kk: vv for kk, vv in sp_.items() if kk != "why"}, "shows": sp_.get("why", ""), "_sp": sp_}
+                cands.append(c)
+                trial.append(c)
+        watch = [c for c in cands if "start" in c]
+        if watch:
+            try:  # ONE fine-pass call for all promotion candidates (Gemini quota is the scarce resource)
+                from pipeline import shot_index as _si
+                _si.refine(watch, metas, subject)
+            except Exception as e:
+                print(f"[Footage] fine pass (spares) skipped: {e}")
+        for c in cands:
+            sp_ = c.pop("_sp")
             spares.remove(sp_)
-            per[vid] = per.get(vid, 0) + 1
-            shots.insert(max(len(shots) - 1, 1), cand)
-            print(f"[Footage] spare {tile} promoted to reach {MIN_SHOTS} shots")
+            if c.get("bad") or len(shots) >= _target or not _fits(sp_, shots):
+                continue
+            per[c["id"]] = per.get(c["id"], 0) + 1
+            shots.insert(max(len(shots) - 1, 1), c)
+            print(f"[Footage] spare {c['tile']} promoted ({len(shots)}/{_target} shots)")
     feasible = len(shots) >= MIN_SHOTS and sb.get("feasible", True) is not False
     if not feasible and len(shots) == MIN_SHOTS - 1 >= 3:
         # V9.3 long-take plan: 3 clean, long, on-topic shots from >= 2 sources carry a 25 s documentary short
