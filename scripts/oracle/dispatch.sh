@@ -88,8 +88,21 @@ done
 
 # ── V6 verification gate: first run is a no-upload test; publishing resumes only
 #    after a human/agent review creates $FLEET_DIR/.v6_verified ─────────────────
+gemini_exhausted() {  # primary-model free tier spent on every key (resets midnight Pacific)
+python3 - "$FLEET_DIR/gemini_state.json" <<'PY2' 2>/dev/null
+import json, sys, time
+s = json.load(open(sys.argv[1])); n = time.time()
+cd = s.get("_model_cooldowns", {})
+cool = [k for k, v in cd.items() if k.startswith("gemini-3-flash-preview||") and v > n]
+n_keys = sum(1 for k in s if k.isdigit()) or 8
+sys.exit(0 if len(cool) >= n_keys else 1)
+PY2
+}
+
 if [ ! -f "$FLEET_DIR/.v6_verified" ]; then
   [ -f "$FLEET_DIR/.v6_test_done" ] && exit 0
+  # a verification run on fallback models is not a valid quality test (and drains the fallback quota too)
+  if gemini_exhausted; then log "verification deferred: gemini primary pool exhausted"; exit 0; fi
   log "V6 verification run (no upload) -> yt-auto"
   touch "$FLEET_DIR/.v6_test_done"
   flock -u 8
