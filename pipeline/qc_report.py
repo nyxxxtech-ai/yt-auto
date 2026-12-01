@@ -131,9 +131,9 @@ def run(final_video: str, script: dict, thumbnail: str | None, fmt: str = "short
     if len(hook.split()) > 13:
         soft.append(f"hook {len(hook.split())} words (target 6-10)")
     try:  # V8.4: a phrase spoken twice reads as broken writing
-        from pipeline.phase2_script import _shared_ngram
+        from pipeline.phase2_script import _any_repeat
         reps = [g for j in range(1, len(segs)) for i in range(j)
-                for g in [_shared_ngram(str(segs[i].get("narration", "")), str(segs[j].get("narration", "")))] if g]
+                for g in [_any_repeat(str(segs[i].get("narration", "")), str(segs[j].get("narration", "")))] if g]
         if reps:
             hard.append(f"script repeats phrase(s): {reps[:3]}")
     except Exception:

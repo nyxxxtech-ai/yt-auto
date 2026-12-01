@@ -75,31 +75,65 @@ def _shared_ngram(a: str, b: str, n: int = 3):
     return None
 
 
+_JSTOP = {"the", "and", "for", "with", "that", "this", "from", "into", "they", "them", "their", "have", "been", "were",
+          "will", "would", "could", "should", "about", "more", "most", "some", "what", "when", "where", "which", "while",
+          "because", "also", "just", "only", "very", "even", "then", "than", "over", "each", "every", "these", "those",
+          "such"}
+
+
+def _judge_repeat(a: str, b: str):
+    """Exact mirror of judge.py's script-repetition audit (same prefix / 4-gram / content-word overlap rule), so a
+    line the judge would flag is repaired BEFORE TTS and render instead of failing review afterwards."""
+    a, b = a.strip(), b.strip()
+    wa = [w for w in re.findall(r"\b[a-zA-Z]{4,}\b", a.lower()) if w not in _JSTOP]
+    wb = [w for w in re.findall(r"\b[a-zA-Z]{4,}\b", b.lower()) if w not in _JSTOP]
+    ta, tb = a.lower().split(), b.lower().split()
+    ca = " ".join(ta[:4]) if len(ta) >= 4 else ""
+    if ca and ca == (" ".join(tb[:4]) if len(tb) >= 4 else "") and len(ca) > 8:
+        return f"same opening '{ca}'"
+    for k in range(len(ta) - 3):
+        g = " ".join(ta[k:k + 4])
+        if g in b.lower():
+            return f"phrase '{g}'"
+    ov = set(wa) & set(wb)
+    mw = min(len(set(wa)), len(set(wb))) if (wa and wb) else 0
+    if len(ov) >= 3 and mw and len(ov) / mw >= 0.35:
+        return f"shared words {sorted(ov)}"
+    return None
+
+
+def _any_repeat(a: str, b: str):
+    return _shared_ngram(a, b) or _judge_repeat(a, b)
+
+
 def _repeat_repair(script: dict, client) -> dict:
     """V8.4: per-line fact rewrites can copy a phrase from a neighbour ("after years of quiet" twice).
     Rewrite the LATER line once so every line adds something new; keep the original if the rewrite fails."""
     segs = script.get("segments") or []
     for j in range(1, len(segs)):
         for i in range(j):
-            g = _shared_ngram(str(segs[i].get("narration", "")), str(segs[j].get("narration", "")))
+            g = _any_repeat(str(segs[i].get("narration", "")), str(segs[j].get("narration", "")))
             if not g:
                 continue
             narr = str(segs[j].get("narration", ""))
             story = "\n".join(f"{k}. {s.get('narration', '')}" for k, s in enumerate(segs))
-            try:
-                p = (f"This YouTube Short repeats the phrase \"{g}\" in lines {i} and {j}.\nSCRIPT:\n{story}\n"
-                     f"Rewrite ONLY line {j} so it adds a NEW true detail instead of repeating, keeps its job and the same "
-                     f"visible subject, flows from line {j - 1}, same length (+-2 words), plain words, no hype.\n"
-                     'Return ONLY JSON: {"line": "..."}')
-                out = _robust_json_loads(client.generate_text(p, use_grounding=False, temperature=0.3, max_tokens=2048)) or {}
-                new = str(out.get("line") or "").strip() if isinstance(out, dict) else ""
-                if new and not _shared_ngram(str(segs[i].get("narration", "")), new) and not SLOP_RE.search(new) \
-                        and 0.6 <= len(new.split()) / max(1, len(narr.split())) <= 1.5:
-                    print(f"[RepeatRepair] '{g}': \"{narr}\" -> \"{new}\"")
-                    segs[j]["narration"] = new
-                    segs[j].pop("tts_text", None)
-            except Exception as e:
-                print(f"[RepeatRepair] skipped: {e}")
+            for _att in range(2):
+                try:
+                    p = (f"This YouTube Short repeats itself between lines {i} and {j} ({g}).\nSCRIPT:\n{story}\n"
+                         f"Rewrite ONLY line {j} so it adds a NEW true detail instead of repeating, uses different content words from every other line, keeps its job and the same "
+                         f"visible subject, flows from line {j - 1}, same length (+-2 words), plain words, no hype.\n"
+                         'Return ONLY JSON: {"line": "..."}')
+                    out = _robust_json_loads(client.generate_text(p, use_grounding=False, temperature=0.3 + 0.3 * _att, max_tokens=2048)) or {}
+                    new = str(out.get("line") or "").strip() if isinstance(out, dict) else ""
+                    if new and not any(_any_repeat(str(segs[k].get("narration", "")), new) for k in range(len(segs)) if k != j) \
+                            and not SLOP_RE.search(new) \
+                            and 0.6 <= len(new.split()) / max(1, len(narr.split())) <= 1.5:
+                        print(f"[RepeatRepair] '{g}': \"{narr}\" -> \"{new}\"")
+                        segs[j]["narration"] = new
+                        segs[j].pop("tts_text", None)
+                        break
+                except Exception as e:
+                    print(f"[RepeatRepair] skipped: {e}")
             break
     return script
 
@@ -250,6 +284,8 @@ BEAT STRUCTURE ({segment_count} lines, {segment_count * 15}-{segment_count * 18}
   the most specific line in the script (a number, a named part, a measured result).
 - LINE {segment_count} BUTTON (6-12 words): a consequence or callback that makes line 1 mean more on a second listen and flows
   back into it. No summary, no "and that's why", no call to action, never "subscribe/follow/link".
+- FRESH WORDS: every line adds a new fact in new words. Never reuse a descriptive phrase or 3+ content words from an
+  earlier line (the button may call back to line 1 with ONE word, not a restated phrase). One unit system throughout.
 
 TRUTH RULES (a grounded fact-checker re-checks every final line, title and on-screen text; anything overstated is rewritten):
 - Every claim literally true. No "instantly", "every", "never", "endless", "impenetrable", "bulletproof" unless strictly true.
