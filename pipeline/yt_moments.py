@@ -799,7 +799,8 @@ def spare_for_segment(segment_index, duration: float, out_path: str, w: int, h: 
         except Exception:
             pass
     print(f"[YTMoments] Segment {segment_index}: trying storyboard spare {sp['tile']} ({sp.get('why', '')[:60]})")
-    return _cut(segment_index, idx, sp, plan, duration, out_path, w, h)
+    # "" = this spare failed (too short / cut error) but others may remain; None = no spare left at all
+    return _cut(segment_index, idx, sp, plan, duration, out_path, w, h) or ""
 
 
 def _cut(segment_index, idx, ln, plan, duration, out_path, w, h):
@@ -821,9 +822,13 @@ def _cut(segment_index, idx, ln, plan, duration, out_path, w, h):
             start, need = s1 - want, want
         else:
             start, need = s0, max(0.5, s1 - s0)
-            stretch = min(1.25, want / need)
-            if need * stretch < float(duration) - 0.05:
-                print(f"[YTMoments] Segment {segment_index}: shot {s1 - s0:.1f}s < line {duration:.1f}s even at 1.25x")
+            _mx = float(os.environ.get("FOOTAGE_MAX_STRETCH", "1.4"))
+            stretch = min(_mx, want / need)
+            if need * stretch < float(duration) - 0.6:
+                # phase 7 would LOOP a short clip (visible jump back): let the caller try a longer spare instead
+                print(f"[YTMoments] Segment {segment_index}: shot {s1 - s0:.1f}s cannot cover line {duration:.1f}s "
+                      f"even at {_mx:.2f}x; trying another shot")
+                return None
         start, need = _scene_bounds(m["path"], start, need, start + 0.3, min(float(duration), need * stretch) / stretch - 0.3)
         if "sx0" in ln and "sx1" in ln and abs(float(ln["sx1"]) - float(ln["sx0"])) > 0.06:
             pan = (float(ln["sx0"]), float(ln["sx1"]), max(1.0, float(ln.get("out", s1)) - start))
