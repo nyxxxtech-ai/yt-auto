@@ -371,6 +371,16 @@ def _dur(path: str) -> float:
                                           "-of", "csv=p=0", path], timeout=30).decode().strip() or 0)
 
 
+def _luma(path: str, t: float):
+    """Mean luma (0-255) of one frame, from a 32x32 grey thumbnail. None if unreadable."""
+    try:
+        b = subprocess.run(["ffmpeg", "-v", "error", "-ss", f"{t:.3f}", "-i", path, "-frames:v", "1", "-vf",
+                            "scale=32:32,format=gray", "-f", "rawvideo", "-"], capture_output=True, timeout=30).stdout
+        return round(sum(b) / len(b)) if b else None
+    except Exception:
+        return None
+
+
 def _concat_with_dissolves(specs: list[dict], td: float, out_path: str) -> None:
     """Bodies = stream copies between forced keyframes; each dissolve = xfade of the outgoing clip's last td s and
     the incoming clip's first td s (both are the same td-long overlap of the timeline). Total length is unchanged."""
@@ -384,10 +394,24 @@ def _concat_with_dissolves(specs: list[dict], td: float, out_path: str) -> None:
             prev = specs[k - 1]["norm_path"]
             pd = _dur(prev)
             tr = f"{src}.dis.mp4"
+            # V9.16 transition grammar (pro documentary practice, no flashy wipes/slides):
+            #   default  = 6-frame soft cut inside the 8-frame window (reads as a smooth, nearly invisible cut)
+            #   big brightness jump between the shots = dip through black (no flash in the viewer's eyes)
+            #   into the final beat = full-window dissolve (calmer close)
+            ya, yb = _luma(prev, max(0.0, pd - 0.05)), _luma(src, 0.05)
+            last = k == len(specs) - 1 or specs[k].get("seg_idx") == specs[-1].get("seg_idx") and \
+                specs[k - 1].get("seg_idx") != specs[k].get("seg_idx")
+            if ya is not None and yb is not None and abs(ya - yb) > float(os.environ.get("DIP_LUMA_JUMP", "55")):
+                kind, xd, off = "fadeblack", td, 0.0
+            elif last:
+                kind, xd, off = "fade", td, 0.0
+            else:
+                kind, xd, off = "fade", td * 0.75, td * 0.125
+            print(f"[Assemble] cut {k}: {kind} {xd * 30:.0f}f (luma {ya}->{yb})")
             subprocess.run(["ffmpeg", "-y", "-v", "error", "-ss", f"{max(0.0, pd - td):.3f}", "-i", prev, "-t", f"{td:.3f}",
                             "-i", src, "-filter_complex",
                             f"[0:v]trim=duration={td:.3f},setpts=PTS-STARTPTS[a];[1:v]trim=duration={td:.3f},setpts=PTS-STARTPTS[b];"
-                            f"[a][b]xfade=transition=fade:duration={td:.3f}:offset=0,format=yuv420p[v]",
+                            f"[a][b]xfade=transition={kind}:duration={xd:.4f}:offset={off:.4f},format=yuv420p[v]",
                             "-map", "[v]", "-frames:v", str(int(round(td * 30))), *_ENC, tr], check=True, timeout=120)
             parts.append(tr)
         body = f"{src}.body.mp4"
