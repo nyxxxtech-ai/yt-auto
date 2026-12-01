@@ -518,11 +518,19 @@ def assemble_video(broll_files: list[str], tts_files: list[str], captions_ass: s
         b_shot_path = f"output/broll_{i}_b.mp4"
         b_shot_img = f"output/broll_{i}_b_src.jpg"
         motion_a = _rnd.randint(0, 4)
+        # V9.14 documentary edit (user: "zoom jump is sudden, make editing smooth"): real scouted footage plays as
+        # ONE continuous take: no same-clip jump-cut + 1.42x punch-in, no zoom pulse, no whip, no A-B-A return.
+        _real = False
+        try:
+            _real = json.load(open(f"output/broll_{i}_winner.json")).get("engine") == "yt_moments" and \
+                os.environ.get("DOC_SMOOTH_EDIT", "1") == "1"
+        except Exception:
+            pass
         has_shot_b_vid = os.path.exists(b_shot_path) and os.path.getsize(b_shot_path) > 10_000
         has_shot_b_img = (not has_shot_b_vid) and os.path.exists(b_shot_img) and os.path.getsize(b_shot_img) > 10_000
         has_shot_b = (has_shot_b_vid or has_shot_b_img) and duration > 3.6
         b_src_actual = b_shot_path if has_shot_b_vid else b_shot_img
-        if has_shot_b and duration > float(os.environ.get("THREE_SHOT_MIN_S", "5.6")) and total_dur > duration * 1.4:
+        if has_shot_b and not _real and duration > float(os.environ.get("THREE_SHOT_MIN_S", "5.6")) and total_dur > duration * 1.4:
             dur_a = round(max(1.7, duration * 0.36), 3)
             dur_b = round(max(1.7, duration * 0.34), 3)
             dur_c = round(duration - dur_a - dur_b, 3)
@@ -530,7 +538,7 @@ def assemble_video(broll_files: list[str], tts_files: list[str], captions_ass: s
                 "seg_idx": i, "sub": "a", "src": broll_path, "logical_dur": dur_a,
                 "ss_offset": ss_offset, "motion": motion_a, "drawtext": drawtext_chain,
                 "preframed": bool(is_synthetic_still and os.path.abspath(broll_path) == os.path.abspath(f"output/broll_{i}.mp4")),
-                "is_img": False, "pulse": (i == 2),
+                "is_img": False, "pulse": (i == 2 and not _real), "real": _real,
             })
             clip_specs.append({
                 "seg_idx": i, "sub": "b", "src": b_src_actual, "logical_dur": dur_b,
@@ -550,14 +558,14 @@ def assemble_video(broll_files: list[str], tts_files: list[str], captions_ass: s
                 "seg_idx": i, "sub": "a", "src": broll_path, "logical_dur": dur_a,
                 "ss_offset": ss_offset, "motion": motion_a, "drawtext": drawtext_chain,
                 "preframed": bool(is_synthetic_still and os.path.abspath(broll_path) == os.path.abspath(f"output/broll_{i}.mp4")),
-                "is_img": False, "pulse": (i == 2),
+                "is_img": False, "pulse": (i == 2 and not _real), "real": _real,
             })
             clip_specs.append({
                 "seg_idx": i, "sub": "b", "src": b_src_actual, "logical_dur": dur_b,
                 "ss_offset": 0.0, "motion": (motion_a + 2) % 5, "drawtext": "",
                 "preframed": False, "is_img": bool(has_shot_b_img), "pulse": False,
             })
-        elif duration > 3.8:
+        elif duration > 3.8 and not _real:
             # Multi-cut pacing guarantee: auto-split single clip into establishing Shot A -> jump-cut/punch-in Shot B
             dur_a = round(max(1.9, min(duration - 1.9, duration * 0.52)), 3)
             dur_b = round(duration - dur_a, 3)
@@ -566,7 +574,7 @@ def assemble_video(broll_files: list[str], tts_files: list[str], captions_ass: s
                 "seg_idx": i, "sub": "a", "src": broll_path, "logical_dur": dur_a,
                 "ss_offset": ss_offset, "motion": motion_a, "drawtext": drawtext_chain,
                 "preframed": bool(is_synthetic_still and os.path.abspath(broll_path) == os.path.abspath(f"output/broll_{i}.mp4")),
-                "punch": False, "is_img": False, "pulse": (i == 2),
+                "punch": False, "is_img": False, "pulse": (i == 2 and not _real), "real": _real,
             })
             clip_specs.append({
                 "seg_idx": i, "sub": "b", "src": broll_path, "logical_dur": dur_b,
@@ -579,7 +587,7 @@ def assemble_video(broll_files: list[str], tts_files: list[str], captions_ass: s
                 "seg_idx": i, "sub": "0", "src": broll_path, "logical_dur": duration,
                 "ss_offset": ss_offset, "motion": motion_a, "drawtext": drawtext_chain,
                 "preframed": bool(is_synthetic_still and os.path.abspath(broll_path) == os.path.abspath(f"output/broll_{i}.mp4")),
-                "punch": False, "is_img": False, "pulse": (i == 2),
+                "punch": False, "is_img": False, "pulse": (i == 2 and not _real), "real": _real,
             })
 
     # V6.1 pre-lap: the picture cuts PRELAP seconds before each new sentence starts (eye leads ear).
@@ -617,6 +625,8 @@ def assemble_video(broll_files: list[str], tts_files: list[str], captions_ass: s
             cur, prev = clip_specs[k], clip_specs[k - 1]
             if any(abs(_cut_t[k] - t) < 0.5 for t in _safe):
                 continue
+            if cur.get("real") or prev.get("real"):
+                continue  # V9.14: clean hard cut between real shots
             if cur["seg_idx"] != prev["seg_idx"] and cur["seg_idx"] in _whip_beats:
                 if not (cur.get("is_img") or prev.get("is_img") or cur.get("preframed") or prev.get("preframed")):
                     prev["whip_out"] = True
