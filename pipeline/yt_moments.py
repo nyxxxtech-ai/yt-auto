@@ -836,7 +836,8 @@ def looks_duplicate(path: str, segment_index, thresh: float = 24.0) -> bool:
     return False  # segment_index -> the plan line / spare actually cut (for used-URL marking)
 
 
-def spare_for_segment(segment_index, duration: float, out_path: str, w: int, h: int, words: str = "") -> str | None:
+def spare_for_segment(segment_index, duration: float, out_path: str, w: int, h: int, words: str = "",
+                      allow_repeat: bool = False) -> str | None:
     """V8.7: the planned storyboard shot was rejected (inspection or judge) -> cut the best UNUSED spare from the
     SAME scouted footage before anything falls back to unrelated stock. Spares keep the video's look and story."""
     try:
@@ -855,7 +856,9 @@ def spare_for_segment(segment_index, duration: float, out_path: str, w: int, h: 
         # (same look, same story, proven clean) beat any unrelated stock clip or a still photo.
         taken = [(l.get("id"), float(l.get("t", 0))) for l in (plan.get("lines") or {}).values()] + \
                 [(v.get("id"), float(v.get("t", 0))) for v in LAST_USED.values() if isinstance(v, dict)]
-        for l in list((plan.get("lines") or {}).values()):
+        # V9.9: neighbour windows (+-9/18 s of a shot already on screen) are a REPEAT of that clip -> only when
+        # allow_repeat (extreme case: storyboard spares AND a fresh stock search both failed for this segment)
+        for l in (list((plan.get("lines") or {}).values()) if allow_repeat else []):
             m0 = (plan.get("videos") or {}).get(l.get("id")) or {}
             for dt in (9.0, -9.0, 18.0, -18.0):
                 t2 = float(l.get("t", 0)) + dt

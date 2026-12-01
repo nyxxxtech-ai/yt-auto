@@ -451,5 +451,26 @@ def _hold(pb, segment_index, out_path, w, h, duration, channel, used_urls, query
         if _finalize(pb, c, segment_index, out_path, w, h, duration, channel, used_urls, "SUBJECT-HOLD",
                      query, narration, topic):
             return out_path
+    # V9.9 extreme case only: every fresh source failed -> allow a REPEAT window of footage already in this video
+    # (user rule: repeats only after other tries fail). Same frame inspection as any cut.
+    if os.environ.get("FOOTAGE_FIRST", "1") == "1" and "_" not in str(segment_index):
+        try:
+            from pipeline import yt_moments
+            for _ in range(2):
+                yp = yt_moments.spare_for_segment(segment_index, duration, out_path, w, h,
+                                                  words=narration.split(" || ")[0], allow_repeat=True)
+                if yp is None:
+                    break
+                if not yp or yt_moments.looks_duplicate(yp, segment_index):
+                    continue
+                ok, why = pb._deep_inspect_video_frames(yp, query=query, narration=narration.split(" || ")[0],
+                                                       topic=topic, trusted=True)
+                if ok:
+                    pb._image_to_ken_burns_video(yp, out_path, w, h, _keep_len(yp, duration), niche=channel, caption="")
+                    if os.path.exists(out_path) and os.path.getsize(out_path) > 10_000:
+                        print(f"[Precision] Segment {segment_index}: EXTREME fallback, repeat window of footage already used")
+                        return out_path
+        except Exception as e:
+            print(f"[Precision] repeat fallback failed: {e}")
     print(f"[Precision] Segment {segment_index}: no verified match; deferring to legacy engine.")
     return None
