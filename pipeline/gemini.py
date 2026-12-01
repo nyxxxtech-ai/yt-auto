@@ -81,6 +81,7 @@ class TTSError(Exception):
 
 
 STATE_FILE = os.environ.get("GEMINI_STATE_FILE", "gemini_state.json")  # V6: fleet-wide shared cooldown state
+_MODEL_OVERLOAD: dict = {}  # V9.19 model -> epoch until which it is skipped (persistent 5xx = Google-side overload)
 
 def _get_next_daily_reset_time() -> float:
     """Calculate the epoch timestamp for the next Google Gemini daily quota reset.
@@ -121,6 +122,14 @@ class _KeyPool:
                     state = json.load(f)
                 now = time.time()
                 for idx_str, info in state.items():
+                    if idx_str == "_model_overload" and isinstance(info, dict):
+                        for mk, cd in info.items():
+                            try:
+                                if float(cd) > now:
+                                    _MODEL_OVERLOAD[mk] = float(cd)
+                            except (TypeError, ValueError):
+                                pass
+                        continue
                     if idx_str == "_model_cooldowns" and isinstance(info, dict):
                         for mk, cd in info.items():
                             if "||" in mk:
@@ -142,6 +151,9 @@ class _KeyPool:
                             status = "active"
                             cd_until = 0.0
 
+                        # V9.19: a "disabled" key whose block expired is re-tried (blocks are 24 h, never permanent)
+                        if status == "disabled" and cd_until <= now:
+                            status = "active"
                         self._statuses[idx] = status
                         self._failures[idx] = info.get("failures", 0) if status == "disabled" else 0
 
@@ -169,6 +181,9 @@ class _KeyPool:
         }
         if active_mc:
             state["_model_cooldowns"] = active_mc
+        active_ol = {m: cd for m, cd in _MODEL_OVERLOAD.items() if cd > now}
+        if active_ol:
+            state["_model_overload"] = active_ol
         try:
             import tempfile as _tf
             state_dir = os.path.dirname(os.path.abspath(STATE_FILE)) or "."
@@ -242,7 +257,7 @@ class _KeyPool:
         if status_code in (400, 403):
             self._failures[idx] = max(4, self._failures[idx] + 1)
             self._statuses[idx] = "disabled"
-            cooldown_duration = 315360000.0  # 10 years
+            cooldown_duration = float(os.environ.get("GEMINI_KEY_BLOCK_S", "86400"))  # V9.19: 24 h, re-tried after
             self._cooldowns[idx] = now + cooldown_duration
         elif per_model_daily and model:
             reset_time = _get_next_daily_reset_time()
@@ -356,12 +371,39 @@ def _extract_model_name(url_template: str) -> str:
     return m.group(1) if m else ""
 
 
+# V9.19 model rotation: ONE best-first quality ladder for every call site (full flash models before lite ones).
+MODEL_LADDER = [m.strip() for m in os.environ.get(
+    "GEMINI_MODEL_LADDER",
+    "gemini-3-flash-preview,gemini-3.5-flash,gemini-3.8-flash,gemini-3.7-flash,gemini-flash-latest,"
+    "gemini-3.5-flash-lite,gemini-3.1-flash-lite,gemini-flash-lite-latest").split(",") if m.strip()]
+FULL_MODELS = [m for m in MODEL_LADDER if "lite" not in m]
+OVERLOAD_COOLDOWN_S = float(os.environ.get("GEMINI_OVERLOAD_COOLDOWN_S", "600"))
+
+
+def model_health(model: str) -> int:
+    """0 = usable now, 1 = overloaded recently, 2 = no key has quota/access for it."""
+    now = time.time()
+    if _MODEL_OVERLOAD.get(model, 0) > now:
+        return 1
+    try:
+        n = len(_shared_pool._keys)
+        blocked = sum(1 for i in range(n) if _shared_pool._statuses[i] == "disabled"
+                      or now < _shared_pool._model_cooldowns.get((model, i), 0.0))
+        return 2 if n and blocked >= n else 0
+    except Exception:
+        return 0
+
+
+def rotate_models(preferred: list[str] | None = None) -> list[str]:
+    """preferred (deduped) + the ladder, healthy models first, each group kept in quality order."""
+    seq = list(dict.fromkeys([m for m in (preferred or []) if m] + MODEL_LADDER))
+    return sorted(seq, key=lambda m: model_health(m))  # stable: quality order within each health group
+
+
 # V7.2: free-tier quota is per (project, MODEL) per day ("GenerateRequestsPerDayPerProjectPerModel"),
 # so every working flash model is extra daily capacity. Ordered best-first; overridable by env.
-VISION_MODELS = [m.strip() for m in os.environ.get(
-    "GEMINI_VISION_MODELS",
-    "gemini-3-flash-preview,gemini-3.5-flash,gemini-3.5-flash-lite,gemini-3.1-flash-lite,"
-    "gemini-flash-latest,gemini-3.8-flash,gemini-3.7-flash,gemini-flash-lite-latest").split(",") if m.strip()]
+VISION_MODELS = [m.strip() for m in os.environ.get("GEMINI_VISION_MODELS", ",".join(MODEL_LADDER)).split(",")
+                 if m.strip()]
 
 
 def _post_with_rotation(
@@ -371,6 +413,8 @@ def _post_with_rotation(
     POST using the shared key pool with per-(model, key) exhaustion tracking.
     """
     model_name = _extract_model_name(url_template)
+    if model_name and _MODEL_OVERLOAD.get(model_name, 0) > time.time():
+        raise RuntimeError(f"Server overload cooling on model {model_name} (skipping, rotating to next model)")
     max_attempts = len(_shared_pool)
     server_error_count = 0
     notfound_count = 0
@@ -431,6 +475,9 @@ def _post_with_rotation(
                     if server_error_count >= 2:
                         print(f"[GeminiClient] Server error {resp.status_code} repeated ({err_hint}). Fast-failing over to next model...")
                         _shared_pool.mark_failed(key, resp.status_code, transient=True, model=model_name)
+                        if model_name:  # Google-side overload: skip this model for a while across ALL calls
+                            _MODEL_OVERLOAD[model_name] = time.time() + OVERLOAD_COOLDOWN_S
+                            _shared_pool._save_state()
                         raise RuntimeError(f"Server {resp.status_code} persistent on model ({err_hint})")
                     if k_attempt < same_key_attempts - 1:
                         wait_s = (k_attempt + 1) * 2
@@ -449,18 +496,27 @@ def _post_with_rotation(
                     except Exception:
                         err_msg = resp.text
 
-                    is_cred_err = any(word in err_msg.lower() for word in [
-                        "valid", "key", "blocked", "unauthorized", "api_key",
-                        "denied", "access", "permission", "disabled", "project"
-                    ])
-                    if is_cred_err or resp.status_code == 403:
-                        print(f"[GeminiClient] Credential/access error {resp.status_code} on key slot {slot}: {err_msg}. Disabling key permanently…")
+                    # V9.19: "Request contains an invalid argument" (a bad PAYLOAD) used to match "valid" and
+                    # disable healthy keys for 10 years, one by one. Only real key-level errors block a key (24 h).
+                    _lm = err_msg.lower()
+                    key_bad = ("api key not valid" in _lm or "api_key_invalid" in _lm or "api key expired" in _lm
+                               or "has been suspended" in _lm or "leaked" in _lm or "consumer" in _lm and "suspended" in _lm)
+                    model_bad = resp.status_code == 403 and model_name and any(
+                        w in _lm for w in ("model", "not supported", "not available", "not have access"))
+                    if key_bad or (resp.status_code == 403 and not model_bad):
+                        print(f"[GeminiClient] Key-level error {resp.status_code} on key slot {slot}: {err_msg[:160]}. "
+                              f"Blocking this key for 24 h…")
                         _shared_pool.mark_failed(key, resp.status_code, transient=False)
                         _shared_pool._idx = (_shared_pool._keys.index(key) + 1) % len(_shared_pool._keys)
                         break
-                    else:
-                        print(f"[GeminiClient] HTTP {resp.status_code} client error on key slot {slot}: {err_msg}")
-                        resp.raise_for_status()
+                    if model_bad:
+                        print(f"[GeminiClient] Model {model_name} not available on key slot {slot} (403): {err_msg[:120]}")
+                        _shared_pool.mark_model_unavailable(key, model_name, 86400.0)
+                        _shared_pool._idx = (_shared_pool._keys.index(key) + 1) % len(_shared_pool._keys)
+                        break
+                    print(f"[GeminiClient] HTTP {resp.status_code} request error (key kept healthy): {err_msg[:200]}")
+                    # NOT a RequestException: a bad payload must fail fast, not be retried on every key
+                    raise RuntimeError(f"Gemini HTTP {resp.status_code} request error: {err_msg[:200]}")
                 elif resp.status_code == 404:
                     notfound_count += 1
                     print(f"[GeminiClient] Model not enabled on key slot {slot} (404). Rotating key without sleep...")
@@ -556,20 +612,7 @@ class GeminiClient:
             # gemini-2.5-flash is closed to new projects (404 on the newer keys): cascade grounding too
             models_to_try = ["gemini-2.5-flash", "gemini-3-flash-preview", "gemini-3.5-flash", "gemini-flash-latest"]
         else:
-            models_to_try = [model_name]
-            for m in [
-                "gemini-3-flash-preview",
-                "gemini-3.5-flash-lite",
-                "gemini-3.1-flash-lite",
-                "gemini-flash-lite-latest",
-                "gemini-2.5-flash",
-                "gemini-3.8-flash",
-                "gemini-3.5-flash",
-                "gemini-3.7-flash",
-                "gemini-flash-latest",
-            ]:
-                if m and m not in models_to_try:
-                    models_to_try.append(m)
+            models_to_try = rotate_models([model_name])  # V9.19: healthy full models before lite ones
 
         # Deduplicate preserving order
         models_to_try = list(dict.fromkeys(models_to_try))

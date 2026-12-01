@@ -88,8 +88,8 @@ done
 
 # ── V6 verification gate: first run is a no-upload test; publishing resumes only
 #    after a human/agent review creates $FLEET_DIR/.v6_verified ─────────────────
-gemini_exhausted() {  # primary-model free tier spent on every key (resets midnight Pacific)
-python3 - "$FLEET_DIR/gemini_state.json" <<'PY2' 2>/dev/null
+gemini_exhausted() {  # V9.19: "exhausted" = primary spent on every key AND no full backup model answers a probe
+python3 - "$FLEET_DIR/gemini_state.json" <<'PY2' 2>/dev/null || return 1
 import json, sys, time
 s = json.load(open(sys.argv[1])); n = time.time()
 cd = s.get("_model_cooldowns", {})
@@ -97,6 +97,27 @@ cool = [k for k, v in cd.items() if k.startswith("gemini-3-flash-preview||") and
 n_keys = sum(1 for k in s if k.isdigit()) or 8
 sys.exit(0 if len(cool) >= n_keys else 1)
 PY2
+# primary is spent: probe the full-model ladder (stops at the first model that answers; marks overloads)
+( cd "$FLEET_DIR/yt-auto" && set -a && . ./local_env.sh >/dev/null 2>&1; set +a
+  GEMINI_STATE_FILE="$FLEET_DIR/gemini_state.json" timeout 120 "$FLEET_DIR/venv/bin/python" - <<'PY3' 2>/dev/null
+import sys
+from pipeline import gemini as g
+for m in [x for x in g.rotate_models() if x in g.FULL_MODELS and x != "gemini-3-flash-preview"]:
+    try:
+        r = g._post_with_rotation(f"{g.GEMINI_API_BASE}/models/{m}:generateContent?key={{key}}",
+                                  {"contents": [{"parts": [{"text": "Reply OK"}]}],
+                                   "generationConfig": {"maxOutputTokens": 16}}, timeout=30, quick=True)
+        if r.status_code == 200:
+            print(f"backup model {m} is answering")
+            sys.exit(1)          # NOT exhausted: the pipeline's rotation will use it
+    except SystemExit:
+        raise
+    except Exception:
+        continue
+sys.exit(0)
+PY3
+) | grep --line-buffered "backup model" | while read -r l; do log "$l"; done
+return "${PIPESTATUS[0]}"
 }
 
 if [ ! -f "$FLEET_DIR/.v6_verified" ]; then
@@ -117,16 +138,8 @@ if [ ! -f "$FLEET_DIR/.v6_verified" ]; then
   exit 0
 fi
 
-# ── Defer while the shared Gemini free-tier pool is exhausted (resets midnight Pacific) ──
-if python3 - "$FLEET_DIR/gemini_state.json" <<'PY' 2>/dev/null
-import json, sys, time
-s = json.load(open(sys.argv[1])); n = time.time()
-cd = s.get("_model_cooldowns", {})
-cool = [k for k, v in cd.items() if k.startswith("gemini-3-flash-preview||") and v > n]
-n_keys = sum(1 for k in s if k.isdigit()) or 8
-sys.exit(0 if len(cool) >= n_keys else 1)
-PY
-then log "gemini pool exhausted for primary model; deferring"; exit 0; fi
+# ── Defer while no full Gemini model can serve (primary spent on every key AND every full backup model down) ──
+if gemini_exhausted; then log "gemini pool exhausted (primary + full backups); deferring"; exit 0; fi
 
 # ── Never render while the co-hosted auto-apply job holds its lock (RAM is shared) ──
 if [ -e /opt/auto-apply-fleet/apply.lock ] && ! flock -n /opt/auto-apply-fleet/apply.lock true 2>/dev/null; then exit 0; fi
