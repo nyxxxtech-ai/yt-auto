@@ -138,7 +138,7 @@ def _repeat_repair(script: dict, client) -> dict:
     return script
 
 
-def _final_fact_gate(script: dict, topic: dict, client, max_rounds: int = 3) -> dict:
+def _final_fact_gate(script: dict, topic: dict, client, max_rounds: int = 4) -> dict:
     """V7.5.3: grounded re-check of the FINAL spoken lines + title + on-screen text, AFTER every rewrite
     (repetition fixes, hook/title tournaments). Rewrites in place. fact_gate: pass | fixed | fail | unchecked."""
     if os.environ.get("FACT_GATE", "1") != "1":
@@ -203,7 +203,7 @@ Return ONLY JSON: {{"title": {{"verdict": "ok", "rewrite": ""}}, "hook_text": {{
             script["fact_gate"] = "fixed" if fixed_any else "pass"
             return script
         fixed_any = True
-    script["fact_gate"] = "fail"  # still finding false claims after 3 rounds -> QC blocks publish
+    script["fact_gate"] = "fail"  # still finding false claims after 4 rounds -> QC blocks publish
     return script
 
 
