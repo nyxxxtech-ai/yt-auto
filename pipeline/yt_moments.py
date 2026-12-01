@@ -714,6 +714,46 @@ def clip_for_segment(segment_index, duration: float, out_path: str, w: int, h: i
             _save_plan(plan)
         except Exception:
             pass
+    return _cut(segment_index, idx, ln, plan, duration, out_path, w, h)
+
+
+LAST_USED: dict = {}  # segment_index -> the plan line / spare actually cut (for used-URL marking)
+
+
+def spare_for_segment(segment_index, duration: float, out_path: str, w: int, h: int, words: str = "") -> str | None:
+    """V8.7: the planned storyboard shot was rejected (inspection or judge) -> cut the best UNUSED spare from the
+    SAME scouted footage before anything falls back to unrelated stock. Spares keep the video's look and story."""
+    try:
+        idx = int(str(segment_index).split("_")[0])
+    except ValueError:
+        return None
+    with _LOCK:
+        plan = build_plan()
+        spares = plan.get("spares") or []
+        if not spares:
+            return None
+        used = set(plan.get("spares_used", []))
+        line = (plan.get("lines") or {}).get(str(idx)) or {}
+        others = [l for k, l in (plan.get("lines") or {}).items() if k != str(idx)]
+        cands = [sp for sp in spares if sp["tile"] not in used and sp["id"] in plan.get("videos", {})
+                 and not any(o.get("id") == sp["id"] and abs(float(o.get("t", 0)) - sp["t"]) < 7 for o in others)]
+        if not cands:
+            return None
+        want = _stems(f"{words} {line.get('why', '')}")
+        cands.sort(key=lambda sp: (len(want & _stems(sp.get("why", ""))), sp["id"] == line.get("id"), sp["score"]),
+                   reverse=True)
+        sp = cands[0]
+        plan["spares_used"] = sorted(used | {sp["tile"]})
+        try:
+            _save_plan(plan)
+        except Exception:
+            pass
+    print(f"[YTMoments] Segment {segment_index}: trying storyboard spare {sp['tile']} ({sp.get('why', '')[:60]})")
+    return _cut(segment_index, idx, sp, plan, duration, out_path, w, h)
+
+
+def _cut(segment_index, idx, ln, plan, duration, out_path, w, h):
+    LAST_USED[str(segment_index)] = ln
     m = plan["videos"].get(ln["id"])
     if not m or not os.path.exists(m["path"]):
         return None

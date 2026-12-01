@@ -266,6 +266,13 @@ Each object must have exactly these fields:
         if is_duplicate(topic_title, published):
             continue
         selected_topic = item
+        # V8.7: keep the other vetted finalists; if the storyboard rejects this one, run_generate tries these
+        # (already census-ranked, on-niche, non-duplicate) before the static filmable pool.
+        selected_topic["_alternates"] = [
+            dict((k, v) for k, v in it.items() if k != "_alternates") for it in topics_list
+            if isinstance(it, dict) and it is not item and it.get("for_format", "both") in (format_type, "both")
+            and validate_topic_boundary(it.get("topic", "").strip(), boundary)[0]
+            and not is_duplicate(it.get("topic", "").strip(), published)][:3]
         break
 
     # Retry loop if all candidate topics were off-niche or duplicates

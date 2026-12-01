@@ -213,22 +213,36 @@ def fetch(query: str, format_type: str, segment_index, duration: float, narratio
     out_path = f"output/broll_{segment_index}.mp4"
     # V7 tier 0: the exact moment from real Creative-Commons YouTube footage of the subject
     try:
-        if broad or repair:
+        if broad:
             raise StopIteration  # broad retry: stock only, the moment plan was already tried
         from pipeline import yt_moments
-        yp = yt_moments.clip_for_segment(segment_index, duration, out_path, w, h)
-        if yp:
+        # V8.7: planned shot first (not in judge repair: it was the rejected one), then up to N storyboard spares
+        # from the same scouted footage; only after those does the segment fall through to stock.
+        tries = ([] if repair else ["plan"]) + ["spare"] * int(os.environ.get("FOOTAGE_SPARE_TRIES", "2"))
+        yp = None
+        for _kind in tries:
+            if _kind == "plan":
+                yp = yt_moments.clip_for_segment(segment_index, duration, out_path, w, h)
+            else:
+                yp = yt_moments.spare_for_segment(segment_index, duration, out_path, w, h,
+                                                  words=f"{shows} {narration.split(' || ')[0]}")
+                if yp is None:
+                    break
+            if not yp:
+                continue
             # the planner saw ONE keyframe; the cut spans seconds -> verify start/mid/end like any stock clip
-            ok_cut, why_cut = pb._deep_inspect_video_frames(yp, query=query, narration=narration, topic=topic, trusted=True)
-            if not ok_cut:
-                print(f"[YTMoments] Segment {segment_index} cut rejected by frame inspection: {why_cut}")
-                # drop the rejected clip AND its credit/winner sidecars (else the description credits a clip we never used)
-                for _f in (yp, f"output/broll_{segment_index}_credit.json", f"output/broll_{segment_index}_winner.json"):
-                    try:
-                        os.remove(_f)
-                    except OSError:
-                        pass
-                yp = None
+            _in = narration if _kind == "plan" else narration.split(" || ")[0]  # a spare is judged on the LINE
+            ok_cut, why_cut = pb._deep_inspect_video_frames(yp, query=query, narration=_in, topic=topic, trusted=True)
+            if ok_cut:
+                break
+            print(f"[YTMoments] Segment {segment_index} cut rejected by frame inspection: {why_cut}")
+            # drop the rejected clip AND its credit/winner sidecars (else the description credits a clip we never used)
+            for _f in (yp, f"output/broll_{segment_index}_credit.json", f"output/broll_{segment_index}_winner.json"):
+                try:
+                    os.remove(_f)
+                except OSError:
+                    pass
+            yp = None
         if yp:
             pb._image_to_ken_burns_video(yp, out_path, w, h, _keep_len(yp, duration), niche=channel, caption="")
             try:
@@ -236,7 +250,8 @@ def fetch(query: str, format_type: str, segment_index, duration: float, narratio
             except OSError:
                 pass
             if os.path.exists(out_path) and os.path.getsize(out_path) > 10_000:
-                ln = yt_moments.build_plan()["lines"].get(str(segment_index).split("_")[0], {})
+                ln = yt_moments.LAST_USED.get(str(segment_index)) or \
+                    yt_moments.build_plan()["lines"].get(str(segment_index).split("_")[0], {})
                 pb._mark_used_url(f"yt:{ln.get('id')}@{int(ln.get('t', 0))}", used_urls)
                 pb._save_broll_source_meta(segment_index, "YOUTUBE CC // FOOTAGE", f"https://youtu.be/{ln.get('id')}")
                 return out_path

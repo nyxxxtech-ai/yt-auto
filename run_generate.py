@@ -157,7 +157,8 @@ def main():
                             json.dump(topic, f, indent=2)
                     break
                 _tried.append(topic.get("topic", ""))
-                _alt = footage_first.pick_alternative_topic(_tried)
+                _alts = [a for a in (topic.get("_alternates") or []) if a.get("topic") not in _tried]
+                _alt = (dict(_alts[0], _alternates=_alts[1:]) if _alts else None) or footage_first.pick_alternative_topic(_tried)
                 if not _alt:
                     break
                 print(f"[Phase 1] Topic rejected (no real footage): '{topic.get('topic', '')[:70]}' -> trying '{_alt['topic'][:70]}'")

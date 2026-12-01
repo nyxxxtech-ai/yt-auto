@@ -142,7 +142,10 @@ def _storyboard(sheets: list[bytes], topic: dict, subject: str, n: int, titles: 
         "event is clearly visible in at least 2 shots; 40 = related subject but a different event).\n"
         "feasible = false if fewer than "
         f"{MIN_SHOTS} strong real on-subject shots exist.\n"
+        "spares = up to 5 OTHER strong on-subject tiles (not in shots) that could replace a shot if its clip turns out "
+        "bad; same fields.\n"
         'Return JSON: {"feasible": true, "story": "...", "topic_match": 85, "shots": [{"tile": "V1-03", "shows": "...", "score": 88, '
+        '"subject_x": 0.5, "subject_y": 0.5}], "spares": [{"tile": "V2-05", "shows": "...", "score": 80, '
         '"subject_x": 0.5, "subject_y": 0.5}]}'
     )
     parts = [{"text": prompt}] + [{"inlineData": {"mimeType": "image/jpeg", "data": base64.b64encode(s).decode()}}
@@ -257,11 +260,29 @@ def scout(topic: dict, n_shots: int = 5) -> dict | None:
                       "subject_y": max(0.0, min(1.0, float(sh.get("subject_y") if sh.get("subject_y") is not None else 0.5)))})
         if len(shots) >= 6:
             break
+    spares = []
+    for sh in sb.get("spares") or []:  # V8.7: replacement shots from the same footage (checked like shots)
+        try:
+            tile, sc = str(sh.get("tile")), int(sh.get("score") or 0)
+        except (TypeError, ValueError, AttributeError):
+            continue
+        if tile not in index or sc < MIN_SCORE - 5 or any(x["tile"] == tile for x in shots + spares):
+            continue
+        vid = index[tile]["id"]
+        if vid not in metas or not _shot_ok(metas[vid], index[tile]["t"]):
+            continue
+        spares.append({"id": vid, "t": index[tile]["t"], "tile": tile, "score": sc,
+                       "why": re.sub(r"\s+", " ", str(sh.get("shows") or "")).strip()[:160],
+                       "subject_x": max(0.0, min(1.0, float(sh.get("subject_x") if sh.get("subject_x") is not None else 0.5))),
+                       "subject_y": max(0.0, min(1.0, float(sh.get("subject_y") if sh.get("subject_y") is not None else 0.5)))})
+        if len(spares) >= 5:
+            break
     feasible = len(shots) >= MIN_SHOTS and sb.get("feasible", True) is not False
     print(f"[Footage] storyboard {len(shots)} shots from {len(per)} source(s) in {time.monotonic() - t0:.0f}s "
           f"-> {'FEASIBLE' if feasible else 'NOT FEASIBLE'} | {str(sb.get('story', ''))[:140]}")
     for i, s in enumerate(shots):
         print(f"[Footage]   shot {i + 1}: {s['tile']} @{s['t']:.1f}s ({s['score']}) {s['shows'][:90]}")
+    print(f"[Footage] {len(spares)} spare shot(s): " + " | ".join(f"{x['tile']} {x['why'][:40]}" for x in spares))
     if not feasible:
         return None
     try:
@@ -274,7 +295,8 @@ def scout(topic: dict, n_shots: int = 5) -> dict | None:
         print(f"[Footage] topic_match {tm} < {TOPIC_MATCH_MIN}: retargeting the story to what the footage shows.")
     plan = {"subject": subject, "story": str(sb.get("story") or "")[:300], "shots": shots, "topic_match": tm,
             "retarget": retarget,
-            "videos": {k: v for k, v in metas.items() if k in per}}
+            "spares": spares,
+            "videos": {k: v for k, v in metas.items() if k in per or any(x["id"] == k for x in spares)}}
     os.makedirs("output", exist_ok=True)
     with open(PATH + ".tmp", "w") as f:
         json.dump(plan, f)
@@ -323,7 +345,8 @@ def commit(script: dict) -> None:
                              "subject_x": last["subject_x"], "subject_y": last["subject_y"], "why": last["shows"]}
             sp[str(i)] = {"shows": last["shows"], "must": [plan.get("subject", "")][:1],
                           "query": " ".join(str(segs[i].get("broll_query") or plan.get("subject", "")).split()[:4])}
-    ym._save_plan({"lines": lines, "videos": plan["videos"], "served": []})
+    ym._save_plan({"lines": lines, "videos": plan["videos"], "served": [], "spares": plan.get("spares") or [],
+                   "spares_used": []})
     try:
         with open("output/shot_plan.json", "w") as f:
             json.dump(sp, f)

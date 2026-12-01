@@ -138,4 +138,47 @@ def rank_candidates(candidates: list[dict], min_score: float = 0.75) -> list[dic
     ranked = [c for _, _, c in scored]
     if ranked and ranked[0].get("visual_score", 0) < min_score:
         print(f"[Feasibility] Best candidate only {ranked[0].get('visual_score')} filmable (min {min_score}).")
-    return ranked
+    return _census_rerank(ranked)
+
+
+def _census_rerank(ranked: list[dict]) -> list[dict]:
+    """V8.7 resources before the house: re-rank the top finalists by the footage the storyboard will ACTUALLY use
+    (open-licence + YouTube-CC census, local CLIP previews, zero Gemini). Stock title counts alone picked topics
+    whose real footage was 2 usable shots (plasma globe) or a different event (molten copper -> pepper)."""
+    if os.environ.get("TOPIC_CENSUS", "1") != "1" or len(ranked) < 2:
+        return ranked
+    try:
+        from pipeline.open_sources import footage_census
+        from pipeline.config import CHANNEL_NICHE
+    except Exception as e:
+        print(f"[Census] unavailable ({e})")
+        return ranked
+    n = int(os.environ.get("TOPIC_CENSUS_N", "3"))
+    rescored = []
+    for c in ranked[:n]:
+        subj = str(c.get("subject") or "").strip()
+        if not subj:
+            continue
+        try:
+            r = footage_census(subj, list(c.get("shot_list") or []), niche=os.environ.get("CHANNEL_NICHE") or CHANNEL_NICHE)
+        except Exception as e:
+            print(f"[Census] '{subj}' failed: {e}")
+            continue
+        k = max(1, len(c.get("shot_list") or []) or 4)
+        cs = 0.5 * min(1.0, r["clips"] / 10) + 0.3 * r["shots_covered"] / k + 0.2 * min(1.0, r["yt_cc"] / 4)
+        c["census"] = {"ok": r["ok"], "clips": r["clips"], "shots": r["shots_covered"], "yt_cc": r["yt_cc"],
+                       "score": round(cs, 2)}
+        try:
+            appeal = max(0.0, min(10.0, float(c.get("appeal", 5)))) / 10.0
+        except Exception:
+            appeal = 0.5
+        score = (0.35 * appeal + 0.5 * cs + 0.15 * float(c.get("visual_score", 0))) * (1.0 if r["ok"] else 0.5)
+        c["topic_rank_score"] = round(score, 3)
+        rescored.append(c)
+    if not rescored:
+        return ranked
+    rescored.sort(key=lambda c: c["topic_rank_score"], reverse=True)
+    print("[Census] finalists: " + " | ".join(f"{str(c.get('subject'))[:24]}={c['topic_rank_score']}"
+                                             f"({'OK' if c['census']['ok'] else 'THIN'})" for c in rescored))
+    rest = [c for c in ranked if c not in rescored]
+    return rescored + rest
