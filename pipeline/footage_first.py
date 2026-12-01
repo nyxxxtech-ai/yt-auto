@@ -462,8 +462,8 @@ def scout(topic: dict, n_shots: int = 5) -> dict | None:
 
 def usable_s(sh: dict) -> float | None:
     """Seconds of clean footage this shot can cover (watched window if refined, else the scene-true window)."""
-    if "in" in sh and "end" in sh:
-        return max(0.0, float(sh["end"]) - float(sh["in"]))
+    if "in" in sh and "out" in sh:  # the watched window: past "out" the model saw text, a flash or a cut
+        return max(0.0, float(sh["out"]) - float(sh["in"]))
     if "start" in sh and "end" in sh:
         return max(0.0, float(sh["end"]) - float(sh["start"]))
     return None

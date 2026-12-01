@@ -812,8 +812,8 @@ def _cut(segment_index, idx, ln, plan, duration, out_path, w, h):
         # V9: scene-true shot window (watched in/out when refined). Stay INSIDE the shot: start at the watched
         # in-point, run to the shot's end at most; if the line is longer than the shot, slow the footage
         # (<= 1.25x) instead of crossing a cut into unrelated material.
-        s0, s1 = float(ln["start"]), float(ln["end"])
-        a = float(ln.get("in", s0))
+        s0, s1 = float(ln.get("in", ln["start"])), float(ln.get("out", ln["end"]))  # watched window wins
+        a = s0
         want = float(duration) + 0.3
         if s1 - a >= want:
             start, need = a, min(s1 - a, 2 * float(duration) + 1.0)
