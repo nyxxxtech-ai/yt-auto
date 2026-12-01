@@ -452,11 +452,9 @@ Return JSON ONLY:
                     "generationConfig": {"temperature": 0.1, "responseMimeType": "application/json"}
                 }
                 resp = None
-                from pipeline.gemini import VISION_MODELS as _VM
-                for seg_model in list(dict.fromkeys([
-                    GEMINI_FLASH, "gemini-3.5-flash",   # V7.2: strongest eyes first (lite models passed CGI)
-                    "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-flash-lite-latest", GEMINI_FLASH_BACKUP,
-                ] + _VM)):
+                from pipeline.gemini import rotate_models as _rm, FULL_MODELS as _FM
+                for seg_model in [m for m in _rm([GEMINI_FLASH])   # V9.19: full models only (lite passed CGI)
+                                  if m in _FM or os.environ.get("JUDGE_FULL_ONLY", "1") != "1"]:
                     url = f"{self.base_url}/models/{seg_model}:generateContent?key={{key}}"
                     try:
                         cand_resp = _post_with_rotation(url, payload, timeout=60)
@@ -719,11 +717,11 @@ Output strictly valid JSON with this exact schema:
 """
             
             # 4. Generate Review Content (Production Flash models only)
-            from pipeline.gemini import VISION_MODELS
-            models_to_try = list(dict.fromkeys([
-                GEMINI_FLASH, "gemini-3.5-flash", GEMINI_PRO,   # V7.2: strongest first for the final verdict
-                "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", GEMINI_FLASH_BACKUP,
-            ] + VISION_MODELS))
+            from pipeline.gemini import rotate_models, FULL_MODELS
+            # V9.19: the final verdict only from FULL models (lite judges passed CGI); none healthy -> the judge is
+            # unavailable -> fail closed (no publish). Health-sorted rotation over the shared quality ladder.
+            models_to_try = [m for m in rotate_models([GEMINI_FLASH, GEMINI_PRO])
+                             if m in FULL_MODELS or os.environ.get("JUDGE_FULL_ONLY", "1") != "1"]
             response = None
             model_success = False
             last_model_err = None
