@@ -519,14 +519,29 @@ def generate_captions(audio_files: List[str], script: Dict[str, Any], format_typ
         _p = look["palette"]
         _paper, _ink, _acc = hex_to_ass(_p["paper"]), hex_to_ass(_p["ink"]), hex_to_ass(_p["accent"])
         hw = hook_txt.upper().split()[:7]
-        # two balanced lines
-        cut = max(1, (len(hw) + 1) // 2) if len(" ".join(hw)) > 16 else len(hw)
-        lines = [hw[:cut], hw[cut:]] if cut < len(hw) else [hw]
+        # V9.17: wrap by WIDTH, not word count. "WATER'S MOMENTARY" at 112 px is ~1190 px > 1080: libass wrapped it
+        # itself and the extra row landed on top of line 2. Greedy lines of <= 13 caps at 112 px (Inter Bold ~74 px
+        # per cap), font shrinks for long words, \q2 forbids libass auto-wrap, at most 3 lines.
+        _cap = 13
+        lines, cur = [], []
+        for wd in hw:
+            if cur and len(" ".join(cur + [wd])) > _cap:
+                lines.append(cur)
+                cur = [wd]
+            else:
+                cur.append(wd)
+        if cur:
+            lines.append(cur)
+        if len(lines) > 3:  # too long for 3 lines: two balanced lines at a smaller size
+            half = (len(hw) + 1) // 2
+            lines = [hw[:half], hw[half:]]
+        _longest = max(len(" ".join(x)) for x in lines)
+        _fs = 112 if _longest <= _cap else max(60, int(112 * _cap / _longest))
         key = max(range(len(hw)), key=lambda k: (bool(re.search(r"\d", hw[k])), len(hw[k].strip(".,!?"))))
         t_end = min(2.6, segment_spans[0][1] if segment_spans else 2.6)
         from pipeline.look_engine import edit_signature as _esig
         _sig = _esig(script)
-        y0, lh = _sig["hook_y"], 134
+        y0, lh = _sig["hook_y"], int(_fs * 1.2)
         _anim = _sig["hook_anim"]
         k = 0
         for li, ln in enumerate(lines):
@@ -545,7 +560,7 @@ def generate_captions(audio_files: List[str], script: Dict[str, Any], format_typ
                 k += 1
             dur_ms = int(t_end * 1000)
             ev = (f"Dialogue: 8,{fmt_time(0.0)},{fmt_time(t_end)},MG,,0,0,0,,"
-                  f"{{\\an8\\pos({play_res_x // 2},{y0 + li * lh})\\fs112\\bord7\\shad2\\3c{_ink}"
+                  f"{{\\q2\\an8\\pos({play_res_x // 2},{y0 + li * lh})\\fs{_fs}\\bord7\\shad2\\3c{_ink}"
                   f"\\clip(0,0,{play_res_x},{play_res_y})"
                   f"\\t({dur_ms - 200},{dur_ms},0.6,\\clip({play_res_x},0,{play_res_x},{play_res_y}))}}" + " ".join(parts))
             ass_events.append(ev)
