@@ -29,7 +29,7 @@ import time
 
 MIN_WIN_S = float(os.environ.get("SHOT_MIN_S", "3.0"))
 MAX_WIN_S = float(os.environ.get("SHOT_MAX_WIN_S", "9.0"))
-SCAN_BUDGET_S = float(os.environ.get("SHOT_SCAN_BUDGET_S", "30"))      # wall clock, per source
+SCAN_BUDGET_S = float(os.environ.get("SHOT_SCAN_BUDGET_S", "25"))      # wall clock, per source
 SEEK_BUDGET = int(os.environ.get("SHOT_STRIP_SEEKS", "6"))              # extra frame grabs, per source
 FINE_BUDGET_S = float(os.environ.get("SHOT_FINE_BUDGET_S", "150"))      # proxy encodes, per scout
 

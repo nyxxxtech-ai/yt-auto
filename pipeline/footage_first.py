@@ -320,7 +320,7 @@ def scout(topic: dict, n_shots: int = 5) -> dict | None:
     sheets, index, metas = [], {}, {}
     shot_mode = os.environ.get("SHOT_INDEX", "1") == "1"
     used_shot_mode = False
-    t_shots = time.monotonic() + float(os.environ.get("SHOT_INDEX_BUDGET_S", "360"))
+    t_shots = time.monotonic() + float(os.environ.get("SHOT_INDEX_BUDGET_S", "540"))
     for vi, m in enumerate(vids, 1):
         if shot_mode and time.monotonic() > t_shots:
             print("[Footage] shot-index time budget spent; remaining sources use keyframe tiles")
