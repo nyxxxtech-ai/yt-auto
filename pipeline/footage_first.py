@@ -497,6 +497,34 @@ def scout(topic: dict, n_shots: int = 5) -> dict | None:
             else:
                 shots[k_] = None
         shots = [x for x in shots if x]
+    # V9.2: shots dropped by validation (gap / duplicate / per-source) or the fine pass were never refilled, so
+    # 3 good shots + 2 good spares was thrown away as NOT FEASIBLE (moon, Leidenfrost 2026-12-01). Promote spares
+    # that pass the SAME rules; each is watched by the fine pass too, inserted before the closing shot.
+    if len(shots) < MIN_SHOTS and spares:
+        for sp_ in list(spares):
+            if len(shots) >= MIN_SHOTS:
+                break
+            vid, tile = sp_["id"], sp_["tile"]
+            _gap = SAME_SHOT_GAP_S if index[tile].get("seg") else MIN_GAP_S
+            if sum(1 for x in shots if x["id"] == vid) >= MAX_PER_SOURCE or \
+                    any(x["id"] == vid and abs(x["t"] - sp_["t"]) < _gap and
+                        index[x["tile"]].get("seg") == index[tile].get("seg") for x in shots) or \
+                    _too_similar(index[tile].get("thumb"), [index[x["tile"]].get("thumb") for x in shots]):
+                continue
+            cand = {**{kk: vv for kk, vv in sp_.items() if kk != "why"}, "shows": sp_.get("why", "")}
+            if "start" in cand:
+                try:
+                    from pipeline import shot_index as _si
+                    _si.refine([cand], metas, subject)
+                except Exception as e:
+                    print(f"[Footage] fine pass (spare) skipped: {e}")
+                if cand.get("bad"):
+                    spares.remove(sp_)
+                    continue
+            spares.remove(sp_)
+            per[vid] = per.get(vid, 0) + 1
+            shots.insert(max(len(shots) - 1, 1), cand)
+            print(f"[Footage] spare {tile} promoted to reach {MIN_SHOTS} shots")
     feasible = len(shots) >= MIN_SHOTS and sb.get("feasible", True) is not False
     print(f"[Footage] storyboard {len(shots)} shots from {len(per)} source(s) in {time.monotonic() - t0:.0f}s "
           f"-> {'FEASIBLE' if feasible else 'NOT FEASIBLE'} | {str(sb.get('story', ''))[:140]}")
