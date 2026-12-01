@@ -17,6 +17,7 @@ single FFmpeg pass, so the motion graphics cost ~0 extra render time on GitHub r
 from __future__ import annotations
 
 import json
+import os
 import random
 import re
 from typing import Any
@@ -71,7 +72,9 @@ PALETTES: dict[str, list[dict[str, Any]]] = {
     ],
 }
 
-CAPTION_STYLES = ["marker", "editorial", "pop"]
+# V8.8: "documentary" = sentence case, Inter SemiBold, soft halo instead of a thick outline, phrase-length lines,
+# accent ONLY on the line's key word(s). The CapCut "marker" box / "pop" bounce read as template Shorts.
+CAPTION_STYLES = [c.strip() for c in os.environ.get("CAPTION_STYLES", "documentary").split(",") if c.strip()]
 
 
 def hex_to_ass(hex_color: str, alpha: str = "00") -> str:
@@ -159,6 +162,15 @@ def active_word_tags(style: str, look: dict, dur_ms: int, emphasis: bool) -> str
         f"\\t(0,{in_ms},0.8,\\fscx{108 if emphasis else 104}\\fscy{108 if emphasis else 104})"
         f"\\t({in_ms},{in_ms + 90},1,\\fscx100\\fscy100)}}"
     )
+
+
+def doc_word_tags(look: dict, key: bool, state: str) -> str:
+    """documentary style: state = 'said' | 'now' | 'next'. Upcoming words sit at ~70% opacity and fill in as they
+    are spoken (quiet karaoke); key words carry the accent for the whole phrase. Soft dark halo, no hard outline."""
+    p = look["palette"]
+    col = hex_to_ass(p["accent"]) if key else hex_to_ass(p["paper"])
+    alpha = {"said": "&H00&", "now": "&H00&", "next": "&H55&"}.get(state, "&H00&")
+    return f"{{\\c{col}\\1a{alpha}\\3c&H000000&\\3a&H70&\\bord4\\blur6\\shad0\\fscx100\\fscy100}}"
 
 
 def idle_word_tags(style: str, look: dict, spoken: bool) -> str:

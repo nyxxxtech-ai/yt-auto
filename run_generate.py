@@ -142,7 +142,19 @@ def main():
         if args.format == "short" and os.environ.get("FOOTAGE_FIRST", "1") == "1" and not os.path.exists("output/footage_plan.json"):
             from pipeline import footage_first
             _tried = []
-            for _att in range(int(os.environ.get("FOOTAGE_TOPIC_TRIES", "3"))):
+            # V8.8: never storyboard a topic the census already found THIN; prefer census-OK finalists, then the
+            # stock-verified filmable pool. Without footage there is no video (bricks before the building).
+            if isinstance(topic.get("census"), dict) and not topic["census"].get("ok"):
+                _ok = [a for a in (topic.get("_alternates") or []) if (a.get("census") or {}).get("ok")]
+                _alt = (dict(_ok[0], _alternates=_ok[1:]) if _ok else None) or footage_first.pick_alternative_topic([topic.get("topic", "")])
+                if _alt:
+                    print(f"[Phase 1] Census THIN for '{topic.get('topic', '')[:60]}' -> '{_alt['topic'][:70]}'")
+                    _tried.append(topic.get("topic", ""))
+                    topic = _alt
+                    with open(topic_json_path, "w") as f:
+                        json.dump(topic, f, indent=2)
+            _fp = None
+            for _att in range(int(os.environ.get("FOOTAGE_TOPIC_TRIES", "5"))):
                 try:
                     _fp = footage_first.scout(topic)
                 except Exception as _fe:
@@ -157,7 +169,8 @@ def main():
                             json.dump(topic, f, indent=2)
                     break
                 _tried.append(topic.get("topic", ""))
-                _alts = [a for a in (topic.get("_alternates") or []) if a.get("topic") not in _tried]
+                _alts = [a for a in (topic.get("_alternates") or []) if a.get("topic") not in _tried
+                         and (a.get("census") or {}).get("ok", True)]
                 _alt = (dict(_alts[0], _alternates=_alts[1:]) if _alts else None) or footage_first.pick_alternative_topic(_tried)
                 if not _alt:
                     break
@@ -166,6 +179,10 @@ def main():
                 with open(topic_json_path, "w") as f:
                     json.dump(topic, f, indent=2)
         
+            if not _fp and os.environ.get("FOOTAGE_REQUIRED", "1") == "1":
+                print(f"[Footage] No filmable topic after {len(_tried) + 1} tries; refusing to build a video from "
+                      f"unrelated stock. Exiting (no video this slot).")
+                sys.exit(3)
         # Load or generate script
         if args.resume and os.path.exists(script_json_path):
             print("[Phase 2] Resuming: Loading existing script...")

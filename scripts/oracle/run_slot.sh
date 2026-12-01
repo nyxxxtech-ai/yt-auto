@@ -60,7 +60,7 @@ if [ $GEN_RC -eq 0 ]; then
 else
   # Retry ONLY transient crashes. Quality-gate rejections, the 3h timeout (rc 124), deterministic Python
   # exceptions and exhausted quota fail again identically; retrying burns hours of the 1/8-OCPU box.
-  if [ $GEN_RC -eq 124 ] || tail -n 200 "$LOG_FILE" | grep -qE "Quality gate FAILED|Refusing low-quality|refusing template fallback|All Gemini models exhausted|Halting publish|\[QC\] Refusing|Judge vision unavailable|^(ValueError|TypeError|IndexError|KeyError|AttributeError|ZeroDivisionError|NameError):"; then
+  if [ $GEN_RC -eq 124 ] || tail -n 200 "$LOG_FILE" | grep -qE "Quality gate FAILED|Refusing low-quality|refusing template fallback|No filmable topic after|All Gemini models exhausted|Halting publish|\[QC\] Refusing|Judge vision unavailable|^(ValueError|TypeError|IndexError|KeyError|AttributeError|ZeroDivisionError|NameError):"; then
     echo "[$(date -u +%FT%TZ)] Attempt 1 failed for ${REPO} with a non-retryable cause; not retrying."
   else
     echo "[$(date -u +%FT%TZ)] Attempt 1 failed for ${REPO}. Retrying with --resume after 45s..."

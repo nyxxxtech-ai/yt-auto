@@ -215,12 +215,14 @@ def generate_captions(audio_files: List[str], script: Dict[str, Any], format_typ
     except Exception:
         look = script.get("look") if format_type == "short" else None
     if look:
-        from pipeline.look_engine import apply_look_to_profile, active_word_tags, idle_word_tags, stat_card_events, mg_styles, hex_to_ass
+        from pipeline.look_engine import apply_look_to_profile, active_word_tags, idle_word_tags, stat_card_events, mg_styles, hex_to_ass, doc_word_tags
         preset = apply_look_to_profile(preset, look)
         cap_style = look.get("caption_style", "pop")
         print(f"[Captions] V6 look: palette={look['palette']['id']} caption_style={cap_style}")
 
-    font_name = resolve_installed_font(preset.get("subtitle_fonts", ["Bebas Neue"]))
+    _doc = bool(look) and cap_style == "documentary"
+    font_name = resolve_installed_font((["Inter SemiBold", "Inter", "Montserrat"] if _doc else [])
+                                       + preset.get("subtitle_fonts", ["Bebas Neue"]))
     font_size_short = 108  # V6: larger for phone legibility
     if "cinzel" in font_name.lower():
         font_size_short = 92
@@ -233,8 +235,10 @@ def generate_captions(audio_files: List[str], script: Dict[str, Any], format_typ
         font_size = font_size_short
         # V6: caption centre at y~1220 keeps it clear of the Shorts title/channel/actions UI
         margin_v = max(700, int(preset.get("margin_v", 700)))
-        max_chunk_words = 2
-        max_chunk_chars = 14
+        max_chunk_words = 4 if _doc else 2
+        max_chunk_chars = 22 if _doc else 14
+        if _doc:
+            font_size = 84
         callout_y = 265
         callout_fs = 38
     else:
@@ -311,6 +315,13 @@ def generate_captions(audio_files: List[str], script: Dict[str, Any], format_typ
 
         script_words = seg["narration"].split()
         aligned_words = []
+        # documentary key words: the performance markup's CAPS emphasis + numbers (max 2 per line)
+        _keys = set()
+        if _doc:
+            _caps = [w.strip(".,!?\"'()") for w in str(seg.get("tts_text") or "").split()
+                     if len(w.strip(".,!?\"'()")) >= 3 and w.strip(".,!?\"'()").isupper()]
+            _nums = [w.strip(".,!?\"'()").upper() for w in script_words if re.search(r"\d", w)]
+            _keys = set((_nums + _caps)[:2])
 
         # Primary 0: exact timings produced when the single take was split (local whisper + difflib).
         _wt = _word_timings.get(str(seg.get("id")))
@@ -393,7 +404,7 @@ def generate_captions(audio_files: List[str], script: Dict[str, Any], format_typ
             chunks.append(cur_chunk)
 
         for ch_i, chunk in enumerate(chunks):
-            raw_phrase = " ".join(item["word"].upper() for item in chunk)
+            raw_phrase = " ".join((item["word"] if _doc else item["word"].upper()) for item in chunk)
             eff_fs = _fit_font_size(raw_phrase, font_size, max_chars=max_chunk_chars)
             fs_tag = f"\\fs{eff_fs}" if eff_fs != font_size else ""
             pos_tag = f"{{\\an5\\pos({pos_x},{pos_y}){fs_tag}}}"
@@ -422,6 +433,10 @@ def generate_captions(audio_files: List[str], script: Dict[str, Any], format_typ
                     clean_w = raw_w.strip(".,!?\"'()")
                     is_power = (clean_w in POWER_WORDS) or bool(re.search(r"\d", clean_w))
 
+                    if _doc:
+                        _st = "now" if idx == act_idx else ("said" if idx < act_idx else "next")
+                        line_parts.append(doc_word_tags(look, clean_w in _keys, _st) + f"{item['word']}{{\\r}}")
+                        continue
                     if look:
                         if idx == act_idx:
                             part = active_word_tags(cap_style, look, dur_ms, is_power or clean_w in ALERT_WORDS) + f"{raw_w}{{\\r}}"
@@ -557,6 +572,9 @@ def generate_captions(audio_files: List[str], script: Dict[str, Any], format_typ
     shadow_color = preset.get("shadow_color", "&H80000000&")
     outline_w = min(7, int(preset.get("outline_w", 7)))
     shadow_d = min(3, int(preset.get("shadow_d", 2)))
+    _bold = "-1"
+    if _doc:  # soft halo comes from per-word tags; the base style stays light
+        outline_w, shadow_d, outline_color, _bold = 4, 0, "&H70000000&", "0"
 
     mg_style_block = ("\n".join(mg_styles(font_name, look)) + "\n") if look else ""
     ass_header = f"""[Script Info]
@@ -568,7 +586,7 @@ ScaledBorderAndShadow: yes
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Default,{font_name},{font_size},{preset['c_base']},&H000000FF,{outline_color},{shadow_color},-1,0,0,0,100,100,0,0,1,{outline_w},{shadow_d},5,30,30,0,1
+Style: Default,{font_name},{font_size},{preset['c_base']},&H000000FF,{outline_color},{shadow_color},{_bold},0,0,0,100,100,0,0,1,{outline_w},{shadow_d},5,30,30,0,1
 Style: Callout,{font_name},{callout_fs},&H00FFFFFF&,&H000000FF,{preset['c_active']},&HD8080A10&,-1,0,0,0,100,100,2,0,3,2,0,5,30,30,0,1
 Style: Bar,Arial,12,{preset['c_active']},&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,7,0,0,0,1
 {mg_style_block}
