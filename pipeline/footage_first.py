@@ -111,7 +111,23 @@ def _gather(topic: dict, subject: str, t0: float) -> list[dict]:
                     vids.append(m)
         except Exception as e:
             print(f"[Footage] open-source fan-out failed: {e}")
+    seen_ids: set = set()
+    vids = [v for v in vids if not (v.get("id") in seen_ids or seen_ids.add(v.get("id")))]
     return vids
+
+
+def _norm_tile(tile, index: dict) -> str:
+    """'v1-s3', 'V1-S03 ', 'V1 S03', 'V4-7' -> the index key. Gemini drifts on zero-padding/case."""
+    t = str(tile or "").strip().upper()
+    if t in index:
+        return t
+    m = re.match(r"V\s*(\d+)\s*[-_ ]?\s*(S)?\s*(\d+)", t)
+    if not m:
+        return t
+    for cand in (f"V{int(m.group(1))}-S{int(m.group(3)):02d}", f"V{int(m.group(1))}-{int(m.group(3)):02d}"):
+        if cand in index and (bool(m.group(2)) == ("-S" in cand) or f"V{int(m.group(1))}-S01" not in index):
+            return cand
+    return t
 
 
 def _storyboard(sheets: list[bytes], topic: dict, subject: str, n: int, titles: list[str] | None = None,
@@ -305,7 +321,10 @@ def _junk_gate(vids: list[dict], texts: list[str], pre: dict) -> list[dict]:
     ok, bad = [], []
     for m in vids:
         try:
+            _t = time.monotonic()
             kfs = si.all_keyframes(m["path"], m["duration"])
+            if len(kfs) < 2:
+                print(f"[Footage] gate {str(m.get('id'))[:24]}: no keyframes decoded in {time.monotonic() - _t:.0f}s")
             prio, emb, st = _clip_prio(kfs, texts)
         except Exception as e:
             print(f"[Footage] gate skipped {m.get('id')}: {e}")
@@ -313,7 +332,8 @@ def _junk_gate(vids: list[dict], texts: list[str], pre: dict) -> list[dict]:
             continue
         pre[m["id"]] = (kfs, prio, emb)
         if st:
-            print(f"[Footage] gate {str(m.get('id'))[:24]}: on-subject {st['on']:.0%}, best {st['pos']:.2f}")
+            print(f"[Footage] gate {str(m.get('id'))[:24]}: on-subject {st['on']:.0%}, best {st['pos']:.2f} "
+                  f"({len(kfs)} kf, {time.monotonic() - _t:.0f}s)")
         if st and st["on"] < 0.08 and st["pos"] < 0.20:
             bad.append((m, st))
         else:
@@ -424,15 +444,20 @@ def scout(topic: dict, n_shots: int = 5) -> dict | None:
                      titles=[f"{v.get('title', '')} [{v.get('width', '?')}x{v.get('height', '?')}]" for v in vids],
                      shot_mode=used_shot_mode)
     shots, per = [], {}
+    print(f"[Footage] storyboard returned {len(sb.get('shots') or [])} shots, {len(sb.get('spares') or [])} spares, "
+          f"feasible={sb.get('feasible')}, topic_match={sb.get('topic_match')}")
     for sh in sb.get("shots") or []:
         try:
-            tile, sc = str(sh.get("tile")), int(sh.get("score") or 0)
-        except (TypeError, ValueError):
+            tile, sc = _norm_tile(sh.get("tile"), index), int(sh.get("score") or 0)
+        except (TypeError, ValueError, AttributeError):
             continue
         if tile not in index or sc < MIN_SCORE or any(s["tile"] == tile for s in shots):
+            print(f"[Footage] shot {tile} skipped: " + ("unknown tile label" if tile not in index else
+                  f"score {sc} < {MIN_SCORE}" if sc < MIN_SCORE else "repeated"))
             continue
         vid = index[tile]["id"]
         if per.get(vid, 0) >= MAX_PER_SOURCE:
+            print(f"[Footage] shot {tile} skipped: already {MAX_PER_SOURCE} shots from this source")
             continue
         # V8.6: same-source shots closer than MIN_GAP_S read as one shot twice (judge: "visual duplicate";
         # each cut also runs ~2x the line length into the next tile)
@@ -458,7 +483,7 @@ def scout(topic: dict, n_shots: int = 5) -> dict | None:
     spares = []
     for sh in sb.get("spares") or []:  # V8.7: replacement shots from the same footage (checked like shots)
         try:
-            tile, sc = str(sh.get("tile")), int(sh.get("score") or 0)
+            tile, sc = _norm_tile(sh.get("tile"), index), int(sh.get("score") or 0)
         except (TypeError, ValueError, AttributeError):
             continue
         if tile not in index or sc < MIN_SCORE - 5 or any(x["tile"] == tile for x in shots + spares):
