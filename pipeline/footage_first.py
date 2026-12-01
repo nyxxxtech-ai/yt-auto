@@ -129,6 +129,8 @@ def _storyboard(sheets: list[bytes], topic: dict, subject: str, n: int, titles: 
         "  then setup/context -> the process happening -> the result/payoff -> a final striking callback shot.\n"
         "Continuity matters more than variety: prefer tiles from the SAME video in time order, so cuts flow, but two "
         "shots from one video must be at least 7 s apart and look clearly different (new angle or stage); "
+        "never two look-alike shots (same sky/horizon/framing) anywhere in the sequence - an editor rejects them as "
+        "duplicates; vary wide / close / detail / brightness; "
         f"use at most {MAX_PER_SOURCE} tiles from any one video and at least 2 videos when available.\n"
         "NEVER choose: a person talking to camera/presenters/lecturers, title cards, slides, diagrams, screen "
         "recordings, CGI/animation, frames dominated by text/logos/subtitles, black/blurry frames, intros/outros.\n"
@@ -169,6 +171,32 @@ def _storyboard(sheets: list[bytes], topic: dict, subject: str, n: int, titles: 
         except Exception as e:
             print(f"[Footage] storyboard {model} failed: {e}")
     return {}
+
+
+DUP_DIFF = float(os.environ.get("FOOTAGE_DUP_DIFF", "26"))
+
+
+def _thumb(b: bytes):
+    """Same fingerprint the judge's duplicate check uses (64x64 grey, centre band)."""
+    try:
+        import io
+        import numpy as np
+        from PIL import Image
+        return np.array(Image.open(io.BytesIO(b)).convert("L").resize((64, 64)), dtype=float)[12:52, :]
+    except Exception:
+        return None
+
+
+def _too_similar(a, others) -> bool:
+    """V8.7: two shots the judge would call duplicates (mean abs diff < 22) are useless even from different
+    sources: same sky, same horizon. Keep a margin (DUP_DIFF) because the judge samples a later frame."""
+    if a is None:
+        return False
+    try:
+        import numpy as np
+        return any(o is not None and float(np.mean(np.abs(a - o))) < DUP_DIFF for o in others)
+    except Exception:
+        return False
 
 
 def _shot_ok(m: dict, t: float) -> bool:
@@ -222,7 +250,7 @@ def scout(topic: dict, n_shots: int = 5) -> dict | None:
         tiles = []
         for k, (t, b) in enumerate(kfs, 1):
             lab = f"V{vi}-{k:02d}"
-            index[lab] = {"id": m["id"], "t": float(t)}
+            index[lab] = {"id": m["id"], "t": float(t), "thumb": _thumb(b)}
             tiles.append((lab, b))
         if tiles:
             sheets.append(ym._sheet(tiles))
@@ -251,6 +279,9 @@ def scout(topic: dict, n_shots: int = 5) -> dict | None:
         if any(x["id"] == vid and abs(x["t"] - index[tile]["t"]) < MIN_GAP_S for x in shots):
             print(f"[Footage] shot {tile} skipped: within {MIN_GAP_S:.0f}s of another shot from the same video")
             continue
+        if _too_similar(index[tile].get("thumb"), [index[x["tile"]].get("thumb") for x in shots]):
+            print(f"[Footage] shot {tile} skipped: looks like a shot already chosen (judge would flag a duplicate)")
+            continue
         if not _shot_ok(metas[vid], index[tile]["t"]):
             continue
         per[vid] = per.get(vid, 0) + 1
@@ -269,6 +300,8 @@ def scout(topic: dict, n_shots: int = 5) -> dict | None:
         if tile not in index or sc < MIN_SCORE - 5 or any(x["tile"] == tile for x in shots + spares):
             continue
         vid = index[tile]["id"]
+        if _too_similar(index[tile].get("thumb"), [index[x["tile"]].get("thumb") for x in shots + spares]):
+            continue
         if vid not in metas or not _shot_ok(metas[vid], index[tile]["t"]):
             continue
         spares.append({"id": vid, "t": index[tile]["t"], "tile": tile, "score": sc,

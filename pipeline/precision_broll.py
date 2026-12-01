@@ -231,6 +231,13 @@ def fetch(query: str, format_type: str, segment_index, duration: float, narratio
                     break
             if not yp:
                 continue
+            if _kind == "spare" and yt_moments.looks_duplicate(yp, segment_index):
+                try:
+                    os.remove(yp)
+                except OSError:
+                    pass
+                yp = None
+                continue
             # the planner saw ONE keyframe; the cut spans seconds -> verify start/mid/end like any stock clip
             _in = narration if _kind == "plan" else narration.split(" || ")[0]  # a spare is judged on the LINE
             ok_cut, why_cut = pb._deep_inspect_video_frames(yp, query=query, narration=_in, topic=topic, trusted=True)

@@ -717,7 +717,38 @@ def clip_for_segment(segment_index, duration: float, out_path: str, w: int, h: i
     return _cut(segment_index, idx, ln, plan, duration, out_path, w, h)
 
 
-LAST_USED: dict = {}  # segment_index -> the plan line / spare actually cut (for used-URL marking)
+LAST_USED: dict = {}
+
+
+def looks_duplicate(path: str, segment_index, thresh: float = 24.0) -> bool:
+    """V8.7: middle frame of a candidate cut vs the middle frame of every other segment's accepted B-roll, with
+    the judge's own duplicate metric. Timelapse neighbours of the same sky are rejected here, not after render."""
+    try:
+        import numpy as np
+        from PIL import Image
+
+        def mid(p):
+            d = float(subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", p],
+                                     capture_output=True, text=True, timeout=20).stdout.strip() or 0)
+            b = subprocess.run(["ffmpeg", "-v", "error", "-ss", f"{max(0.0, d / 2):.2f}", "-i", p, "-frames:v", "1",
+                                "-vf", "scale=128:-2", "-f", "image2pipe", "-vcodec", "png", "-"],
+                               capture_output=True, timeout=30).stdout
+            return np.array(Image.open(io.BytesIO(b)).convert("L").resize((64, 64)), dtype=float)[12:52, :] if b else None
+        a = mid(path)
+        if a is None:
+            return False
+        me = str(segment_index).split("_")[0]
+        for f in os.listdir("output"):
+            mm = re.fullmatch(r"broll_(\d+)\.mp4", f)
+            if not mm or mm.group(1) == me:
+                continue
+            o = mid(os.path.join("output", f))
+            if o is not None and float(np.mean(np.abs(a - o))) < thresh:
+                print(f"[YTMoments] Segment {segment_index}: candidate looks like segment {mm.group(1)}'s shot; skipping")
+                return True
+    except Exception:
+        pass
+    return False  # segment_index -> the plan line / spare actually cut (for used-URL marking)
 
 
 def spare_for_segment(segment_index, duration: float, out_path: str, w: int, h: int, words: str = "") -> str | None:

@@ -32,10 +32,17 @@ SLOP_RE = re.compile(
     re.I)
 
 
+_QUESTION_END = re.compile(r"(?:^|[,;]\s*(?:but|so|and)?\s*)(?:what|why|how|who|where|which)\b[^.?!]*\.$", re.I)
+
+
 def _slop_pass(script: dict, client) -> dict:
     """V7.5.3: code-side slop filter; one low-temperature rewrite per offending line."""
     for seg in script.get("segments") or []:
         narr = str(seg.get("narration") or "")
+        if _QUESTION_END.search(narr):  # V8.7: "..., but what makes the air glow." is a question -> "?"
+            narr = narr[:-1] + "?"
+            seg["narration"] = narr
+            seg.pop("tts_text", None)
         hit = SLOP_RE.search(narr)
         if not hit:
             continue
@@ -115,6 +122,9 @@ LINES:
 {listing}
 Mark "fix" if a claim is false, overstated (absolutes, 'instantly', 'impenetrable', 'every', 'endless' when not literal),
 contradicts the correction, or contradicts another line or the title. Lines that are merely loose but true stay "ok".
+ALSO mark "fix" (STORY FLOW) when a line restates a fact another line already gave (e.g. the same height in miles
+and then in kilometres) - the rewrite must add a NEW true fact instead; when units are mixed (use the hook's unit
+system throughout); when a line is not one complete grammatical sentence; or when it asks a question without "?".
 For "fix" give a true rewrite that a viewer hears as part of ONE flowing story:
 - same job in the story and still about the same visible thing (each line is narrated over a fixed real shot)
 - original word count -2 to +2; 5th-grade words; no new technical terms; no hype words
