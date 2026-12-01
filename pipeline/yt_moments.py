@@ -729,12 +729,27 @@ def spare_for_segment(segment_index, duration: float, out_path: str, w: int, h: 
         return None
     with _LOCK:
         plan = build_plan()
-        spares = plan.get("spares") or []
-        if not spares:
+        spares = list(plan.get("spares") or [])
+        if not spares and not plan.get("lines"):
             return None
         used = set(plan.get("spares_used", []))
         line = (plan.get("lines") or {}).get(str(idx)) or {}
         others = [l for k, l in (plan.get("lines") or {}).items() if k != str(idx)]
+        # V8.7: after the storyboard spares, unused windows of sources that ALREADY passed for other lines
+        # (same look, same story, proven clean) beat any unrelated stock clip or a still photo.
+        taken = [(l.get("id"), float(l.get("t", 0))) for l in (plan.get("lines") or {}).values()] + \
+                [(v.get("id"), float(v.get("t", 0))) for v in LAST_USED.values() if isinstance(v, dict)]
+        for l in list((plan.get("lines") or {}).values()):
+            m0 = (plan.get("videos") or {}).get(l.get("id")) or {}
+            for dt in (9.0, -9.0, 18.0, -18.0):
+                t2 = float(l.get("t", 0)) + dt
+                if t2 < 0.5 or t2 + 4.0 > float(m0.get("duration") or 0):
+                    continue
+                if any(i == l.get("id") and abs(t2 - tt) < 7 for i, tt in taken):
+                    continue
+                spares = spares + [{"id": l["id"], "t": t2, "tile": f"{l['tile']}{dt:+.0f}s", "score": l.get("score", 80) - 5,
+                                    "why": l.get("why", ""), "subject_x": l.get("subject_x", 0.5),
+                                    "subject_y": l.get("subject_y", 0.5)}]
         cands = [sp for sp in spares if sp["tile"] not in used and sp["id"] in plan.get("videos", {})
                  and not any(o.get("id") == sp["id"] and abs(float(o.get("t", 0)) - sp["t"]) < 7 for o in others)]
         if not cands:

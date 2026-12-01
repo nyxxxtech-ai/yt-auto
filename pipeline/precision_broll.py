@@ -219,7 +219,7 @@ def fetch(query: str, format_type: str, segment_index, duration: float, narratio
         from pipeline import yt_moments
         # V8.7: planned shot first (not in judge repair: it was the rejected one), then up to N storyboard spares
         # from the same scouted footage; only after those does the segment fall through to stock.
-        tries = ([] if repair else ["plan"]) + ["spare"] * int(os.environ.get("FOOTAGE_SPARE_TRIES", "2"))
+        tries = ([] if repair else ["plan"]) + ["spare"] * int(os.environ.get("FOOTAGE_SPARE_TRIES", "4"))
         yp = None
         for _kind in tries:
             if _kind == "plan":
