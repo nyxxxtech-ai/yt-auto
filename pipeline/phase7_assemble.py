@@ -362,6 +362,48 @@ def _concat_clips_copy(clip_paths: list[str], out_path: str) -> None:
     )
 
 
+_ENC = ["-r", "30", "-video_track_timescale", "30000", "-c:v", "libx264", "-preset", "superfast",
+        "-x264-params", "rc-lookahead=8:ref=1:bframes=0", "-crf", "17", "-pix_fmt", "yuv420p", "-threads", "2", "-an"]
+
+
+def _dur(path: str) -> float:
+    return float(subprocess.check_output(["ffprobe", "-v", "error", "-show_entries", "format=duration",
+                                          "-of", "csv=p=0", path], timeout=30).decode().strip() or 0)
+
+
+def _concat_with_dissolves(specs: list[dict], td: float, out_path: str) -> None:
+    """Bodies = stream copies between forced keyframes; each dissolve = xfade of the outgoing clip's last td s and
+    the incoming clip's first td s (both are the same td-long overlap of the timeline). Total length is unchanged."""
+    parts = []
+    for k, sp in enumerate(specs):
+        src = sp["norm_path"]
+        d = _dur(src)
+        a = td if sp.get("dis_in") else 0.0
+        b = d - (td if sp.get("dis_out") else 0.0)
+        if sp.get("dis_in"):
+            prev = specs[k - 1]["norm_path"]
+            pd = _dur(prev)
+            tr = f"{src}.dis.mp4"
+            subprocess.run(["ffmpeg", "-y", "-v", "error", "-ss", f"{max(0.0, pd - td):.3f}", "-i", prev, "-t", f"{td:.3f}",
+                            "-i", src, "-filter_complex",
+                            f"[0:v]trim=duration={td:.3f},setpts=PTS-STARTPTS[a];[1:v]trim=duration={td:.3f},setpts=PTS-STARTPTS[b];"
+                            f"[a][b]xfade=transition=fade:duration={td:.3f}:offset=0,format=yuv420p[v]",
+                            "-map", "[v]", "-frames:v", str(int(round(td * 30))), *_ENC, tr], check=True, timeout=120)
+            parts.append(tr)
+        body = f"{src}.body.mp4"
+        # frame-exact: each dissolve owns td frames, half from each side -> body = planned frames - halves
+        h = int(round(td * 30)) // 2
+        nf = max(1, int(round(float(sp["logical_dur"]) * 30)) - (h if sp.get("dis_in") else 0) - (h if sp.get("dis_out") else 0))
+        subprocess.run(["ffmpeg", "-y", "-v", "error", "-ss", f"{a:.4f}", "-i", src, "-frames:v", str(nf),
+                        "-c", "copy", "-avoid_negative_ts", "make_zero", body], check=True, timeout=60)
+        parts.append(body)
+    _concat_clips_copy(parts, out_path)
+    want = sum(float(sp["logical_dur"]) for sp in specs)
+    got = _dur(out_path)
+    if abs(got - want) > 0.35:
+        raise RuntimeError(f"dissolve stitch length {got:.2f}s != planned {want:.2f}s")
+
+
 def _build_xfade_chain(batch: list[dict], td: float, out_label: str = "v_batch") -> str:
     """Builds clean multi-input xfade filter graph from inputs 0..len(batch)-1."""
     fc_parts = []
@@ -667,11 +709,21 @@ def assemble_video(broll_files: list[str], tts_files: list[str], captions_ass: s
     td = 0.10 if use_xfade else 0.0
     batches = [clip_specs[j:j + batch_size] for j in range(0, len(clip_specs), batch_size)]
 
+    # V9.15 smooth cuts (user: "make clip transitions smooth"): a short cross-dissolve at every cut that is not a
+    # whip, built WITHOUT the multi-decoder xfade graph: clip bodies stay stream copies, only a 0.28 s snippet per
+    # cut is rendered from two tiny inputs (keyframes are forced at the snippet boundaries).
+    smooth_td = (float(os.environ.get("SMOOTH_CUT_FRAMES", "8")) / 30.0) if (not use_xfade and len(clip_specs) > 1) else 0.0
+    for k_ in range(len(clip_specs)):
+        cs = clip_specs[k_]
+        cs["dis_in"] = bool(smooth_td and k_ > 0 and not cs.get("whip_in")
+                            and min(cs["logical_dur"], clip_specs[k_ - 1]["logical_dur"]) >= 2 * smooth_td + 0.4)
+    for k_ in range(len(clip_specs)):
+        clip_specs[k_]["dis_out"] = bool(k_ + 1 < len(clip_specs) and clip_specs[k_ + 1].get("dis_in"))
     for batch in batches:
         b_td = td if (use_xfade and len(batch) > 1) else 0.0
         for r, sp in enumerate(batch):
-            sp["pad_left"] = round(b_td / 2.0, 3) if r > 0 else 0.0
-            sp["pad_right"] = round(b_td / 2.0, 3) if r < len(batch) - 1 else 0.0
+            sp["pad_left"] = round(b_td / 2.0, 3) if r > 0 else (round(smooth_td / 2.0, 3) if sp.get("dis_in") else 0.0)
+            sp["pad_right"] = round(b_td / 2.0, 3) if r < len(batch) - 1 else (round(smooth_td / 2.0, 3) if sp.get("dis_out") else 0.0)
             sp["render_dur"] = round(sp["logical_dur"] + sp["pad_left"] + sp["pad_right"], 3)
             sp["norm_path"] = f"output/broll_{sp['seg_idx']}_{sp['sub']}_norm.mp4"
             sp["xfade_td"] = b_td
@@ -698,7 +750,8 @@ def assemble_video(broll_files: list[str], tts_files: list[str], captions_ass: s
                 import hashlib as _hl
                 _st = os.stat(broll_path)
                 _nkey = _hl.sha1(json.dumps([broll_path, _st.st_size, int(_st.st_mtime), round(ss_eff, 3),
-                                             round(render_dur, 3), vf_chain]).encode()).hexdigest()
+                                             round(render_dur, 3), vf_chain, bool(sp.get("dis_in")), bool(sp.get("dis_out")),
+                                             smooth_td]).encode()).hexdigest()
             except Exception:
                 _nkey = None
             if _nkey and os.path.exists(sp["norm_path"]) and os.path.getsize(sp["norm_path"]) > 10_000:
@@ -719,10 +772,14 @@ def assemble_video(broll_files: list[str], tts_files: list[str], captions_ass: s
                 in_args = [*lowram_in, "-loop", "1", "-i", broll_path]
             else:
                 in_args = [*lowram_in, "-ss", f"{ss_eff:.3f}", "-stream_loop", "-1", "-i", broll_path]
+            _fk = [f"{max(0.0, smooth_td - 0.01):.3f}"] if sp.get("dis_in") else []  # lands ON frame td*30
+            if sp.get("dis_out"):
+                _fk.append(f"{max(0.0, render_dur - smooth_td):.3f}")
+            _fk_args = ["-force_key_frames", ",".join(["0"] + _fk)] if _fk else []
             cmd = [
                 "ffmpeg", "-y", *in_args,
                 "-t", f"{render_dur:.3f}",
-                "-vf", vf_chain,
+                "-vf", vf_chain, *_fk_args,
                 "-r", "30", "-video_track_timescale", "30000",
                 "-c:v", "libx264", "-preset", "superfast", "-x264-params", "rc-lookahead=8:ref=1:bframes=0", "-crf", "17", "-pix_fmt", "yuv420p", "-threads", "2", "-an", sp["norm_path"],
             ]
@@ -737,7 +794,7 @@ def assemble_video(broll_files: list[str], tts_files: list[str], captions_ass: s
                     "-stream_loop", "-1", "-i", broll_path,
                     "-t", f"{render_dur:.3f}",
                     "-vf", f"scale=trunc({w}/2)*2:trunc({h}/2)*2:force_original_aspect_ratio=increase,crop={w}:{h},fps=30,setsar=1,format=yuv420p",
-                    "-r", "30", "-video_track_timescale", "30000",
+                    *_fk_args, "-r", "30", "-video_track_timescale", "30000",
                     "-c:v", "libx264", "-preset", "superfast", "-x264-params", "rc-lookahead=8:ref=1:bframes=0", "-crf", "17", "-pix_fmt", "yuv420p", "-threads", "2", "-an", sp["norm_path"],
                 ]
                 subprocess.run(safe_cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -1081,8 +1138,27 @@ def assemble_video(broll_files: list[str], tts_files: list[str], captions_ass: s
         pass
     assembled_video_path = "output/assembled_video.mp4"
     if not use_xfade:
-        print(f"Step 2: Stitching {len(clip_specs)} normalized sub-shots via zero-CPU stream copy concat...")
-        _concat_clips_copy([sp["norm_path"] for sp in clip_specs], assembled_video_path)
+        _done = False
+        if smooth_td and any(sp.get("dis_in") for sp in clip_specs):
+            try:
+                _concat_with_dissolves(clip_specs, smooth_td, assembled_video_path)
+                _done = True
+                print(f"Step 2: Stitched {len(clip_specs)} sub-shots with "
+                      f"{sum(1 for sp in clip_specs if sp.get('dis_in'))} smooth {smooth_td:.2f}s dissolve(s)")
+            except Exception as _dz:
+                print(f"[Assemble] dissolve stitch failed ({_dz}); hard-cut concat instead")
+        if not _done:
+            _srcs = []
+            for sp in clip_specs:  # padded for a dissolve that did not happen -> trim back to the planned length
+                if sp.get("pad_left") or sp.get("pad_right"):
+                    _tp = f"{sp['norm_path']}.trim.mp4"
+                    subprocess.run(["ffmpeg", "-y", "-v", "error", "-ss", f"{sp.get('pad_left', 0):.3f}", "-i", sp["norm_path"],
+                                    "-t", f"{sp['logical_dur']:.3f}", *_ENC, _tp], check=True, timeout=300)
+                    _srcs.append(_tp)
+                else:
+                    _srcs.append(sp["norm_path"])
+            print(f"Step 2: Stitching {len(clip_specs)} normalized sub-shots via zero-CPU stream copy concat...")
+            _concat_clips_copy(_srcs, assembled_video_path)
     elif len(batches) == 1:
         batch = batches[0]
         print(f"Step 2+4: Fused single-pass render ({len(batch)} clip(s) + xfade + overlays + captions + audio mix)...")
