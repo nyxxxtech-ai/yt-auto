@@ -207,7 +207,8 @@ VERIFIED FACTS:
 SPOKEN HOOK: "{hook}"
 T1 Truth: every claim supported by VERIFIED FACTS (any stretch = 0).
 T2 Specificity: names the concrete subject + one concrete detail.
-T3 Gap: viewer cannot guess the answer from the title, but knows which question the video answers.
+T3 Gap: viewer cannot guess the answer from the title, but knows which question the video answers. A title that
+   states the mechanism or the answer ("...as empty tanks fall", "...because of steam") scores 0 here.
 T4 Instant read: parsed in <1 s by a 12-year-old; zero jargon.
 T5 Complements hook: adds an angle the spoken hook lacks; no repetition.
 T6 Search noun: contains the word a person would type to find this.
@@ -229,14 +230,14 @@ Return ONLY JSON: {{"scores": [{{"i": 0, "T1": 0, "T2": 0, "T3": 0, "T4": 0, "T5
                 continue
             if not (0 <= k < len(order)) or v["T1"] < 4:
                 continue
-            t = (2 * v["T1"] + 2 * v["T3"] + 2 * v["T8"] + 2 * v["T4"] + 2 * v["T9"]
+            t = (2 * v["T1"] + 3 * v["T3"] + 2 * v["T8"] + 2 * v["T4"] + 2 * v["T9"]
                  + v["T2"] + v["T5"] + v["T6"] + v["T7"])
             if t > best_t:
                 best, best_t = pool[order[k]], t
         if not best:
             print("[CreativeDirector] Title tournament: judge disqualified all; keeping script title.")
             return script
-        print(f"[CreativeDirector] Title tournament winner ({best_t:.0f}/70): \"{best}\" (was: \"{script.get('title', '')}\")")
+        print(f"[CreativeDirector] Title tournament winner ({best_t:.0f}/75): \"{best}\" (was: \"{script.get('title', '')}\")")
         script.setdefault("creative", {})["title_candidates"] = pool
         script["title"] = best
     except Exception as e:
