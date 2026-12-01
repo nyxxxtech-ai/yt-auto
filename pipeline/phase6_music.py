@@ -10,6 +10,7 @@ import json
 import time
 import os
 import random
+import re
 import shutil
 import subprocess
 import tempfile
@@ -134,15 +135,15 @@ def _fetch_freesound_music(topic: str, duration_seconds: int) -> str | None:
     if "wedding" in topic.lower() or "marriage" in topic.lower() or "romantic" in topic.lower():
         queries = ["romantic ambient", "piano ambient"]
     elif is_history:
-        queries = ["cinematic tension", "trailer drums", "orchestral dark"]
+        queries = ["orchestral dark", "cinematic tension", "cinematic ambient"]
     elif is_engineering:
-        queries = ["industrial synth", "tech pulse", "dark bassline"]
+        queries = ["cinematic ambient", "ambient electronic music", "orchestral ambient"]
     elif is_natural:
-        queries = ["documentary acoustic", "ambient marimba", "nature underscore"]
+        queries = ["ambient piano", "cinematic ambient", "orchestral ambient"]
     elif is_mystery:
-        queries = ["dark drone", "thriller tension", "suspense pulse"]
+        queries = ["dark ambient music", "cinematic tension", "suspense ambient"]
     else:
-        queries = ["synth pulse", "electronic ambient", "dark bass"]
+        queries = ["cinematic ambient", "ambient electronic music", "ambient piano"]
 
     history_file = "music_history.json"
     recent_ids = set()
@@ -158,8 +159,9 @@ def _fetch_freesound_music(topic: str, duration_seconds: int) -> str | None:
         params = {
             "query": query,
             "filter": f'duration:[{max(20, duration_seconds - 5)} TO {max(90, duration_seconds * 6)}] license:"Creative Commons 0"',
-            "fields": "id,name,duration,previews",
-            "page_size": 10,
+            "fields": "id,name,duration,previews,avg_rating,num_ratings,num_downloads,tags",
+            "sort": "rating_desc",
+            "page_size": 30,
             "token": FREESOUND_API_KEY,
         }
         try:
@@ -185,7 +187,21 @@ def _fetch_freesound_music(topic: str, duration_seconds: int) -> str | None:
             if f"freesound_{r.get('id')}.wav" not in recent_ids
             and not any(bw in str(r.get("name", "")).lower() for bw in bad_words)
         ]
-        pick = random.choice(fresh_results or results)
+        # V9: rank by listener evidence instead of a random pick (a random "synth pulse" hit was a 2-chord loop).
+        # Loops / beats / sample-pack material are not music beds.
+        _not_music = re.compile(r"\b(loop|bpm|beat|drum|kick|snare|hihat|chord|sample|test|preset|stem|fx|sfx|riser|hit|"
+                                r"ambience|field[- ]?recording|birdsong|birds|rain|traffic|street|city|crowd|construction|"
+                                r"morning|forest|wind|nature[- ]?sounds?|recording|soundscape of)\b", re.I)
+        def _rank(r):
+            import math
+            return float(r.get("avg_rating") or 0) * math.log1p(float(r.get("num_downloads") or 0)) * \
+                (1.0 if int(r.get("num_ratings") or 0) >= 3 else 0.5)
+        musical = [r for r in (fresh_results or results)
+                   if not _not_music.search(f"{r.get('name', '')} {' '.join(map(str, r.get('tags') or []))}")]
+        ranked = sorted(musical or fresh_results or results, key=_rank, reverse=True)
+        pick = random.choice(ranked[:3])
+        print(f"[Music] Freesound pick: '{pick.get('name', '')}' rating={pick.get('avg_rating')} "
+              f"downloads={pick.get('num_downloads')}")
         sound_id = pick.get("id")
         preview_url = pick.get("previews", {}).get("preview-hq-mp3")
         if not preview_url:

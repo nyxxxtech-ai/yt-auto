@@ -248,9 +248,13 @@ def main():
 
         if args.format == "short":
             print(f"[Phase 4] Sequential B-roll fetching for Shorts (strictly prevents duplicate clips across segments)")
+            # V9: the 35-min trigger dated from GHA's 1 h limit; on Oracle (3 h cap, judge guard 160 min) it fired just
+            # because the footage-first scout ran first, forcing low-quality fast fallbacks on good storyboards.
+            _fast_after = int(os.environ.get("PHASE4_FAST_AFTER_S", str(max(2100, int(os.environ.get(
+                "JUDGE_RUNTIME_GUARD_SECONDS", "3300")) - 4200))))
             for i, seg in enumerate(script["segments"]):
-                if time.time() - pipeline_start_time > 35 * 60:
-                    print(f"[Phase 4] Total pipeline runtime reached 35m. Enabling fast fallback to guarantee video assembly finishes within budget.")
+                if time.time() - pipeline_start_time > _fast_after and os.environ.get("FAST_BROLL_FALLBACK") != "1":
+                    print(f"[Phase 4] Total pipeline runtime reached {_fast_after // 60}m. Enabling fast fallback to guarantee video assembly finishes within budget.")
                     os.environ["FAST_BROLL_FALLBACK"] = "1"
                 idx, bpath = _fetch_segment_broll(i, seg)
                 broll_files[idx] = bpath
