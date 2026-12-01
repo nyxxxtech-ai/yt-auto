@@ -518,11 +518,81 @@ def djangoplicity_videos(q: str, site: str = "ESO", n: int = 3) -> list[dict]:
 
 # ── combined search (both engines) ───────────────────────────────────────────
 
+def pexels_videos(q: str, n: int = 6) -> list[dict]:
+    """V9.7 Pexels (Pexels License: free commercial use + modification, no attribution required). Single-shot,
+    text-free 1080p-4K clips: exactly the clean shot units the storyboard keeps failing to find in YouTube CC.
+    Picks the rendition with short side ~1080 (never 4K: 1/8 OCPU decode)."""
+    key = os.environ.get("PEXELS_API_KEY", "")
+    if not key or not q:
+        return []
+    try:
+        r = _S.get("https://api.pexels.com/videos/search", headers={"Authorization": key},
+                   params={"query": q, "per_page": max(10, n * 2), "size": "medium"}, timeout=20)
+        vids = r.json().get("videos", []) if r.status_code == 200 else []
+    except Exception:
+        return []
+    out = []
+    for v in vids:
+        files = [f for f in v.get("video_files") or [] if f.get("link") and f.get("width") and f.get("height")
+                 and "mp4" in str(f.get("file_type", "mp4"))]
+        ok = [f for f in files if 1000 <= min(f["width"], f["height"]) <= 1440]
+        if not ok or not (6 <= float(v.get("duration") or 0) <= 90):
+            continue
+        f = min(ok, key=lambda f: abs(min(f["width"], f["height"]) - 1080))
+        page = str(v.get("url") or "")
+        title = re.sub(r"-\d+/?$", "", page.rstrip("/").split("/")[-1]).replace("-", " ")
+        pics = [(None, p_.get("picture")) for p_ in (v.get("video_pictures") or []) if p_.get("picture")]
+        out.append(_cand(id=f"px_{v.get('id')}", source="Pexels", title=title or q,
+                         author=str((v.get("user") or {}).get("name") or "Pexels"), license="Pexels License",
+                         license_url="https://www.pexels.com/license/", page_url=page, url=f["link"],
+                         width=int(f["width"]), height=int(f["height"]), duration=float(v.get("duration") or 0),
+                         preview_frames=pics[::max(1, len(pics) // 5)][:5],
+                         tags=[str(t.get("name") if isinstance(t, dict) else t) for t in (v.get("tags") or [])]))
+        if len(out) >= n:
+            break
+    return out
+
+
+def pixabay_videos(q: str, n: int = 4) -> list[dict]:
+    """V9.7 Pixabay (Pixabay Content License: free commercial use + modification, no attribution required)."""
+    key = os.environ.get("PIXABAY_API_KEY", "")
+    if not key or not q:
+        return []
+    try:
+        r = _S.get("https://pixabay.com/api/videos/", params={"key": key, "q": q[:90], "per_page": max(10, n * 3),
+                                                               "safesearch": "true", "order": "popular"}, timeout=20)
+        hits = r.json().get("hits", []) if r.status_code == 200 else []
+    except Exception:
+        return []
+    out = []
+    for h in hits:
+        vs = h.get("videos") or {}
+        pick = next((vs[k] for k in ("large", "medium") if (vs.get(k) or {}).get("url")
+                     and 1000 <= min(int(vs[k].get("width") or 0), int(vs[k].get("height") or 0)) <= 1440), None)
+        if not pick or not (6 <= float(h.get("duration") or 0) <= 90):
+            continue
+        thumb = (vs.get("medium") or {}).get("thumbnail") or (vs.get("small") or {}).get("thumbnail") or ""
+        out.append(_cand(id=f"pb_{h.get('id')}", source="Pixabay", title=str(h.get("tags") or q),
+                         author=str(h.get("user") or "Pixabay"), license="Pixabay Content License",
+                         license_url="https://pixabay.com/service/license-summary/",
+                         page_url=str(h.get("pageURL") or ""), url=pick["url"], width=int(pick.get("width") or 0),
+                         height=int(pick.get("height") or 0), duration=float(h.get("duration") or 0),
+                         preview_frames=[(None, thumb)] if thumb else [],
+                         tags=[t.strip() for t in str(h.get("tags") or "").split(",") if t.strip()]))
+        if len(out) >= n:
+            break
+    return out
+
+
 def search_all(subject: str, queries: list[str], niche: str = "", n_per: int = 4, ladder: dict | None = None) -> list[dict]:
     """Fan out by niche. ~10-25 HTTP calls; every source fails soft to []."""
     lad = ladder or query_ladder(subject, queries)
     qs = list(dict.fromkeys([q for q in (queries or []) if q] + lad["archive"]))[:3]
     jobs = [(commons_videos, subject, qs, n_per * 2, lad)]
+    if os.environ.get("FOOTAGE_STOCK", "1") == "1":   # PROJECT.md: licensed stock ranked ahead of YouTube
+        for q in dict.fromkeys([subject] + qs[:1]):
+            jobs.append((pexels_videos, q, n_per + 2))
+            jobs.append((pixabay_videos, q, n_per))
     for q in qs[:2]:
         jobs.append((nasa_videos, q, n_per))
         jobs.append((dvids_videos, q, n_per))

@@ -103,9 +103,13 @@ def _gather(topic: dict, subject: str, t0: float) -> list[dict]:
                    (names & ym._stems(f"{c['title']} {' '.join(map(str, c.get('tags') or []))}")
                     or (c.get("source") == "Wikimedia Commons" and lad["commons_cats"]))]
             print(f"[Footage] open-licence candidates: {len(alt)} ({', '.join(sorted({c.get('source', '?') for c in alt}))})")
-            for c in osrc.prescreen(alt, [subject, f"{subject} close up"], [], keep=6):
-                if len(vids) >= 4 or time.monotonic() - t0 > 540:
+            for c in osrc.prescreen(alt, [subject, f"{subject} close up"], [], keep=8):
+                # short single-shot stock clips (Pexels/Pixabay) are cheap to index: up to 2 beyond the usual 4
+                _stock = c.get("source") in ("Pexels", "Pixabay")
+                if time.monotonic() - t0 > 540 or len(vids) >= 6:
                     break
+                if len(vids) >= 4 and not _stock:
+                    continue
                 m = ym._download_direct(c)
                 if m:
                     vids.append(m)
@@ -313,6 +317,36 @@ def _clip_prio(kfs: list, texts: list[str], cap: int = 200):
         return [0.0] * len(kfs), None, None
 
 
+def _keyframes_or_samples(m: dict) -> list:
+    """Codec keyframes; short stock clips (Pexels/Pixabay) are often ONE GOP (a single keyframe), so sample a
+    frame every ~2 s instead: the clip is then indexed as the clean single shot it is."""
+    from pipeline import shot_index as si
+    kfs = si.all_keyframes(m["path"], m["duration"])
+    dur = float(m.get("duration") or 0)
+    if len(kfs) < 3 and 4.0 <= dur <= 90.0:
+        # ONE decode pass (seeking inside a single-GOP file re-decodes from frame 0 every time: 32 s for 8 grabs)
+        step = max(1.0, dur / max(3, min(10, int(dur / 2))))
+        tmpd = m["path"] + "_smp"
+        os.makedirs(tmpd, exist_ok=True)
+        try:
+            subprocess.run(["ffmpeg", "-v", "error", "-threads", "2", "-i", m["path"], "-vf",
+                            f"fps=1/{step:.3f},scale=320:-2", "-q:v", "4", os.path.join(tmpd, "s_%03d.jpg")],
+                           capture_output=True, timeout=120)
+            fs = sorted(f for f in os.listdir(tmpd) if f.endswith(".jpg"))
+            smp = []
+            for i, f in enumerate(fs):
+                t = min(dur - 0.4, max(0.4, i * step + step / 2))
+                with open(os.path.join(tmpd, f), "rb") as fh:
+                    smp.append((t, fh.read()))
+            if len(smp) >= 2:
+                kfs = smp
+        except Exception:
+            pass
+        finally:
+            subprocess.run(["rm", "-rf", tmpd])
+    return kfs
+
+
 def _junk_gate(vids: list[dict], texts: list[str], pre: dict) -> list[dict]:
     """Drop sources whose frames are almost never the subject (gameplay that shares a word with the topic,
     talking heads, slides) BEFORE the scene scan spends ~2 min each on them. Fills pre[id] = (kfs, prio, emb)
@@ -323,7 +357,7 @@ def _junk_gate(vids: list[dict], texts: list[str], pre: dict) -> list[dict]:
     for m in vids:
         try:
             _t = time.monotonic()
-            kfs = si.all_keyframes(m["path"], m["duration"])
+            kfs = _keyframes_or_samples(m)
             if len(kfs) < 2:
                 print(f"[Footage] gate {str(m.get('id'))[:24]}: no keyframes decoded in {time.monotonic() - _t:.0f}s")
             prio, emb, st = _clip_prio(kfs, texts)
@@ -354,7 +388,7 @@ def _shot_tiles(vi: int, m: dict, texts: list[str], index: dict, keep: int = 8,
     from pipeline import shot_index as si
     kfs, prio, emb = (pre or {}).pop(m["id"], None) or (None, None, None)
     if kfs is None:
-        kfs = si.all_keyframes(m["path"], m["duration"])
+        kfs = _keyframes_or_samples(m)
         prio, emb, _ = _clip_prio(kfs, texts)
     if len(kfs) < 2:
         return None
