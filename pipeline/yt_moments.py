@@ -56,7 +56,7 @@ _STOCK = re.compile(r"\b(free (stock )?(footage|video)|stock (footage|video)|gre
                     r"royalty free|background (video|loop)|screensaver|overlay)\b", re.I)
 _BAN = re.compile(r"\b(podcast|lecture|explained|explains|reaction|reacts|review|tutorial|lesson|class|"
                   r"interview|news|livestream|live stream|minecraft|roblox|fortnite|gta|game|gameplay|osu!?|let'?s play|"
-                  r"playthrough|walkthrough|speedrun|"
+                  r"playthrough|walkthrough|speedrun|audio article|wikipedia|text to speech|tts|slideshow|"
                   r"animation|animated|3d|cgi|blender|render|cartoon|meme|asmr|music video|lyrics|"
                   r"trailer|full movie|vlog|unboxing|top 10|top ten|compilation|ai generated|original mix|remix|mix|"
                   r"official|song|music|beats?|lofi|meditation|consciousness|spiritual|healing|frequency|"

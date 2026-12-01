@@ -288,8 +288,9 @@ def _clip_prio(kfs: list, texts: list[str], cap: int = 200):
     try:
         import numpy as np
         from pipeline import clip_rank
+        ns = int(os.environ.get("CLIP_SAMPLE_BIG", "120"))  # >cap: 400 kf cost 326 s on the box; 120 is enough
         idx = list(range(len(kfs))) if len(kfs) <= cap else \
-            sorted({int(i * (len(kfs) - 1) / (cap - 1)) for i in range(cap)})
+            sorted({int(i * (len(kfs) - 1) / (ns - 1)) for i in range(ns)})
         E = clip_rank.embed_images([kfs[i][1] for i in idx])
         T = clip_rank.embed_texts(texts)
         if E is None or T is None:
@@ -551,6 +552,17 @@ def scout(topic: dict, n_shots: int = 5) -> dict | None:
             shots.insert(max(len(shots) - 1, 1), cand)
             print(f"[Footage] spare {tile} promoted to reach {MIN_SHOTS} shots")
     feasible = len(shots) >= MIN_SHOTS and sb.get("feasible", True) is not False
+    if not feasible and len(shots) == MIN_SHOTS - 1 >= 3:
+        # V9.3 long-take plan: 3 clean, long, on-topic shots from >= 2 sources carry a 25 s documentary short
+        # (commit adds neighbour windows on continuous footage); the judge still decides on the finished video.
+        us = [usable_s(x) or 0.0 for x in shots]
+        try:
+            tm = int(sb.get("topic_match") or 0)
+        except (TypeError, ValueError):
+            tm = 0
+        if min(us) >= 5.0 and sum(us) >= 18.0 and tm >= 80 and len({x["id"] for x in shots}) >= 2:
+            feasible = True
+            print(f"[Footage] long-take plan accepted: {len(shots)} shots, {sum(us):.0f}s clean, topic_match {tm}")
     print(f"[Footage] storyboard {len(shots)} shots from {len(per)} source(s) in {time.monotonic() - t0:.0f}s "
           f"-> {'FEASIBLE' if feasible else 'NOT FEASIBLE'} | {str(sb.get('story', ''))[:140]}")
     for i, s in enumerate(shots):
