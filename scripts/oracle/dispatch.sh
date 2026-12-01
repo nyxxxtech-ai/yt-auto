@@ -102,7 +102,13 @@ PY2
 if [ ! -f "$FLEET_DIR/.v6_verified" ]; then
   [ -f "$FLEET_DIR/.v6_test_done" ] && exit 0
   # a verification run on fallback models is not a valid quality test (and drains the fallback quota too)
-  if gemini_exhausted; then log "verification deferred: gemini primary pool exhausted"; exit 0; fi
+  if gemini_exhausted; then
+    if [ -f "$FLEET_DIR/.allow_fallback_once" ]; then  # one-shot human override: test on fallback models
+      rm -f "$FLEET_DIR/.allow_fallback_once"; log "primary pool exhausted: one-shot fallback-model verification"
+    else
+      log "verification deferred: gemini primary pool exhausted"; exit 0
+    fi
+  fi
   log "V6 verification run (no upload) -> yt-auto"
   touch "$FLEET_DIR/.v6_test_done"
   flock -u 8
