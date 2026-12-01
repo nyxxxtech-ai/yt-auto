@@ -176,7 +176,7 @@ Rules:
 - Sound like a sharp human editor (Veritasium, Vox, Tom Scott), not an AI ("X can Y?", "The X that Y", "Secret of X" are banned).
 - Use 8 different angles: number, contrast, cause-withheld, versus, named-place-or-person, everyday-object link, wrong-belief, consequence.
 Return ONLY JSON: [{{"angle": "...", "title": "..."}}]"""
-        cands = _robust_json(client.generate_text(gen, use_grounding=False, temperature=0.9)) or []
+        cands = _gen_json(client, gen, 0.9, list) or []
         if isinstance(cands, dict):
             cands = cands.get("titles") or []
         hook_words = set(re.findall(r"[a-z]{4,}", hook.lower()))
@@ -220,7 +220,7 @@ T9 Wonder: paints one vivid picture or feeling a non-expert instantly wants to s
 Titles:
 {listing}
 Return ONLY JSON: {{"scores": [{{"i": 0, "T1": 0, "T2": 0, "T3": 0, "T4": 0, "T5": 0, "T6": 0, "T7": 0, "T8": 0, "T9": 0}}]}}"""
-        verdict = _robust_json(client.generate_text(judge, use_grounding=False, temperature=0.1)) or {}
+        verdict = _gen_json(client, judge, 0.1, dict) or {}
         best, best_t = None, -1.0
         for sc in verdict.get("scores") or [] if isinstance(verdict, dict) else []:
             try:
@@ -301,6 +301,31 @@ def _robust_json(text: str):
         return json.loads(m.group(0)) if m else None
 
 
+def _gen_json(client, prompt: str, temperature: float, want: type):
+    """generate_text -> parsed JSON of type `want`; one retry on malformed output, then per-object salvage
+    (a single bad comma in a 7-candidate score list used to skip the whole hook tournament)."""
+    raw = ""
+    for attempt in range(2):
+        try:
+            raw = client.generate_text(prompt if not attempt else prompt + "\n\nReturn strictly valid JSON, nothing else.",
+                                       use_grounding=False, temperature=temperature if not attempt else 0.2)
+            obj = _robust_json(raw)
+            if isinstance(obj, want):
+                return obj
+        except Exception as e:
+            print(f"[CreativeDirector] JSON attempt {attempt + 1} failed: {e}")
+    objs = []
+    for m in re.finditer(r"\{[^{}]*\}", raw or ""):
+        try:
+            objs.append(json.loads(m.group(0), strict=False))
+        except Exception:
+            pass
+    if want is list:
+        return objs
+    sc = [o for o in objs if "index" in o or "i" in o]
+    return {"scores": sc} if sc else {}
+
+
 def hook_tournament(script: dict, topic: dict, fmt: dict, client=None) -> dict:
     """Write 6 openers across archetypes, score them, and install the winner as segment 1."""
     if os.environ.get("HOOK_TOURNAMENT", "1") != "1":
@@ -356,8 +381,7 @@ Hard rules for every line:
 Also give for each a 2-5 word ON-SCREEN text that states the promise for muted viewers (a number, a stake, a result) — never a transcript of the spoken words.
 
 Return ONLY JSON: [{{"archetype": "...", "line": "...", "onscreen": "..."}}]"""
-        raw = client.generate_text(gen_prompt, use_grounding=False, temperature=0.9)
-        cands = _robust_json(raw) or []
+        cands = _gen_json(client, gen_prompt, 0.9, list) or []
         cands = [c for c in cands if isinstance(c, dict) and c.get("line")]
         cands = [c for c in cands if not BANNED_OPENERS.search(c["line"]) and not HYPE_RE.search(c["line"])
                  and 5 <= len(c["line"].split()) <= 12]
@@ -381,8 +405,7 @@ Candidates:
 {listing}
 
 Return ONLY JSON: {{"scores": [{{"index": 0, "A": 0, "B": 0, "C": 0, "D": 0, "E": 0, "F": 0, "G": 0, "H": 0, "I": 0}}], "why": "<10 words>"}}"""
-        jraw = client.generate_text(judge_prompt, use_grounding=False, temperature=0.1)
-        verdict = _robust_json(jraw) or {}
+        verdict = _gen_json(client, judge_prompt, 0.1, dict) or {}
         # totals computed in code (auditable); D/G/H are hard gates
         best_i, best_t = None, -1.0
         for sc in verdict.get("scores") or []:
