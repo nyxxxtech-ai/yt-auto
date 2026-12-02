@@ -496,7 +496,7 @@ def _shot_tiles(vi: int, m: dict, texts: list[str], index: dict, keep: int = 8,
     return tiles or None
 
 
-def scout(topic: dict, n_shots: int = int(os.environ.get("FOOTAGE_TARGET_SHOTS", "6"))) -> dict | None:
+def scout(topic: dict, n_shots: int = int(os.environ.get("FOOTAGE_TARGET_SHOTS", "7"))) -> dict | None:
     """Return a feasible footage plan (also saved to PATH) or None."""
     if os.environ.get("FOOTAGE_FIRST", "1") != "1":
         return None
@@ -628,7 +628,7 @@ def scout(topic: dict, n_shots: int = int(os.environ.get("FOOTAGE_TARGET_SHOTS",
                       "subject_x": max(0.0, min(1.0, float(sh.get("subject_x") if sh.get("subject_x") is not None else 0.5))),
                       "subject_y": max(0.0, min(1.0, float(sh.get("subject_y") if sh.get("subject_y") is not None else 0.5))),
                       **_win_keys(index[tile])})
-        if len(shots) >= 6:
+        if len(shots) >= max(6, int(n_shots)):
             break
     spares = []
     for sh in sb.get("spares") or []:  # V8.7: replacement shots from the same footage (checked like shots)
@@ -761,7 +761,9 @@ def usable_s(sh: dict) -> float | None:
 def word_budget(sh: dict) -> int | None:
     """V9: a line must not outlast its shot (phase 4 may slow footage to 1.25x at most, never cross a cut)."""
     u = usable_s(sh)
-    return None if u is None else max(6, min(22, int(u * 2.6 * 1.25)))
+    # V9.36 pacing: a line (= one shot on screen) holds at most PACE_MAX_WORDS (~5.5 s). Documentary Shorts cut
+    # every 3-5 s; 22-word lines held one shot ~8 s and the aurora/ferrofluid demos ran 5.6-7 s per shot.
+    return None if u is None else max(6, min(int(os.environ.get("PACE_MAX_WORDS", "15")), int(u * 2.6 * 1.25)))
 
 
 def prompt_block(plan: dict) -> str:
