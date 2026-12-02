@@ -291,6 +291,10 @@ BEAT STRUCTURE ({segment_count} lines, {_words_lo}-{_words_hi} words total, spok
   the most specific line in the script (a number, a named part, a measured result).
 - LINE {segment_count} BUTTON (6-12 words): a consequence or callback that makes line 1 mean more on a second listen and flows
   back into it. No summary, no "and that's why", no call to action, never "subscribe/follow/link".
+- NUMBERS (on-screen stat cards are part of the edit): weave 2-3 concrete, checkable numbers into the narration (a size,
+  speed, temperature, time, count or ratio, e.g. "200 degrees", "30 metres wide", "in 2 seconds"). Each line that speaks
+  a number gets callout = NUMBER + UNIT + 1-2 word label in CAPS ("200°C TRIGGER", "30 M WIDE", "2 SEC DROP"); every
+  other line has callout "". Never invent a number to fill this: no checkable number, no callout.
 - FRESH WORDS: every line adds a new fact in new words. Never reuse a descriptive phrase or 3+ content words from an
   earlier line (the button may call back to line 1 with ONE word, not a restated phrase). One unit system throughout.
 
@@ -347,7 +351,7 @@ You MUST return your response ONLY as a raw JSON object with no markdown syntax.
       "narration": "LINE 1 HOOK: 6-10 words. Subject + oddity in the first 4 words. Literal, true, camera-showable. No question.",
       "broll_query": "primary real subject closeup (2-3 words)",
       "broll_queries": ["subject establishing shot (2-3 words)", "extreme closeup mechanism (2-3 words)", "consequence or environment shot (2-3 words)"],
-      "callout": "crisp 2-4 word stat/number stamp (e.g. '99.8% AIR', max 2-3 per video)",
+      "callout": "NUMBER+UNIT+label only if this line speaks a number (e.g. '99.8% AIR'), else ''",
       "sfx_cue": "sub_boom",
       "duration_target": 5
     }},
@@ -356,7 +360,7 @@ You MUST return your response ONLY as a raw JSON object with no markdown syntax.
       "narration": "LINE 2 GAP: the concrete question the hook raises, with one real number or comparison. Ends on tension.",
       "broll_query": "physical context entity (2-3 words, NO buzzwords)",
       "broll_queries": ["context wide shot (2-3 words)", "apparatus or specimen closeup (2-3 words)", "operator or environment shot (2-3 words)"],
-      "callout": "optional 2-4 word stat/metric or empty ''",
+      "callout": "NUMBER+UNIT+label if this line speaks a number, else ''",
       "sfx_cue": "stat_snap",
       "duration_target": 5
     }},
@@ -365,7 +369,7 @@ You MUST return your response ONLY as a raw JSON object with no markdown syntax.
       "narration": "TURN: why the obvious explanation fails, or the first half of the answer. Ends with a re-hook (an unresolved but / number).",
       "broll_query": "subversion/twist entity (2-3 words, NO buzzwords)",
       "broll_queries": ["twist entity shot (2-3 words)", "contrasting evidence closeup (2-3 words)", "experimental reaction or motion (2-3 words)"],
-      "callout": "optional crisp 2-3 word twist label or empty ''",
+      "callout": "NUMBER+UNIT+label if this line speaks a number, else ''",
       "sfx_cue": "twist_glitch",
       "duration_target": 5
     }},
@@ -374,7 +378,7 @@ You MUST return your response ONLY as a raw JSON object with no markdown syntax.
       "narration": "PAYOFF: the real mechanism in one plain sentence + one vivid camera-showable image. The most specific line.",
       "broll_query": "breakthrough entity (2-3 words, NO buzzwords)",
       "broll_queries": ["breakthrough mechanism (2-3 words)", "micro or cutaway proof (2-3 words)", "live demonstration motion (2-3 words)"],
-      "callout": "optional breakthrough metric (2-4 words) or empty ''",
+      "callout": "NUMBER+UNIT+label if this line speaks a number, else ''",
       "sfx_cue": "chime",
       "duration_target": 5
     }},
@@ -1131,5 +1135,56 @@ Return ONLY raw JSON:
                 script = add_performance_markup(script, client=client)
             except Exception:
                 pass
+        script = _number_callouts(script)
 
+    return script
+
+
+_UNIT_RE = (r"(?:°\s?[CF]|degrees?(?:\s+(?:celsius|fahrenheit))?|percent|%|km/h|mph|m/s|kilomet(?:er|re)s?|km|met(?:er|re)s?|"
+            r"cm|mm|feet|ft|miles?|kg|tons?|tonnes?|grams?|seconds?|sec|minutes?|hours?|days?|years?|times|x)")
+_NUM_RE = re.compile(r"(?<![\w.])(\d[\d,]*(?:\.\d+)?)\s*(" + _UNIT_RE + r")?(?![\w])", re.I)
+_UNIT_SHORT = {"degree": "°", "degrees": "°", "percent": "%", "meter": "M", "meters": "M", "metre": "M", "metres": "M",
+               "kilometer": "KM", "kilometers": "KM", "kilometre": "KM", "kilometres": "KM", "seconds": "SEC",
+               "second": "SEC", "minutes": "MIN", "minute": "MIN", "hours": "HR", "hour": "HR", "years": "YRS",
+               "year": "YR", "feet": "FT", "miles": "MI", "mile": "MI", "tons": "T", "tonnes": "T", "times": "X"}
+
+
+def _number_callouts(script: dict) -> dict:
+    """V9.20 stat cards: keep callouts that carry a number SPOKEN in their line, drop word-only labels (they read as
+    filler), and give number-bearing lines without a card one built from the spoken number. Max 3 cards."""
+    segs = script.get("segments") or []
+    cards = 0
+    for i, sg in enumerate(segs):
+        nar = str(sg.get("narration") or "")
+        co = str(sg.get("callout") or "").strip()
+        nums_spoken = {m.group(1).replace(",", "") for m in _NUM_RE.finditer(nar)}
+        co_nums = set(re.findall(r"\d[\d,]*(?:\.\d+)?", co))
+        co_nums = {x.replace(",", "") for x in co_nums}
+        if co and co_nums and co_nums <= nums_spoken and cards < 3 and i > 0:
+            cards += 1
+            continue
+        sg["callout"] = ""
+    for i, sg in enumerate(segs):  # auto cards from spoken numbers (fact-gated narration = verified numbers)
+        if cards >= 2 or i == 0 or sg.get("callout"):
+            continue
+        m = next((m for m in _NUM_RE.finditer(str(sg.get("narration") or "")) if m.group(2)), None)
+        if not m:
+            continue
+        unit = m.group(2).strip()
+        u = _UNIT_SHORT.get(unit.lower(), unit.upper())
+        num = m.group(1)
+        if u.startswith("°") and re.search(r"fahrenheit|°\s?f", unit, re.I):
+            u = "°F"
+        elif u.startswith("°"):
+            u = "°C"
+        sg["callout"] = (f"{num}{u}" if u in ("°C", "°F", "%", "X") else f"{num} {u}")[:20]
+        cards += 1
+        print(f"[Script] stat card from spoken number, line {i + 1}: {sg['callout']}")
+    if not str(script.get("hook_text") or "").strip():  # muted viewers need the promise on screen in second 1
+        ht = str(script.get("thumbnail_text") or "").strip()
+        if not ht or len(ht.split()) > 6:
+            ht = " ".join(str(script.get("title") or "").split()[:5])
+        if ht:
+            script["hook_text"] = ht
+            print(f"[Script] hook_text fallback: {ht}")
     return script

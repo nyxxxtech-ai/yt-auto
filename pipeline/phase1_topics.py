@@ -219,6 +219,8 @@ Each object must have exactly these fields:
 - "everyday_anchor": the ordinary object or experience a 12-year-old already knows that this story connects to (e.g. "your phone battery", "a frying pan", "a supermarket receipt"). Empty = reject.
 - "plain_title": the topic restated in <= 8 words with ZERO technical terms (no element names, no Latin, no acronyms).
 - "appeal": integer 1-10, how likely a NON-enthusiast stops scrolling. Be harsh: lab-only phenomena with no everyday consequence score <= 4.
+- "share": integer 1-10, would a viewer SEND this to a friend ("you have to see this")? High = a jaw-drop visual + a fact
+  that changes how they see something they meet in daily life or in the news. Low = interesting but forgettable.
 - "common_knowledge": integer 0-100, honest % of adults who ALREADY know the core fact (school-textbook facts like "ice floats because it is less dense", "the moon illusion", "fireworks colors come from metals" score >= 60). Aim for <= 25: a surprising twist on a familiar, filmable thing.
 - "subject": the 1-3 word physical subject the whole video is about (e.g. "mantis shrimp", "ferrofluid", "Bagger 293").
 - "shot_list": 4 strings, each a 2-4 word stock-footage search query that LITERALLY shows the subject itself doing the thing in the story. At least 3 of the 4 must contain the subject word(s) (e.g. "mantis shrimp strike", "mantis shrimp close up", "ferrofluid spikes magnet"). NO metaphor or stand-in shots (no "alarm clock" for time, no "smartphone" for signals, no "surprised face").
@@ -260,7 +262,8 @@ Each object must have exactly these fields:
         for it in topics_list:
             if isinstance(it, dict):
                 try:
-                    it["appeal"] = float(it.get("appeal", 5)) * (1.0 - min(60.0, _ck(it)) / 150.0)
+                    _sh = max(1.0, min(10.0, float(it.get("share", 5))))
+                    it["appeal"] = float(it.get("appeal", 5)) * (1.0 - min(60.0, _ck(it)) / 150.0) * (0.7 + 0.06 * _sh)
                 except (TypeError, ValueError):
                     pass
         _valid = [it for it in topics_list if isinstance(it, dict)
