@@ -1532,6 +1532,34 @@ or flow better."""
     return script
 
 
+_NWORD = {w: i for i, w in enumerate("zero one two three four five six seven eight nine ten eleven twelve thirteen "
+                                     "fourteen fifteen sixteen seventeen eighteen nineteen".split())}
+_NWORD.update({"twenty": 20, "thirty": 30, "forty": 40, "fifty": 50, "sixty": 60, "seventy": 70, "eighty": 80, "ninety": 90})
+_NMULT = {"hundred": 100, "thousand": 1000, "million": 1_000_000, "billion": 1_000_000_000}
+_NRUN = re.compile(r"\b(?:(?:" + "|".join(list(_NWORD) + list(_NMULT)) + r")(?:[\s-]+(?:and[\s-]+)?)?)+\b", re.I)
+
+
+def _words_to_digits(text: str) -> str:
+    """V9.43: 'barely three feet high' / 'two hundred metres' -> '3 feet' / '200 metres' for number DETECTION only
+    (the spoken line is untouched). The internal-waves script spelled its numbers out and got no stat card."""
+    def conv(m):
+        words = [w for w in re.split(r"[\s-]+", m.group(0).strip().lower()) if w and w != "and"]
+        if not words or not all(w in _NWORD or w in _NMULT for w in words):
+            return m.group(0)
+        total = cur = 0
+        for w in words:
+            if w in _NWORD:
+                cur += _NWORD[w]
+            elif w == "hundred":
+                cur = max(1, cur) * 100
+            else:
+                total += max(1, cur) * _NMULT[w]
+                cur = 0
+        tail = " " if m.group(0).endswith((" ", "-")) else ""
+        return f"{total + cur}{tail}"
+    return _NRUN.sub(conv, text or "")
+
+
 def _number_callouts(script: dict) -> dict:
     """V9.20 stat cards: keep callouts that carry a number SPOKEN in their line, drop word-only labels (they read as
     filler), and give number-bearing lines without a card one built from the spoken number. Max 3 cards."""
@@ -1540,7 +1568,7 @@ def _number_callouts(script: dict) -> dict:
     for i, sg in enumerate(segs):
         nar = str(sg.get("narration") or "")
         co = str(sg.get("callout") or "").strip()
-        nums_spoken = {m.group(1).replace(",", "") for m in _NUM_RE.finditer(nar)}
+        nums_spoken = {m.group(1).replace(",", "") for m in _NUM_RE.finditer(_words_to_digits(nar))}
         co_nums = set(re.findall(r"\d[\d,]*(?:\.\d+)?", co))
         co_nums = {x.replace(",", "") for x in co_nums}
         if co and co_nums and co_nums <= nums_spoken and cards < 3 and i > 0:
@@ -1550,7 +1578,7 @@ def _number_callouts(script: dict) -> dict:
     for i, sg in enumerate(segs):  # auto cards from spoken numbers (fact-gated narration = verified numbers)
         if cards >= 2 or i == 0 or sg.get("callout"):
             continue
-        m = next((m for m in _NUM_RE.finditer(str(sg.get("narration") or "")) if m.group(2)), None)
+        m = next((m for m in _NUM_RE.finditer(_words_to_digits(str(sg.get("narration") or ""))) if m.group(2)), None)
         if not m:
             continue
         unit = m.group(2).strip()
