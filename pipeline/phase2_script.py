@@ -1388,7 +1388,8 @@ Read it aloud as ONE story. Mark a line "fix" ONLY if a real narrator could not 
 TITLE "fix" if a viewer could not tell what the video is about from it. ON-SCREEN TEXT "fix" if it is not 2-5 plain
 words naming the subject.
 For "fix": a rewrite that keeps the line's true fact and number, still fits what is on screen, word count within +-3,
-plain words, no hype, no new facts. Lines that work stay "ok" - do not polish them.
+no hype, no new facts. {_PLAIN_RULE} Lines that work stay "ok" - do not polish them: a natural, slightly
+informal line beats a "perfect" stiff one.
 Return ONLY JSON: {{"title": {{"verdict": "ok", "rewrite": ""}}, "hook_text": {{"verdict": "ok", "rewrite": ""}},
 "lines": [{{"i": 0, "verdict": "ok", "why": "", "rewrite": ""}}]}}"""
         v = _gen_json_retry(client, p, grounding=False, temperature=0.1)
