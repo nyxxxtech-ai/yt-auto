@@ -411,6 +411,9 @@ def main():
                     json.dump(review_result, rf, indent=2)
                 break
             
+            if review_result.get("story_rejected"):  # V9.37: new footage cannot fix a script
+                print("[Judge AI] narration does not tell the topic's story; footage repair cannot fix it. Not approved.")
+                break
             if not failed_segs:
                 print(f"[Judge AI] Video rejected or score {score} < 85 with no specific failed segments. Flagging all segments for repair.")
                 failed_segs = list(range(len(script["segments"])))

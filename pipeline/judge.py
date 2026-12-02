@@ -502,11 +502,74 @@ Return JSON ONLY:
                         failed_segments.append(s_idx)
                     issues.append(f"Segment {s_idx+1} ('{segments[s_idx].get('broll_query', '')}'): {s_crit} (Score: {s_rel}/100)")
 
+        # Step 2d (V9.37): STORY audit. Per-frame checks passed a grape-plasma Short (94/100) whose narration was
+        # "grape vine rows in a sunny vineyard" over vineyard shots: every frame matched its line, the video never
+        # explained the topic. One text call reads the narration as ONE story; a failure cannot be fixed by footage.
+        story_rejected, story_note = False, ""
+        if os.environ.get("JUDGE_STORY_AUDIT", "1") == "1" and num_segs >= 2:
+            try:
+                _topic_txt, _subj = "", ""
+                try:
+                    with open("output/script.json") as _sf:
+                        _sj = json.load(_sf)
+                    _topic_txt = str(_sj.get("topic") or _sj.get("title") or "")
+                except Exception:
+                    pass
+                try:
+                    from pipeline import footage_first as _ffs
+                    _pl = _ffs.load() or {}
+                    _subj = str(_pl.get("subject") or "")
+                except Exception:
+                    pass
+                _lines = "\n".join(f"{k + 1}. {str(sg.get('narration', ''))}" for k, sg in enumerate(segments))
+                _sp = f"""You review the narration of a documentary YouTube Short before it is published.
+TITLE: "{title}"
+TOPIC: "{_topic_txt or title}"
+SUBJECT: "{_subj}"
+NARRATION:
+{_lines}
+Answer strictly. story_score 0-100 = does the narration, read aloud, tell the TOPIC as ONE clear story a viewer
+understands (what happens, and why/how), in natural spoken English? Score <= 50 if it mostly describes scenery or
+props instead of the topic, if any line is word salad / not sayable, or if the title is nonsense.
+Return JSON only: {{"story_score": 0, "bad_lines": [1], "why": "one sentence"}}"""
+                _payload = {"contents": [{"parts": [{"text": _sp}]}],
+                            "generationConfig": {"temperature": 0.1, "responseMimeType": "application/json"}}
+                from pipeline.gemini import rotate_models as _rm2, FULL_MODELS as _FM2
+                _sv = None
+                for _m in [m for m in _rm2([GEMINI_FLASH]) if m in _FM2 or os.environ.get("JUDGE_FULL_ONLY", "1") != "1"]:
+                    try:
+                        _r = _post_with_rotation(f"{self.base_url}/models/{_m}:generateContent?key={{key}}", _payload, timeout=60)
+                        if _r is not None and _r.status_code == 200:
+                            _raw = _r.json().get("candidates", [{}])[0].get("content", {}).get("parts", [{}])[0].get("text", "")
+                            _sv = json.loads(_clean_json_output(_raw))
+                            break
+                    except Exception:
+                        continue
+                if isinstance(_sv, dict):
+                    _ss = int(_sv.get("story_score") or 0)
+                    story_note = f"story {_ss}/100: {str(_sv.get('why', ''))[:160]}"
+                    print(f"[Judge AI] Story audit: {story_note} (bad lines {_sv.get('bad_lines')})")
+                    if _ss < int(os.environ.get("JUDGE_STORY_MIN", "60")):
+                        story_rejected = True
+                        for _bl in (_sv.get("bad_lines") or []):
+                            try:
+                                script_flags.append(int(_bl) - 1)
+                            except (TypeError, ValueError):
+                                pass
+                        issues.insert(0, f"Story audit failed ({story_note})")
+                else:
+                    print("[Judge AI] Story audit unavailable; per-segment checks only")
+            except Exception as _se:
+                print(f"[Judge AI] Story audit skipped: {_se}")
+
         # Step 4: Final Score Compilation
         failed_segments = sorted(list(set(failed_segments)))
         avg_score = int(sum(seg_scores) / len(seg_scores)) if seg_scores else 50
 
-        if failed_segments or avg_score < 85:
+        if story_rejected:
+            final_status, final_score = "REJECTED", min(60, avg_score)
+            reason = f"Forensic Review FAILED: the narration does not tell the topic's story ({story_note})."
+        elif failed_segments or avg_score < 85:
             final_status = "REJECTED"
             final_score = max(20, min(80, avg_score))
             if not failed_segments and avg_score < 85:
@@ -537,6 +600,7 @@ Return JSON ONLY:
             "failed_segments": failed_segments,
             "script_flags": sorted(set(script_flags)),
             "issues": issues,
+            "story_rejected": story_rejected,
             "forensic_audit": True
         }
 
