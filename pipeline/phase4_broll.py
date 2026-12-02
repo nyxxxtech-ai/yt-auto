@@ -2310,6 +2310,11 @@ def _image_to_ken_burns_video(
 
 def _pollinations_image(query: str, img_path: str, w: int = 1080, h: int = 1920) -> bool:
     """Returns True if 4K cinematic stock image was downloaded successfully via Pollinations AI."""
+    # V9.37: AI-generated images are AI slop on a real-footage documentary channel (the judge's own rule 6 bans
+    # CGI/renders). Off unless explicitly re-enabled; callers fall through to real archival media / the shot hold.
+    if os.environ.get("ALLOW_AI_IMAGES", "0") != "1":
+        print("[B-roll] AI image fallback disabled (real footage only)")
+        return False
     banned_words = {
         "conan", "barbarian", "frankenstein", "godzilla", "monster", "werewolf", "beast",
         "footage", "real", "authentic", "documentary", "megaproject", "construction", "colossal", "machinery"

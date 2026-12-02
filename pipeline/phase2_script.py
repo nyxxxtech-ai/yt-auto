@@ -1157,7 +1157,7 @@ Return ONLY raw JSON:
         # V9.26: anchor lines to their shots BEFORE the hook tournament, so the winning hook is never rewritten
         # afterwards (soap-bubble run: the tournament's hook was replaced by the show-tell fix)
         script = _length_pass(script, client)    # V9.28: writers ignore word ranges (43 words over 36 s of footage)
-        script = _show_tell_gate(script, client)
+        script = _show_tell_gate(script, client, topic)
         try:
             from pipeline.creative_director import direct
             script = direct(script, topic, _cd_fmt, _cd_channel)
@@ -1170,6 +1170,7 @@ Return ONLY raw JSON:
         script = _repeat_repair(script, client)  # V8.6: always; any rewrite (gate, slop, director) can echo a line
         if script.pop("_repeat_repaired", False):  # V9.33: repaired lines were never fact-checked
             script = _final_fact_gate(script, topic, client, max_rounds=2)
+        script = _table_read(script, topic, client)  # V9.37: the finished script, read as ONE story
         if script.get("fact_gate") in ("fixed", "fail"):
             try:
                 from pipeline.creative_director import add_performance_markup
@@ -1270,7 +1271,7 @@ Return ONLY JSON: {{"lines": [{{"i": 1, "rewrite": "..."}}]}}"""
     return script
 
 
-def _show_tell_gate(script: dict, client) -> dict:
+def _show_tell_gate(script: dict, client, topic: dict | None = None) -> dict:
     """One text call: every line is narrated over a FIXED real shot; a line that names something the shot does not
     show (a city over a cave, 'watch this' over nothing) is rewritten around what IS on screen, keeping its fact.
     Viewers comment 'you say X but show Y' long before they notice anything else."""
@@ -1286,6 +1287,9 @@ def _show_tell_gate(script: dict, client) -> dict:
         return script
     listing = "\n".join(f'{i}. SHOT ON SCREEN: {shots[i].get("shows", "")}\n   LINE SPOKEN: "{segs[i].get("narration", "")}"'
                         for i in range(n))
+    spares = (plan or {}).get("spares") or []
+    sp_list = "\n".join(f"  S{k}: {str(x.get('why', ''))[:110]}" for k, x in enumerate(spares[:6])) or "  (none)"
+    sp_tiles = [x.get("tile") for x in spares[:6]]
     p = f"""You are the picture editor of a premium documentary Short. Each LINE is spoken while its SHOT is on screen.
 A viewer must SEE what they HEAR. For each pair mark "fix" when the line names a visible object, place, person,
 animal or action that the shot does NOT show (e.g. "city streets" over a cave interior), or points at something
@@ -1294,8 +1298,14 @@ is visible. Lines that match stay "ok". For "fix": rewrite so it refers to what 
 true fact and its job in the story; word count -2 to +2; no hype; never invent facts or numbers. {_PLAIN_RULE}
 Line 0 is the HOOK: a fix must keep its question or surprising claim and only swap the wrong visible noun; never turn
 it into scene description ("Watch the sky shimmer...") and never start it with Watch/Look/See.
+STORY FIRST (V9.37): if the line carries the story (its mechanism, fact or number) and its shot is only a prop or setting
+that cannot carry it (grapes in a vineyard under a microwave-plasma explanation), DO NOT turn the line into a
+description of the prop. Mark "swap" and give the SPARE SHOT (S0, S1, ...) that shows what the line says; use "fix"
+only when a few words can anchor the line to its shot without losing its fact.
+SPARE SHOTS (unused real footage):
+{sp_list}
 {listing}
-Return ONLY JSON: {{"lines": [{{"i": 0, "verdict": "ok", "why": "", "rewrite": ""}}]}}"""
+Return ONLY JSON: {{"lines": [{{"i": 0, "verdict": "ok", "why": "", "rewrite": "", "spare": ""}}]}}"""
     v = _gen_json_retry(client, p, grounding=False, temperature=0.1)
     if not v:
         print("[ShowTell] unavailable (no usable reply); skipped (the judge still checks every segment)")
@@ -1307,9 +1317,28 @@ Return ONLY JSON: {{"lines": [{{"i": 0, "verdict": "ok", "why": "", "rewrite": "
         except (TypeError, ValueError, AttributeError):
             continue
         rw = str(it.get("rewrite") or "").strip()
+        if it.get("verdict") == "swap" and 0 <= i < n:
+            new = None
+            try:  # labels S0.. refer to the listing; resolve by tile because each swap pops from the live list
+                k = int(re.sub(r"\D", "", str(it.get("spare") or "")) or -1)
+                tile = sp_tiles[k] if 0 <= k < len(sp_tiles) else None
+                live = (_ff.load() or {}).get("spares") or []
+                idx = next((j for j, x in enumerate(live) if tile and x.get("tile") == tile), None)
+                new = _ff.swap_shot(i, idx) if idx is not None else None
+            except Exception as _swe:
+                print(f"[ShowTell] swap failed: {_swe}")
+            if new:
+                shots[i] = new
+                fixed += 1
+                continue
+            print(f"[ShowTell] line {i + 1}: no usable spare for a swap; line kept")
+            continue
         if it.get("verdict") == "fix" and rw and 0 <= i < n:
             old = str(segs[i].get("narration") or "")
             if abs(len(rw.split()) - len(old.split())) > 4 or not _plain_ok(rw):
+                continue
+            if topic and not _on_story(rw, old, topic):
+                print(f"[ShowTell] line {i + 1}: rewrite drops the story; kept: \"{old}\"")
                 continue
             if i == 0 and (re.match(r"\s*(watch|look|see|behold)\b", rw, re.I) or
                            ("?" in old and "?" not in rw)):
@@ -1320,6 +1349,101 @@ Return ONLY JSON: {{"lines": [{{"i": 0, "verdict": "ok", "why": "", "rewrite": "
             segs[i].pop("tts_text", None)
             fixed += 1
     print(f"[ShowTell] {fixed} line(s) re-anchored to their shots; {n - fixed} already matched")
+    return script
+
+
+def _table_read(script: dict, topic: dict, client, rounds: int = 2) -> dict:
+    """V9.37 final TABLE READ of the finished script (after every per-line rewriter). Each pass fixes one local problem;
+    nothing read the result as ONE story, so "This hand holds grapes in the sunny vineyard." and "Dark fruit drops
+    down metal shoots near blue belts..." reached TTS. Repairs must pass every guard and are fact-checked again; a line
+    that still cannot be said is cut with its shot (never the hook)."""
+    if os.environ.get("TABLE_READ", "1") != "1":
+        return script
+    try:
+        from pipeline import footage_first as _ff
+        shots = (_ff.load() or {}).get("shots") or []
+    except Exception:
+        _ff, shots = None, []
+    try:
+        from pipeline.creative_director import YESNO_RE as _yn
+    except Exception:
+        _yn = None
+    unresolved: list[int] = []
+    for rnd in range(rounds):
+        segs = script.get("segments") or []
+        listing = "\n".join(f'{i}. LINE: "{sg.get("narration", "")}"'
+                            + (f"\n   (on screen: {shots[i].get('shows', '')})" if i < len(shots) else "")
+                            for i, sg in enumerate(segs))
+        p = f"""You are the narrator doing the final TABLE READ of a documentary YouTube Short before recording.
+TOPIC: {topic.get('topic', '')}
+TITLE: "{script.get('title', '')}"
+ON-SCREEN TEXT: "{script.get('hook_text', '')}"
+{listing}
+Read it aloud as ONE story. Mark a line "fix" ONLY if a real narrator could not say it as written:
+- not natural spoken English (word salad, garbled grammar, a wrong word such as "shoots" for "chute");
+- it makes no sense on its own, or does not follow from the line before (the story breaks);
+- it describes scenery or props instead of telling the story ("This hand holds grapes in a vineyard" in a story
+  about microwave plasma);
+- it loses the topic.
+TITLE "fix" if a viewer could not tell what the video is about from it. ON-SCREEN TEXT "fix" if it is not 2-5 plain
+words naming the subject.
+For "fix": a rewrite that keeps the line's true fact and number, still fits what is on screen, word count within +-3,
+plain words, no hype, no new facts. Lines that work stay "ok" - do not polish them.
+Return ONLY JSON: {{"title": {{"verdict": "ok", "rewrite": ""}}, "hook_text": {{"verdict": "ok", "rewrite": ""}},
+"lines": [{{"i": 0, "verdict": "ok", "why": "", "rewrite": ""}}]}}"""
+        v = _gen_json_retry(client, p, grounding=False, temperature=0.1)
+        if not isinstance(v, dict) or not v:
+            print("[TableRead] unavailable (no usable reply); skipped")
+            return script
+        changed, unresolved = 0, []
+        for it in v.get("lines") or []:
+            try:
+                i = int(it.get("i"))
+            except (TypeError, ValueError, AttributeError):
+                continue
+            if it.get("verdict") != "fix" or not (0 <= i < len(segs)):
+                continue
+            old = str(segs[i].get("narration") or "")
+            rw = str(it.get("rewrite") or "").strip()
+            if rw and rw == old.strip():
+                continue
+            others = [str(segs[k].get("narration") or "") for k in range(len(segs)) if k != i]
+            ok = bool(rw) and _plain_ok(rw) and _on_story(rw, old, topic) \
+                and abs(len(rw.split()) - len(old.split())) <= 4 and not any(_any_repeat(o, rw) for o in others) \
+                and not (i == 0 and _yn is not None and _yn.search(rw))
+            if ok:
+                print(f"[TableRead] line {i + 1}: {str(it.get('why', ''))[:90]} -> \"{rw}\"")
+                segs[i]["narration"] = rw
+                segs[i].pop("tts_text", None)
+                changed += 1
+            else:
+                print(f"[TableRead] line {i + 1} flagged ({str(it.get('why', ''))[:90]}); no valid rewrite")
+                unresolved.append(i)
+        for k, lim in (("title", 80), ("hook_text", 40)):
+            r = v.get(k) or {}
+            rw = str(r.get("rewrite") or "").strip() if isinstance(r, dict) else ""
+            if isinstance(r, dict) and r.get("verdict") == "fix" and rw and rw != str(script.get(k) or "").strip() \
+                    and len(rw) <= lim and _plain_ok(rw):
+                print(f"[TableRead] {k}: \"{script.get(k, '')}\" -> \"{rw}\"")
+                script[k] = rw
+                changed += 1
+        if changed:
+            script = _final_fact_gate(script, topic, client, max_rounds=2)
+        if not changed and not unresolved:
+            print(f"[TableRead] round {rnd + 1}: the script reads as one clear story")
+            break
+    segs = script.get("segments") or []
+    for i in sorted(set(unresolved), reverse=True):
+        if i == 0 or len(segs) <= 4:
+            print(f"[TableRead] line {i + 1} still flagged but cannot be cut (hook / minimum length); kept")
+            continue
+        if shots and not (_ff and _ff.drop_shot(i)):
+            print(f"[TableRead] line {i + 1} still flagged; its shot cannot be dropped; kept")
+            continue
+        print(f"[TableRead] line {i + 1} cut with its shot (no sayable version): \"{segs[i].get('narration', '')}\"")
+        segs.pop(i)
+        if "segment_count" in script:
+            script["segment_count"] = len(segs)
     return script
 
 

@@ -784,6 +784,45 @@ def scout(topic: dict, n_shots: int = int(os.environ.get("FOOTAGE_TARGET_SHOTS",
     return plan
 
 
+def _save(plan: dict) -> None:
+    with open(PATH + ".tmp", "w") as f:
+        json.dump(plan, f)
+    os.replace(PATH + ".tmp", PATH)
+
+
+def swap_shot(i: int, k: int) -> dict | None:
+    """V9.37 story-first: put storyboard spare k under line i (instead of bending the line into a description of a
+    prop shot). Same per-source cap as the storyboard; returns the new shot or None."""
+    plan = load()
+    if not plan or not (0 <= i < len(plan["shots"])):
+        return None
+    spares = plan.get("spares") or []
+    if not (0 <= k < len(spares)):
+        return None
+    x = spares[k]
+    if sum(1 for j, s in enumerate(plan["shots"]) if j != i and s.get("id") == x.get("id")) >= MAX_PER_SOURCE:
+        return None
+    new = {kk: vv for kk, vv in x.items() if kk != "why"}
+    new["shows"] = x.get("why", "")
+    old = plan["shots"][i]
+    plan["shots"][i] = new
+    spares.pop(k)
+    plan["spares"] = spares
+    _save(plan)
+    print(f"[Footage] line {i + 1}: shot swapped '{str(old.get('shows', ''))[:60]}' -> '{new['shows'][:60]}'")
+    return new
+
+
+def drop_shot(i: int) -> bool:
+    """Remove shot i (its line is being cut) so segment i keeps mapping to shot i in commit()."""
+    plan = load()
+    if not plan or not (0 <= i < len(plan["shots"])) or len(plan["shots"]) <= MIN_SHOTS - 1:
+        return False
+    plan["shots"].pop(i)
+    _save(plan)
+    return True
+
+
 def usable_s(sh: dict) -> float | None:
     """Seconds of clean footage this shot can cover (watched window if refined, else the scene-true window)."""
     if "in" in sh and "out" in sh:  # the watched window: past "out" the model saw text, a flash or a cut
