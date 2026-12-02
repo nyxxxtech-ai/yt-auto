@@ -1439,7 +1439,9 @@ For "fix": a rewrite that keeps the line's true fact and number, still fits what
 no hype, no new facts. {_PLAIN_RULE} Lines that work stay "ok" - do not polish them: a natural, slightly
 informal line beats a "perfect" stiff one.
 Return ONLY JSON: {{"title": {{"verdict": "ok", "rewrite": ""}}, "hook_text": {{"verdict": "ok", "rewrite": ""}},
-"lines": [{{"i": 0, "verdict": "ok", "why": "", "rewrite": ""}}]}}"""
+"lines": [{{"i": 0, "verdict": "ok", "severity": "weak", "why": "", "rewrite": ""}}]}}
+severity: "unsayable" = word salad / wrong words / makes no sense / off-topic scenery; "weak" = sayable but could link
+or flow better."""
         v = _gen_json_retry(client, p, grounding=False, temperature=0.1)
         if not isinstance(v, dict) or not v:
             print("[TableRead] unavailable (no usable reply); skipped")
@@ -1496,6 +1498,9 @@ Return ONLY JSON: {{"title": {{"verdict": "ok", "rewrite": ""}}, "hook_text": {{
                 segs[i]["narration"] = rw
                 segs[i].pop("tts_text", None)
                 changed += 1
+            elif str(it.get("severity") or "").lower() != "unsayable" and _plain_ok(old):
+                # V9.41: a sayable-but-weak line is never cut (demo 4 lost its ending and fell to 17 s)
+                print(f"[TableRead] line {i + 1} weak ({str(it.get('why', ''))[:80]}); no valid rewrite, original kept")
             else:
                 print(f"[TableRead] line {i + 1} flagged ({str(it.get('why', ''))[:90]}); no valid rewrite ({_bad}): \"{rw[:80]}\"")
                 unresolved.append(i)
