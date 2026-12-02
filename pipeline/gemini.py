@@ -374,7 +374,9 @@ def _extract_model_name(url_template: str) -> str:
 # V9.19 model rotation: ONE best-first quality ladder for every call site (full flash models before lite ones).
 MODEL_LADDER = [m.strip() for m in os.environ.get(
     "GEMINI_MODEL_LADDER",
-    "gemini-3-flash-preview,gemini-3.5-flash,gemini-3.8-flash,gemini-3.7-flash,gemini-flash-latest,"
+    "gemini-3-flash-preview,gemini-3.5-flash,gemini-3.6-flash,gemini-3.8-flash,gemini-3.7-flash,gemini-flash-latest,"
+    "gemini-2.5-flash,"  # V9.40: 3.6-flash/2.5-flash exist on our keys with their OWN quota (probed 12-02 17:15: they
+    # answered while 3-flash-preview was spent and 3.7/3.8/latest returned 503); a 404 on a key blocks only that pair
     "gemini-3.5-flash-lite,gemini-3.1-flash-lite,gemini-flash-lite-latest").split(",") if m.strip()]
 FULL_MODELS = [m for m in MODEL_LADDER if "lite" not in m]
 OVERLOAD_COOLDOWN_S = float(os.environ.get("GEMINI_OVERLOAD_COOLDOWN_S", "600"))
