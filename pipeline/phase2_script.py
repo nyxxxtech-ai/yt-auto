@@ -79,7 +79,9 @@ def _plain_ok(line: str) -> bool:
     w = re.findall(r"[A-Za-z']+", line or "")
     if not w:
         return False
-    return sum(map(len, w)) / len(w) <= 5.6 and sum(len(x) >= 8 for x in w) <= 2 and len(w) <= 24
+    # V9.43 recalibrated: legit science lines ("an invisible density boundary carries giant internal swells") average
+    # ~5.7 letters with 3 long words and were being cut; the word-salad reference is 6.15 avg / 4 long words.
+    return sum(map(len, w)) / len(w) <= 5.9 and sum(len(x) >= 8 for x in w) <= 3 and len(w) <= 24
 
 
 def _on_story(new: str, old: str, topic: dict) -> bool:
@@ -1213,6 +1215,7 @@ Return ONLY raw JSON:
         if script.pop("_repeat_repaired", False):  # V9.33: repaired lines were never fact-checked
             script = _final_fact_gate(script, topic, client, max_rounds=2)
         script = _table_read(script, topic, client)  # V9.37: the finished script, read as ONE story
+        script = _repeat_guarantee(script, topic, client)  # V9.43: QC's repeat rule, guaranteed last
         if script.get("fact_gate") in ("fixed", "fail"):
             try:
                 from pipeline.creative_director import add_performance_markup
@@ -1558,6 +1561,63 @@ def _words_to_digits(text: str) -> str:
         tail = " " if m.group(0).endswith((" ", "-")) else ""
         return f"{total + cur}{tail}"
     return _NRUN.sub(conv, text or "")
+
+
+def _repeat_guarantee(script: dict, topic: dict, client) -> dict:
+    """V9.43: the LAST script step re-checks repetition with QC's exact rule (_any_repeat). The internal-waves Short
+    passed judge 91 / story 95 and was then refused by QC ("shared words beneath, deep, roll, waves" between lines 1
+    and 4): a rewrite AFTER repeat repair (table read -> fact gate) re-introduced it, and an hour of rendering was lost.
+    Targeted rewrite that bans the shared words; failing that, the later line is cut with its shot (never the hook)."""
+    for _pass in range(3):
+        segs = script.get("segments") or []
+        hit = next(((i, j, g) for j in range(1, len(segs)) for i in range(j)
+                    for g in [_any_repeat(str(segs[i].get("narration", "")), str(segs[j].get("narration", "")))] if g), None)
+        if not hit:
+            return script
+        i, j, g = hit
+        a, b = str(segs[i].get("narration", "")), str(segs[j].get("narration", ""))
+        banned = sorted({w for w in re.findall(r"[a-z]{4,}", a.lower()) if w not in _JSTOP} &
+                        {w for w in re.findall(r"[a-z]{4,}", b.lower()) if w not in _JSTOP})
+        fixed = False
+        listing = "\n".join(f"{k}. {sg.get('narration', '')}" for k, sg in enumerate(segs))
+        for att in range(2):
+            p = (f"{_spine_block(script)}SCRIPT:\n{listing}\nLine {j} repeats line {i} ({g}). Rewrite ONLY line {j} so it "
+                 f"uses NONE of these words: {', '.join(banned) or '(the repeated phrase)'}, keeps its spine step and "
+                 f"true facts, {max(5, len(b.split()) - 3)}-{len(b.split()) + 3} words, natural spoken English. "
+                 f"{_PLAIN_RULE} Return ONLY JSON: {{\"line\": \"...\"}}")
+            try:
+                o = _robust_json_loads(client.generate_text(p, use_grounding=False, temperature=0.3 + 0.2 * att,
+                                                            max_tokens=2048)) or {}
+                rw = str(o.get("line") or "").strip() if isinstance(o, dict) else ""
+            except Exception as e:
+                print(f"[RepeatGuard] rewrite failed: {e}")
+                rw = ""
+            if rw and _plain_ok(rw) and _on_story(rw, b, topic) and \
+                    not any(_any_repeat(str(segs[k].get("narration", "")), rw) for k in range(len(segs)) if k != j):
+                print(f"[RepeatGuard] line {j + 1} ({g}) -> \"{rw}\"")
+                segs[j]["narration"] = rw
+                segs[j].pop("tts_text", None)
+                fixed = True
+                break
+        if fixed:
+            continue
+        if j > 0 and len(segs) > 4:
+            try:
+                from pipeline import footage_first as _ff
+                _plan = _ff.load()
+                if _plan and not _ff.drop_shot(j):
+                    print(f"[RepeatGuard] line {j + 1} repeats line {i + 1} and its shot cannot be dropped; kept")
+                    return script
+            except Exception:
+                pass
+            print(f"[RepeatGuard] line {j + 1} cut (repeats line {i + 1}: {g}): \"{b}\"")
+            segs.pop(j)
+            if "segment_count" in script:
+                script["segment_count"] = len(segs)
+            continue
+        print(f"[RepeatGuard] line {j + 1} still repeats line {i + 1} ({g}); QC will decide")
+        return script
+    return script
 
 
 def _number_callouts(script: dict) -> dict:
