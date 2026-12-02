@@ -1384,7 +1384,10 @@ Read it aloud as ONE story. Mark a line "fix" ONLY if a real narrator could not 
 - it makes no sense on its own, or does not follow from the line before (the story breaks);
 - it describes scenery or props instead of telling the story ("This hand holds grapes in a vineyard" in a story
   about microwave plasma);
-- it loses the topic.
+- it loses the topic;
+- it breaks the CHAIN: every line must connect to the line before by cause, contrast or consequence (because / but /
+  so / which means) and leave a reason to keep watching; the last line must pay off what line 1 promised.
+  A list of separate facts is a broken chain. A "fix" here repairs the link (often 1-3 words), not the whole line.
 TITLE "fix" if a viewer could not tell what the video is about from it. ON-SCREEN TEXT "fix" if it is not 2-5 plain
 words naming the subject.
 For "fix": a rewrite that keeps the line's true fact and number, still fits what is on screen, word count within +-3,

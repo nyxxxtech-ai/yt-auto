@@ -529,7 +529,8 @@ SUBJECT: "{_subj}"
 NARRATION:
 {_lines}
 Answer strictly. story_score 0-100 = does the narration, read aloud, tell the TOPIC as ONE clear story a viewer
-understands (what happens, and why/how), in natural spoken English? Score <= 50 if it mostly describes scenery or
+understands (what happens, and why/how), in natural spoken English, each line leading into the next (cause,
+contrast, consequence) and the ending paying off the opening? A list of disconnected facts scores <= 60. Score <= 50 if it mostly describes scenery or
 props instead of the topic, if any line is word salad / not sayable, or if the title is nonsense.
 Return JSON only: {{"story_score": 0, "bad_lines": [1], "why": "one sentence"}}"""
                 _payload = {"contents": [{"parts": [{"text": _sp}]}],
