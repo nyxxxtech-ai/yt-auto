@@ -502,16 +502,34 @@ def generate_captions(audio_files: List[str], script: Dict[str, Any], format_typ
                     _cy = 600
                     if _anchor and 440 < _anchor[1] < 860:
                         _cy = 380
+                    # V9.41 motion synced to the voice (the core rule of Vox-style explainers): the card lands as
+                    # the narrator SAYS its number, not 0.25 s into the line
+                    _c0, _c1 = time_offset + 0.25, time_offset + min(duration - 0.15, 2.7)
+                    try:
+                        _num = re.search(r"\d[\d,.]*", str(seg.get("callout")))
+                        _nw = {"1": "one", "2": "two", "3": "three", "4": "four", "5": "five", "6": "six", "7": "seven",
+                               "8": "eight", "9": "nine", "10": "ten", "12": "twelve", "20": "twenty", "100": "hundred",
+                               "1000": "thousand"}
+                        if _num:
+                            _d = _num.group(0).replace(",", "").rstrip(".")
+                            for _w in aligned_words or []:
+                                _t = re.sub(r"[^a-z0-9.]", "", str(_w.get("word", "")).lower())
+                                if _t and (_t.replace(",", "").startswith(_d) or _t == _nw.get(_d, "#")):
+                                    _ts = float(_w["start"])
+                                    if time_offset <= _ts < time_offset + duration - 1.0:
+                                        _c0 = max(time_offset + 0.1, _ts - 0.12)
+                                        _c1 = min(time_offset + duration - 0.15, _c0 + 2.45)
+                                    break
+                    except Exception:
+                        pass
                     ass_events.extend(stat_card_events(
-                        seg.get("callout"), kicker, time_offset + 0.25,
-                        time_offset + min(duration - 0.15, 2.7), look,
+                        seg.get("callout"), kicker, _c0, _c1, look,
                         res=(play_res_x, play_res_y), y=_cy,
                     ))
                     if os.environ.get("DATA_GLYPHS", "1") == "1":  # V9.35: bar / true-scale bars / stopwatch ring
                         try:
                             from pipeline.look_engine import data_glyph_events as _dg
-                            ass_events.extend(_dg(seg.get("callout"), time_offset + 0.25,
-                                                  time_offset + min(duration - 0.15, 2.7), look,
+                            ass_events.extend(_dg(seg.get("callout"), _c0, _c1, look,
                                                   res=(play_res_x, play_res_y), y=_cy))
                         except Exception as _dge:
                             print(f"[Captions] data glyph skipped: {_dge}")
