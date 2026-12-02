@@ -65,6 +65,14 @@ fi
 # WARP guard: daemon health + 6-hourly YouTube canary + automatic identity rotation on bot-check
 # (shares yt_block_state.json and the daily rotation cap with pipeline/yt_moments.py)
 timeout 600 python3 "$FLEET_DIR/warp_guard.py" >/dev/null 2>&1 || true
+# V9.42 zswap: swapped pages stay LZ4-compressed in RAM instead of round-tripping the network block volume
+# (measured during a run: swap-in up to 4.5 MB/s at 43% iowait). Runtime setting -> re-applied after a reboot.
+if [ "$(cat /sys/module/zswap/parameters/enabled 2>/dev/null)" != "Y" ]; then
+  sudo -n modprobe lz4 2>/dev/null
+  echo lz4 | sudo -n tee /sys/module/zswap/parameters/compressor >/dev/null 2>&1
+  echo 25 | sudo -n tee /sys/module/zswap/parameters/max_pool_percent >/dev/null 2>&1
+  echo Y | sudo -n tee /sys/module/zswap/parameters/enabled >/dev/null 2>&1 && log "zswap enabled (lz4, 25%)"
+fi
 # big per-run caches (source videos for moment cuts) are never needed after a run
 for c in "${CHANNELS[@]}"; do rm -rf "$FLEET_DIR/$c/output/yt_src" 2>/dev/null; done
 
