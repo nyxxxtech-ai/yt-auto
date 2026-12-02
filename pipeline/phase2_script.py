@@ -45,6 +45,16 @@ def _plain_ok(line: str) -> bool:
     return sum(map(len, w)) / len(w) <= 5.6 and sum(len(x) >= 8 for x in w) <= 2 and len(w) <= 24
 
 
+def _on_story(new: str, old: str, topic: dict) -> bool:
+    """V9.36: a fact-gate rewrite must stay about the story: name the topic's subject/topic words, or keep 2+ content
+    words of the line it replaces ("Dark fruit drops down metal shoots near blue belts" shares neither)."""
+    cw = lambda t: {w for w in re.findall(r"[a-z]{4,}", (t or "").lower()) if w not in _JSTOP}
+    st = lambda ws: {w[:5] for w in ws}
+    nw = st(cw(new))
+    topic_w = st(cw(f"{topic.get('subject', '')} {topic.get('topic', '')}"))
+    return bool(nw & topic_w) or len(nw & st(cw(old))) >= 2
+
+
 _PLAIN_RULE = ("Talk like a person explaining it to a friend: short common words, one idea, no thesaurus words, "
                "no poetic metaphors (dance, breathe, paints, whisper), keep the line's key number or fact.")
 
@@ -204,6 +214,11 @@ Return ONLY JSON: {{"title": {{"verdict": "ok", "rewrite": ""}}, "hook_text": {{
             except (TypeError, ValueError, AttributeError):
                 continue
             rw = str(item.get("rewrite") or "").strip()
+            if item.get("verdict") == "fix" and rw and 0 <= i < len(segs) and not (
+                    _plain_ok(rw) and _on_story(rw, str(segs[i].get("narration") or ""), topic)):
+                print(f"[FactGate] line {i}: rewrite rejected (not plain speech), re-checking next round: \"{rw[:90]}\"")
+                fixes += 1
+                continue
             if item.get("verdict") == "fix" and rw and 0 <= i < len(segs):
                 print(f"[FactGate] line {i}: {str(item.get('why', ''))[:120]} -> \"{rw}\"")
                 _co = str(segs[i].get("callout") or "")

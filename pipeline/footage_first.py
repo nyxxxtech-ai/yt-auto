@@ -189,6 +189,9 @@ def _storyboard(sheets: list[bytes], topic: dict, subject: str, n: int, titles: 
         "recordings, CGI/animation, frames dominated by text/logos/subtitles, black/blurry frames, intros/outros.\n"
         "score = how strong and clearly-on-subject that shot is as real footage (0-100).\n"
         "shows = what the camera LITERALLY shows (<= 18 words, concrete, no interpretation).\n"
+        "process = true ONLY if this shot shows the topic's phenomenon HAPPENING (the plasma glowing, the spike forming, "
+        "the splash), false if it only shows the subject at rest, a prop, a setting or an ingredient (grapes in a "
+        "vineyard for a microwave-plasma topic = false). At most ONE process=false shot, never shot 1.\n"
         "subject_x / subject_y = centre of the main subject in the tile (0..1).\n"
         "Judge topic_match on the PHENOMENON, not on incidental props: thermite melting through a pot DOES show a "
         "'thermite melts steel' topic even if the topic text names a different object; it must still be the same real "
@@ -210,7 +213,7 @@ def _storyboard(sheets: list[bytes], topic: dict, subject: str, n: int, titles: 
         "spares = up to 6 OTHER strong on-subject tiles (not in shots) that could replace a shot if its clip turns out "
         "bad; same fields.\n"
         'Return JSON (tile = the label id only, e.g. "V1-03" or "V1-S03"): {"feasible": true, "story": "...", "angle": "...", "topic_match": 85, "shots": [{"tile": "V1-03", "shows": "...", "score": 88, '
-        '"subject_x": 0.5, "subject_y": 0.5}], "spares": [{"tile": "V2-05", "shows": "...", "score": 80, '
+        '"process": true, "subject_x": 0.5, "subject_y": 0.5}], "spares": [{"tile": "V2-05", "shows": "...", "score": 80, "process": true, '
         '"subject_x": 0.5, "subject_y": 0.5}]}'
     )
     parts = [{"text": prompt}] + [{"inlineData": {"mimeType": "image/jpeg", "data": base64.b64encode(s).decode()}}
@@ -306,6 +309,30 @@ _SOFT_SUBJ = re.compile(r"\b(steam|vapou?r|clouds?|fog|mist|haze|smoke|aurora|ne
 _HARD_SUBJ = re.compile(r"\b(rocket|shuttle|launch|plane|aircraft|jet|car|truck|train|ship|boat|machine|engine|robot|"
                         r"building|tower|bridge|crane|person|people|man|woman|face|hands?|text|sign)\b", re.I)
 SOFT_KEPT_SOFT_SUBJ = float(os.environ.get("SOFT_DETAIL_KEPT_SOFT_SUBJECT", "0.70"))
+
+
+def _enforce_process(sb: dict) -> dict:
+    """V9.36: the grape-plasma storyboard filled 'shots' with vineyard grapes (subject at rest) and still said
+    topic_match 90; show-tell then rewrote the science into scenery. Keep at most ONE non-process shot (never the
+    hook), drop non-process spares, and call the topic infeasible when < 2 shots show the phenomenon."""
+    shots = [x for x in (sb.get("shots") or []) if isinstance(x, dict)]
+    if not shots or not any("process" in x for x in shots):
+        return sb  # model ignored the field: old behaviour
+    isp = lambda x: x.get("process") is not False and str(x.get("process")).lower() != "false"
+    proc = [x for x in shots if isp(x)]
+    rest = [x for x in shots if not isp(x)]
+    if len(proc) < 2:
+        print(f"[Footage] only {len(proc)} shot(s) show the phenomenon itself ({len(rest)} show the subject at rest / props)"
+              f" -> NOT FEASIBLE")
+        sb["shots"], sb["feasible"] = [], False
+        return sb
+    keep = proc[:1] + rest[:1] + proc[1:]  # hook = a process shot; one context shot right after it
+    if rest:
+        print(f"[Footage] {len(rest)} non-process shot(s); keeping {min(1, len(rest))} as context after the hook, dropping "
+              f"{max(0, len(rest) - 1)}")
+    sb["shots"] = keep
+    sb["spares"] = [x for x in (sb.get("spares") or []) if isinstance(x, dict) and isp(x)]
+    return sb
 
 
 def _soft_subject(shows: str) -> bool:
@@ -576,6 +603,7 @@ def scout(topic: dict, n_shots: int = int(os.environ.get("FOOTAGE_TARGET_SHOTS",
     sb = _storyboard(sheets, topic, subject, n_shots,
                      titles=[f"{v.get('title', '')} [{v.get('width', '?')}x{v.get('height', '?')}]" for v in vids],
                      shot_mode=used_shot_mode)
+    sb = _enforce_process(sb)
     # V9.6 lazy hi-res: fetch full quality ONLY for sources the storyboard picked, before any blur/quality check,
     # fine pass or cut touches their frames. A source whose hi-res fetch fails loses its tiles.
     _picked = {index[_norm_tile(x.get("tile"), index)]["id"] for x in (sb.get("shots") or []) + (sb.get("spares") or [])
