@@ -51,6 +51,9 @@ def all_keyframes(path: str, duration: float, cap: int = 400) -> list[tuple[floa
                 with open(os.path.join(tmpd, f), "rb") as fh:
                     out.append((t, fh.read()))
         out.sort(key=lambda x: x[0])
+        # V9.35: VP9/WebM sources (Wikimedia) can carry 4 keyframes per second; 400 CLIP passes on this CPU took
+        # 99 s for ONE source. ~1.3 keyframes/s is ample for shot boundaries (sub-0.75 s shots are montage anyway).
+        cap = min(cap, max(40, int(duration / 0.75)))
         if len(out) > cap:
             step = len(out) / cap
             out = [out[int(i * step)] for i in range(cap)]

@@ -174,6 +174,8 @@ if [ -e /opt/auto-apply-fleet/apply.lock ] && ! flock -n /opt/auto-apply-fleet/a
 # ── Weekly long video (moved here from cron so it obeys the gate + quota defer) ──
 declare -A LONG_MAP=([1]=yt-auto [2]=yt-auto-ch2 [3]=yt-auto-ch5 [4]=yt-auto-ch3 [5]=yt-auto-ch4)
 long_c="${LONG_MAP[$(date -u +%u)]:-}"; long_mark="$FLEET_DIR/.long_done_$(date -u +%F)"
+_od=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(" ".join(k for k,v in d.items() if str(v).startswith(("dead","missing"))))' "$FLEET_DIR/oauth_health.json" 2>/dev/null)
+[[ -n "$long_c" && " $_od " == *" $long_c "* ]] && long_c=""  # V9.35: no 7 h long render for a channel that cannot upload
 if [ -n "$long_c" ] && [ "$(date -u +%H)" -ge 9 ] && [ ! -f "$long_mark" ]; then
   touch "$long_mark"; find "$FLEET_DIR" -maxdepth 1 -name ".long_done_*" -mtime +10 -delete 2>/dev/null
   flock -u 8; log "dispatch long -> $long_c"
@@ -181,8 +183,23 @@ if [ -n "$long_c" ] && [ "$(date -u +%H)" -ge 9 ] && [ ! -f "$long_mark" ]; then
   log "done long $long_c rc=$?"; exit 0
 fi
 
+# ── V9.35 YouTube login health: Testing-mode refresh tokens die after 7 days, and a dead token used to cost a
+#    1-4 h render that could never upload (run_publish only warns). Probe every 6 h (token refresh, no API quota);
+#    channels whose token is dead are skipped until re-authorised. ──
+OAUTH="$FLEET_DIR/oauth_health.json"
+if [ -f "$FLEET_DIR/oauth_probe.py" ] && { [ ! -f "$OAUTH" ] || [ -n "$(find "$OAUTH" -mmin +360 2>/dev/null)" ]; }; then
+  timeout 120 python3 "$FLEET_DIR/oauth_probe.py" "$OAUTH" >/dev/null 2>&1 || true
+fi
+dead=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(" ".join(k for k,v in d.items() if not k.startswith("_") and str(v).startswith(("dead","missing"))))' "$OAUTH" 2>/dev/null)
+PICK_CHANNELS=()
+for c in "${CHANNELS[@]}"; do [[ " $dead " == *" $c "* ]] || PICK_CHANNELS+=("$c"); done
+if [ -n "$dead" ]; then
+  dmark="$FLEET_DIR/.oauth_dead_logged_$(date -u +%F_%H)"
+  [ -f "$dmark" ] || { log "OAUTH DEAD: $dead - re-authorise (consent screen must be In production); skipping"; touch "$dmark"; find "$FLEET_DIR" -maxdepth 1 -name ".oauth_dead_logged_*" -mmin +180 -delete 2>/dev/null; }
+fi
+
 # ── Pick the channel that has waited longest and is under today's cap ─────────
-pick=$(python3 - "$STATE" "$DAILY_CAP" "${CHANNELS[@]}" <<'PY'
+pick=$(python3 - "$STATE" "$DAILY_CAP" "${PICK_CHANNELS[@]}" <<'PY'
 import json, sys, time, datetime
 path, cap, chans = sys.argv[1], int(sys.argv[2]), sys.argv[3:]
 try: st = json.load(open(path))

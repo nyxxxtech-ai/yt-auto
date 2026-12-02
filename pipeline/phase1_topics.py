@@ -175,6 +175,22 @@ def select_topic(format_type: str) -> dict:
             f"4. Easy to understand: A 12-year-old must instantly grasp why it is surprising. Zero academic jargon."
         )
 
+    # V9.35: the "can it be filmed TODAY" rule depends on the niche. Science/nature/engineering: a recurring thing.
+    # History/business: the story may be in the past, but the SUBJECT on screen must exist and be filmed today.
+    _nk = (os.environ.get("CHANNEL_NICHE") or CHANNEL_NICHE or "").lower()
+    if _nk in ("history", "business"):
+        filmable_rule = (
+            "- V9.35 FILMABLE TODAY: the story may be about the past, but the SUBJECT on screen must be a thing that\n"
+            "  EXISTS NOW and is filmed often (a building, ruin, bridge, ship, artefact, coin, product, factory, port,\n"
+            "  city, landscape, machine). Never a story told only through one past event with no surviving footage\n"
+            "  (a battle, a lost ship, a meeting, a deal): only paintings and movie re-creations exist for it.")
+    else:
+        filmable_rule = (
+            "- V9.34: the subject must be something that HAPPENS AGAIN and is filmed today. Never ONE past event,\n"
+            "  disaster or record (\"the 1958 Lituya Bay mega-tsunami\", \"the Tunguska blast\"): only movie\n"
+            "  re-creations exist. Never an effect no camera sees (a supersonic shockwave inside an avalanche); tell the\n"
+            "  fact through what cameras DO show.")
+
     # ── 3. Build Gemini prompt with airtight channel boundaries ──────────────
     prompt = f"""You are the Lead Curiosity & Topic Discovery Specialist for YouTube Channel: '{niche_name}'.
 Your absolute mandate is to discover INCREDIBLY COOL, UNKNOWN, HIGH-INTRIGUE secrets that ordinary people DEEPLY want to know about.
@@ -228,9 +244,7 @@ Each object must have exactly these fields:
   machine or building, a kitchen/household thing, the sky). A named lab effect, instability or specialty material
   ("Kaye effect", "Saffman-Taylor instability", "magnetorheological fluid") is NOT a subject - almost nobody has filmed
   it. Put the surprising fact on an everyday subject instead ("shampoo poured on a plate can jump back up").
-- V9.34: the subject must be something that HAPPENS AGAIN and is filmed today. Never ONE past event, disaster or
-  record ("the 1958 Lituya Bay mega-tsunami", "the Tunguska blast"): only movie re-creations exist. Never an effect no
-  camera sees (a supersonic shockwave inside an avalanche); tell the fact through what cameras DO show.
+{filmable_rule}
 - NEVER a topic that harms or endangers an animal or a person for show (no freezing/burning/shocking live animals).
 - "common_knowledge": integer 0-100, honest % of adults who ALREADY know the core fact (school-textbook facts like "ice floats because it is less dense", "the moon illusion", "fireworks colors come from metals" score >= 60). Aim for <= 25: a surprising twist on a familiar, filmable thing.
 - "subject": the 1-3 word physical subject the whole video is about (e.g. "mantis shrimp", "ferrofluid", "Bagger 293").

@@ -290,7 +290,22 @@ def _viewer_softness(m: dict, tt: float, cb: str, sx: float = 0.5):
         return None
 
 
-def _shot_ok(m: dict, t: float, win: tuple | None = None, sx: float = 0.5) -> bool:
+# V9.35: naturally soft subjects (steam, cloud, fog, smoke, water, flame) have little fine detail even in native 4K, so
+# the upscale test misread them: crisp native 1440p clouds kept 0.64 and six native steam shots (0.56-0.68) were
+# dropped, killing the topic. Hard-edged subjects (the upscaled shuttle film kept 0.59-0.67) keep the strict bar.
+_SOFT_SUBJ = re.compile(r"\b(steam|vapou?r|clouds?|fog|mist|haze|smoke|aurora|nebula|ocean|sea|waves?|surf|underwater|"
+                        r"waterfall|river|rain|snow|blizzard|flames?|fire|lava|magma|dust|sand|bubbles?|ink|milk|liquid|"
+                        r"jellyfish|coral|plasma|glow|sunset|sunrise|twilight)\b", re.I)
+_HARD_SUBJ = re.compile(r"\b(rocket|shuttle|launch|plane|aircraft|jet|car|truck|train|ship|boat|machine|engine|robot|"
+                        r"building|tower|bridge|crane|person|people|man|woman|face|hands?|text|sign)\b", re.I)
+SOFT_KEPT_SOFT_SUBJ = float(os.environ.get("SOFT_DETAIL_KEPT_SOFT_SUBJECT", "0.70"))
+
+
+def _soft_subject(shows: str) -> bool:
+    return bool(shows) and bool(_SOFT_SUBJ.search(shows)) and not _HARD_SUBJ.search(shows)
+
+
+def _shot_ok(m: dict, t: float, win: tuple | None = None, sx: float = 0.5, shows: str = "") -> bool:
     """Local check on the real frames of the shot (t+0.6, t+2.4): blur/black/flat only. With a known scene-true
     window (V9 shot index) the frames come from inside it and the montage scan is unnecessary."""
     try:
@@ -312,7 +327,8 @@ def _shot_ok(m: dict, t: float, win: tuple | None = None, sx: float = 0.5) -> bo
             print(f"[Footage] shot @{t:.1f}s dropped: {why}")
             return False
         _sv = _viewer_softness(m, pts[0], _cb, sx)
-        if _sv and _sv[1] >= SOFT_KEPT and _sv[0] < SOFT_LAP:
+        _kept_max = SOFT_KEPT_SOFT_SUBJ if _soft_subject(shows) else SOFT_KEPT
+        if _sv and _sv[1] >= _kept_max and _sv[0] < SOFT_LAP:
             print(f"[Footage] shot @{t:.1f}s dropped: soft/upscaled in the viewer's crop "
                   f"(edge {_sv[0]:.2f}, detail kept {_sv[1]:.2f}) - would read as blurry/pixelated")
             return False
@@ -603,7 +619,8 @@ def scout(topic: dict, n_shots: int = int(os.environ.get("FOOTAGE_TARGET_SHOTS",
             print(f"[Footage] shot {tile} skipped: looks like a shot already chosen (judge would flag a duplicate)")
             continue
         if not _shot_ok(metas[vid], index[tile]["t"], _win(index[tile]),
-                        float(sh.get("subject_x") if sh.get("subject_x") is not None else 0.5)):
+                        float(sh.get("subject_x") if sh.get("subject_x") is not None else 0.5),
+                        shows=str(sh.get("shows") or "")):
             continue
         per[vid] = per.get(vid, 0) + 1
         shots.append({"id": vid, "t": index[tile]["t"], "tile": tile, "score": sc,
@@ -625,7 +642,8 @@ def scout(topic: dict, n_shots: int = int(os.environ.get("FOOTAGE_TARGET_SHOTS",
         if _too_similar(index[tile].get("thumb"), [index[x["tile"]].get("thumb") for x in shots + spares]):
             continue
         if vid not in metas or not _shot_ok(metas[vid], index[tile]["t"], _win(index[tile]),
-                                            float(sh.get("subject_x") if sh.get("subject_x") is not None else 0.5)):
+                                            float(sh.get("subject_x") if sh.get("subject_x") is not None else 0.5),
+                                            shows=str(sh.get("shows") or "")):
             continue
         spares.append({"id": vid, "t": index[tile]["t"], "tile": tile, "score": sc,
                        "why": re.sub(r"\s+", " ", str(sh.get("shows") or "")).strip()[:160],
