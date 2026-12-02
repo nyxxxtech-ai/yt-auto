@@ -224,6 +224,10 @@ Each object must have exactly these fields:
 - TOPIC LEVEL (V9.22): the topic is a surprising, TRUE fact about a subject that thousands of people have filmed
   (thermite, lightning, a hummingbird, a sinkhole). Never pin it to ONE specific staged setup the footage must match
   ("thermite through an ENGINE BLOCK", "a goldfish frozen in a LAB"): name the phenomenon, not one experiment.
+- SUBJECT = something ordinary viewers have SEEN filmed many times (an animal, a plant, weather, a place, a famous
+  machine or building, a kitchen/household thing, the sky). A named lab effect, instability or specialty material
+  ("Kaye effect", "Saffman-Taylor instability", "magnetorheological fluid") is NOT a subject - almost nobody has filmed
+  it. Put the surprising fact on an everyday subject instead ("shampoo poured on a plate can jump back up").
 - NEVER a topic that harms or endangers an animal or a person for show (no freezing/burning/shocking live animals).
 - "common_knowledge": integer 0-100, honest % of adults who ALREADY know the core fact (school-textbook facts like "ice floats because it is less dense", "the moon illusion", "fireworks colors come from metals" score >= 60). Aim for <= 25: a surprising twist on a familiar, filmable thing.
 - "subject": the 1-3 word physical subject the whole video is about (e.g. "mantis shrimp", "ferrofluid", "Bagger 293").

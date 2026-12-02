@@ -82,6 +82,7 @@ def _gather(topic: dict, subject: str, t0: float) -> list[dict]:
         ranked.append((sc, r))
     ranked.sort(key=lambda x: -x[0])
     print(f"[Footage] {len(found)} CC results, {len(ranked)} on-subject: " + "; ".join(r["title"][:40] for _, r in ranked[:4]))
+    topic["_yt_on_subject"] = len(ranked) if yt_ok else None
     vids: list[dict] = []
     for _, r in ranked[:6]:
         if len(vids) >= 3 or time.monotonic() - t0 > 420 or ym.yt_blocked():
@@ -103,6 +104,16 @@ def _gather(topic: dict, subject: str, t0: float) -> list[dict]:
                    (names & ym._stems(f"{c['title']} {' '.join(map(str, c.get('tags') or []))}")
                     or (c.get("source") == "Wikimedia Commons" and lad["commons_cats"]))]
             print(f"[Footage] open-licence candidates: {len(alt)} ({', '.join(sorted({c.get('source', '?') for c in alt}))})")
+            # V9.32 thin-footage fail-fast (12-02: Kaye effect 1 on-subject CC video, Saffman-Taylor 0 -> 3-11 min
+            # each before the storyboard said no). Only when YouTube search actually ran.
+            _yon = topic.get("_yt_on_subject")
+            if _yon is not None and _yon < int(os.environ.get("THIN_YT_MIN", "3")) and \
+                    len(alt) < int(os.environ.get("THIN_OPEN_MIN", "8")):
+                print(f"[Footage] NOT FEASIBLE (thin footage): {_yon} on-subject CC videos, {len(alt)} open-licence "
+                      f"candidates for '{subject}'. Rejecting before any download.")
+                for v in vids:
+                    v["_thin"] = True
+                return []
             for c in osrc.prescreen(alt, [subject, f"{subject} close up"], [], keep=8):
                 # short single-shot stock clips (Pexels/Pixabay) are cheap to index: up to 2 beyond the usual 4
                 _stock = c.get("source") in ("Pexels", "Pixabay")
