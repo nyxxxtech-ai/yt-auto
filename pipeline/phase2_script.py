@@ -35,6 +35,20 @@ SLOP_RE = re.compile(
 _QUESTION_END = re.compile(r"(?:^|[,;]\s*(?:but|so|and)?\s*)(?:what|why|how|who|where|which)\b[^.?!]*\.$", re.I)
 
 
+def _plain_ok(line: str) -> bool:
+    """V9.33: spoken lines must sound like a person talking. Rewrites drifted into thesaurus prose ("Constant impacts
+    prevent that sluggish crimson pulse ... density remains sufficient", avg word 6.2 letters, 4 long words) while
+    good lines sit at 4.2-4.8. Reject a rewrite that is wordy."""
+    w = re.findall(r"[A-Za-z']+", line or "")
+    if not w:
+        return False
+    return sum(map(len, w)) / len(w) <= 5.6 and sum(len(x) >= 8 for x in w) <= 2 and len(w) <= 24
+
+
+_PLAIN_RULE = ("Talk like a person explaining it to a friend: short common words, one idea, no thesaurus words, "
+               "no poetic metaphors (dance, breathe, paints, whisper), keep the line's key number or fact.")
+
+
 def _slop_pass(script: dict, client) -> dict:
     """V7.5.3: code-side slop filter; one low-temperature rewrite per offending line."""
     for seg in script.get("segments") or []:
@@ -53,7 +67,7 @@ def _slop_pass(script: dict, client) -> dict:
                  'Return ONLY JSON: {"line": "..."}')
             out = _robust_json_loads(client.generate_text(p, use_grounding=False, temperature=0.3, max_tokens=2048)) or {}
             new = str(out.get("line") or "").strip() if isinstance(out, dict) else ""
-            if new and not SLOP_RE.search(new) and 0.6 <= len(new.split()) / max(1, len(narr.split())) <= 1.5:
+            if new and not SLOP_RE.search(new) and _plain_ok(new) and 0.6 <= len(new.split()) / max(1, len(narr.split())) <= 1.5:
                 print(f"[SlopFilter] '{hit.group(0)}': \"{narr}\" -> \"{new}\"")
                 seg["narration"] = new
                 seg.pop("tts_text", None)
@@ -121,16 +135,17 @@ def _repeat_repair(script: dict, client) -> dict:
                 try:
                     p = (f"This YouTube Short repeats itself between lines {i} and {j} ({g}).\nSCRIPT:\n{story}\n"
                          f"Rewrite ONLY line {j} so it adds a NEW true detail instead of repeating, uses different content words from every other line, keeps its job and the same "
-                         f"visible subject, flows from line {j - 1}, same length (+-2 words), plain words, no hype.\n"
+                         f"visible subject, flows from line {j - 1}, same length (+-2 words), no hype. {_PLAIN_RULE}\n"
                          'Return ONLY JSON: {"line": "..."}')
                     out = _robust_json_loads(client.generate_text(p, use_grounding=False, temperature=0.3 + 0.3 * _att, max_tokens=2048)) or {}
                     new = str(out.get("line") or "").strip() if isinstance(out, dict) else ""
                     if new and not any(_any_repeat(str(segs[k].get("narration", "")), new) for k in range(len(segs)) if k != j) \
-                            and not SLOP_RE.search(new) \
+                            and not SLOP_RE.search(new) and _plain_ok(new) \
                             and 0.6 <= len(new.split()) / max(1, len(narr.split())) <= 1.5:
                         print(f"[RepeatRepair] '{g}': \"{narr}\" -> \"{new}\"")
                         segs[j]["narration"] = new
                         segs[j].pop("tts_text", None)
+                        script["_repeat_repaired"] = True
                         break
                 except Exception as e:
                     print(f"[RepeatRepair] skipped: {e}")
@@ -1138,6 +1153,8 @@ Return ONLY raw JSON:
         if script.get("fact_gate") in ("fixed", "fail"):
             script = _slop_pass(script, client)
         script = _repeat_repair(script, client)  # V8.6: always; any rewrite (gate, slop, director) can echo a line
+        if script.pop("_repeat_repaired", False):  # V9.33: repaired lines were never fact-checked
+            script = _final_fact_gate(script, topic, client, max_rounds=2)
         if script.get("fact_gate") in ("fixed", "fail"):
             try:
                 from pipeline.creative_director import add_performance_markup
@@ -1259,7 +1276,9 @@ A viewer must SEE what they HEAR. For each pair mark "fix" when the line names a
 animal or action that the shot does NOT show (e.g. "city streets" over a cave interior), or points at something
 ("this", "here", "watch") that is not on screen. Explaining an invisible cause is fine when the line ALSO names what
 is visible. Lines that match stay "ok". For "fix": rewrite so it refers to what the shot shows, keeping the line's
-true fact and its job in the story; word count -2 to +2; plain words; no hype; never invent facts or numbers.
+true fact and its job in the story; word count -2 to +2; no hype; never invent facts or numbers. {_PLAIN_RULE}
+Line 0 is the HOOK: a fix must keep its question or surprising claim and only swap the wrong visible noun; never turn
+it into scene description ("Watch the sky shimmer...") and never start it with Watch/Look/See.
 {listing}
 Return ONLY JSON: {{"lines": [{{"i": 0, "verdict": "ok", "why": "", "rewrite": ""}}]}}"""
     v = _gen_json_retry(client, p, grounding=False, temperature=0.1)
@@ -1275,7 +1294,11 @@ Return ONLY JSON: {{"lines": [{{"i": 0, "verdict": "ok", "why": "", "rewrite": "
         rw = str(it.get("rewrite") or "").strip()
         if it.get("verdict") == "fix" and rw and 0 <= i < n:
             old = str(segs[i].get("narration") or "")
-            if abs(len(rw.split()) - len(old.split())) > 4:
+            if abs(len(rw.split()) - len(old.split())) > 4 or not _plain_ok(rw):
+                continue
+            if i == 0 and (re.match(r"\s*(watch|look|see|behold)\b", rw, re.I) or
+                           ("?" in old and "?" not in rw)):
+                print(f"[ShowTell] line 1 rewrite would flatten the hook; kept: \"{old}\"")
                 continue
             print(f"[ShowTell] line {i + 1}: {str(it.get('why', ''))[:100]} -> \"{rw}\"")
             segs[i]["narration"] = rw
