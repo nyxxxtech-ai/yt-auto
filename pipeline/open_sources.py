@@ -559,7 +559,7 @@ def pixabay_videos(q: str, n: int = 4) -> list[dict]:
     if not key or not q:
         return []
     try:
-        r = _S.get("https://pixabay.com/api/videos/", params={"key": key, "q": q[:90], "per_page": max(10, n * 3),
+        r = _S.get("https://pixabay.com/api/videos/", params={"key": key, "q": q[:90], "per_page": max(10, n * 3), "video_type": "film",
                                                                "safesearch": "true", "order": "popular"}, timeout=20)
         hits = r.json().get("hits", []) if r.status_code == 200 else []
     except Exception:

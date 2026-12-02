@@ -658,7 +658,7 @@ def _pixabay_candidates(query: str, n: int = 4) -> list[dict]:
                 "per_page": min(50, max(n * 4, 15)),
                 "order": "popular",
                 "safesearch": "true",
-                "video_type": "all",
+                "video_type": "film",  # V9.21: real footage only (Pixabay "animation" = CGI the judge rejects)
             },
             timeout=25,
         )
