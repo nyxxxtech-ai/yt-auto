@@ -227,6 +227,10 @@ def main():
             script = phase2.generate_script(topic, args.format)
             with open(script_json_path, "w") as f:
                 json.dump(script, f, indent=2)
+            if script.get("story_gate") == "fail":  # V9.45: minutes lost, not a full render
+                print("[Judge AI] Quality gate FAILED (script cannot tell the topic's story; stopped before render). "
+                      "Refusing low-quality publish.")
+                sys.exit(1)
             try:
                 from pipeline import footage_first
                 footage_first.commit(script)

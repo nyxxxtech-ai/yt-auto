@@ -211,6 +211,40 @@ _CGI_TITLE_RE = re.compile(r"\b(animation|animated|3d|render(ed|ing)?|cgi|abstra
                            r"motion graphics?|visuali[sz]er|particles?|hologram|screensaver|cartoon|generated|simulation|simulated)\b", re.I)
 
 
+def story_audit(title: str, topic_txt: str, subj: str, idea: str, spine: str, lines: list) -> dict | None:
+    """V9.45 the ONE story test, shared by the judge (final cut) and phase 2 (before TTS/footage), so a script that
+    will fail review is fixed in minutes instead of after a full render (octopus run: 78 min -> story 45 -> lost)."""
+    _lines = "\n".join(f"{k + 1}. {ln}" for k, ln in enumerate(lines))
+    _sp = f"""You review the narration of a documentary YouTube Short before it is published.
+TITLE: "{title}"
+TOPIC: "{topic_txt or title}"
+SUBJECT: "{subj}"
+CORE IDEA IT MUST CONVEY: "{idea or 'the topic'}"
+IDEA STEPS (in order): {spine or 'n/a'}
+NARRATION:
+{_lines}
+Answer strictly. A viewer who hears it ONCE must be able to explain the CORE IDEA in their own words; a missing or
+garbled idea step scores <= 55. story_score 0-100 = does the narration, read aloud, tell the TOPIC as ONE clear story a viewer
+understands (what happens, and why/how), in natural spoken English, each line leading into the next (cause,
+contrast, consequence) and the ending paying off the opening? A list of disconnected facts scores <= 60. Score <= 50 if it mostly describes scenery or
+props instead of the topic, if any line is word salad / not sayable, or if the title is nonsense.
+Return JSON only: {{"story_score": 0, "bad_lines": [1], "why": "one sentence"}}"""
+    payload = {"contents": [{"parts": [{"text": _sp}]}],
+               "generationConfig": {"temperature": 0.1, "responseMimeType": "application/json"}}
+    from pipeline.gemini import rotate_models as _rm2, FULL_MODELS as _FM2
+    for _m in [m for m in _rm2([GEMINI_FLASH]) if m in _FM2 or os.environ.get("JUDGE_FULL_ONLY", "1") != "1"]:
+        try:
+            _r = _post_with_rotation(f"{GEMINI_API_BASE}/models/{_m}:generateContent?key={{key}}", payload, timeout=60)
+            if _r is not None and _r.status_code == 200:
+                _raw = _r.json().get("candidates", [{}])[0].get("content", {}).get("parts", [{}])[0].get("text", "")
+                v = json.loads(_clean_json_output(_raw))
+                if isinstance(v, dict):
+                    return v
+        except Exception:
+            continue
+    return None
+
+
 def _real_footage_backstop(report: dict) -> dict:
     """V7 deterministic guard: the LLM judge passed an all-CGI plasma video at 92. Real filmed
     footage is the channel's promise, so >=2 segments sourced from CGI/animation stock force a
@@ -523,34 +557,8 @@ Return JSON ONLY:
                     _subj = str(_pl.get("subject") or "")
                 except Exception:
                     pass
-                _lines = "\n".join(f"{k + 1}. {str(sg.get('narration', ''))}" for k, sg in enumerate(segments))
-                _sp = f"""You review the narration of a documentary YouTube Short before it is published.
-TITLE: "{title}"
-TOPIC: "{_topic_txt or title}"
-SUBJECT: "{_subj}"
-CORE IDEA IT MUST CONVEY: "{_idea or 'the topic'}"
-IDEA STEPS (in order): {_spine or 'n/a'}
-NARRATION:
-{_lines}
-Answer strictly. A viewer who hears it ONCE must be able to explain the CORE IDEA in their own words; a missing or
-garbled idea step scores <= 55. story_score 0-100 = does the narration, read aloud, tell the TOPIC as ONE clear story a viewer
-understands (what happens, and why/how), in natural spoken English, each line leading into the next (cause,
-contrast, consequence) and the ending paying off the opening? A list of disconnected facts scores <= 60. Score <= 50 if it mostly describes scenery or
-props instead of the topic, if any line is word salad / not sayable, or if the title is nonsense.
-Return JSON only: {{"story_score": 0, "bad_lines": [1], "why": "one sentence"}}"""
-                _payload = {"contents": [{"parts": [{"text": _sp}]}],
-                            "generationConfig": {"temperature": 0.1, "responseMimeType": "application/json"}}
-                from pipeline.gemini import rotate_models as _rm2, FULL_MODELS as _FM2
-                _sv = None
-                for _m in [m for m in _rm2([GEMINI_FLASH]) if m in _FM2 or os.environ.get("JUDGE_FULL_ONLY", "1") != "1"]:
-                    try:
-                        _r = _post_with_rotation(f"{self.base_url}/models/{_m}:generateContent?key={{key}}", _payload, timeout=60)
-                        if _r is not None and _r.status_code == 200:
-                            _raw = _r.json().get("candidates", [{}])[0].get("content", {}).get("parts", [{}])[0].get("text", "")
-                            _sv = json.loads(_clean_json_output(_raw))
-                            break
-                    except Exception:
-                        continue
+                _sv = story_audit(title, _topic_txt or title, _subj, _idea, _spine,
+                                  [str(sg.get("narration", "")) for sg in segments])
                 if isinstance(_sv, dict):
                     _ss = int(_sv.get("story_score") or 0)
                     story_note = f"story {_ss}/100: {str(_sv.get('why', ''))[:160]}"

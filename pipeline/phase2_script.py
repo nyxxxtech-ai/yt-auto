@@ -54,6 +54,7 @@ def _ensure_spine(script: dict, topic: dict, client) -> dict:
     """Writer skipped idea/spine -> derive them once (grounded) from the topic and draft before any rewriter runs."""
     if str(script.get("idea") or "").strip() and script.get("spine"):
         script["spine"] = [str(x) for x in script["spine"]][:5]
+        topic["_idea_text"] = f"{script['idea']} {' '.join(script['spine'])}"  # mechanism words count as on-story
         print(f"[Spine] idea: {script['idea'][:140]}")
         return script
     lines = "\n".join(f"{i}. {sg.get('narration', '')}" for i, sg in enumerate(script.get("segments") or []))
@@ -66,6 +67,7 @@ def _ensure_spine(script: dict, topic: dict, client) -> dict:
         if isinstance(v, dict) and str(v.get("idea") or "").strip():
             script["idea"] = str(v["idea"]).strip()[:300]
             script["spine"] = [str(x).strip()[:160] for x in (v.get("spine") or []) if str(x).strip()][:5]
+            topic["_idea_text"] = f"{script['idea']} {' '.join(script['spine'])}"
             print(f"[Spine] derived idea: {script['idea'][:140]}")
     except Exception as e:
         print(f"[Spine] unavailable: {e}")
@@ -90,7 +92,7 @@ def _on_story(new: str, old: str, topic: dict) -> bool:
     cw = lambda t: {w for w in re.findall(r"[a-z]{4,}", (t or "").lower()) if w not in _JSTOP}
     st = lambda ws: {w[:5] for w in ws}
     nw = st(cw(new))
-    topic_w = st(cw(f"{topic.get('subject', '')} {topic.get('topic', '')}"))
+    topic_w = st(cw(f"{topic.get('subject', '')} {topic.get('topic', '')} {topic.get('_idea_text', '')}"))  # V9.45 +spine
     return bool(nw & topic_w) or len(nw & st(cw(old))) >= 2
 
 
@@ -1216,6 +1218,7 @@ Return ONLY raw JSON:
             script = _final_fact_gate(script, topic, client, max_rounds=2)
         script = _table_read(script, topic, client)  # V9.37: the finished script, read as ONE story
         script = _repeat_guarantee(script, topic, client)  # V9.43: QC's repeat rule, guaranteed last
+        script = _story_gate(script, topic, client)  # V9.45: the judge's story test BEFORE any render work
         if script.get("fact_gate") in ("fixed", "fail"):
             try:
                 from pipeline.creative_director import add_performance_markup
@@ -1617,6 +1620,93 @@ def _repeat_guarantee(script: dict, topic: dict, client) -> dict:
             continue
         print(f"[RepeatGuard] line {j + 1} still repeats line {i + 1} ({g}); QC will decide")
         return script
+    return script
+
+
+def _story_gate(script: dict, topic: dict, client) -> dict:
+    """V9.45 the judge's OWN story test (pipeline.judge.story_audit) before any TTS/footage/render work. The octopus
+    run passed the table read ("one clear story"), rendered for 78 min, then the judge's story audit scored it 45
+    and the hour was lost. Needs a margin over the judge bar; weak -> whole-narration repair from the reviewer's
+    words (same shots, word ranges, spine), fact gate + repeat guard, re-test. Still weak -> story_gate=fail."""
+    if os.environ.get("PRE_STORY_GATE", "1") != "1":
+        return script
+    try:
+        from pipeline.judge import story_audit
+    except Exception as e:
+        print(f"[StoryGate] unavailable: {e}")
+        return script
+    try:
+        from pipeline import footage_first as _ff
+        plan = _ff.load() or {}
+    except Exception:
+        _ff, plan = None, {}
+    shots = plan.get("shots") or []
+    need = int(os.environ.get("PRE_STORY_MIN", "65"))
+    try:
+        from pipeline.creative_director import YESNO_RE as _yn
+    except Exception:
+        _yn = None
+    _best = None
+    for att in range(3):
+        segs = script.get("segments") or []
+        spine = " -> ".join(str(x) for x in (script.get("spine") or [])[:5])
+        v = story_audit(str(script.get("title") or ""), str(topic.get("topic") or ""), str(plan.get("subject") or ""),
+                        str(script.get("idea") or ""), spine, [str(sg.get("narration") or "") for sg in segs])
+        if not isinstance(v, dict):
+            print("[StoryGate] audit unavailable; continuing (the judge still tests the final cut)")
+            return script
+        sc, why, bad = int(v.get("story_score") or 0), str(v.get("why") or "")[:200], v.get("bad_lines") or []
+        print(f"[StoryGate] test {att + 1}: story {sc}/100 (need {need}) - {why} (weak lines {bad})")
+        if sc >= need:
+            script["story_gate"] = "pass"
+            return script
+        import copy as _copy
+        if _best is None or sc > _best[0]:
+            _best = (sc, _copy.deepcopy(script.get("segments") or []), why, bad)
+        elif _best[0] > sc:  # a repair made it worse (octopus: 'uses touch' invented) -> repair the best version
+            print(f"[StoryGate] repair lowered the score ({_best[0]} -> {sc}); continuing from the best version")
+            script["segments"] = _copy.deepcopy(_best[1])
+            segs, sc, why, bad = script["segments"], _best[0], _best[2], _best[3]
+        if att == 2:
+            break
+        rows = []
+        for i, sg in enumerate(segs):
+            wb = _ff.word_budget(shots[i]) if (_ff and i < len(shots)) else None
+            rng = f"{max(6, wb - 4)}-{wb} words" if wb else f"{max(6, len(str(sg.get('narration', '')).split()) - 3)}-{len(str(sg.get('narration', '')).split()) + 3} words"
+            show = f" | on screen: {shots[i].get('shows', '')}" if i < len(shots) else ""
+            rows.append(f"{i}. ({rng}{show}) {sg.get('narration', '')}")
+        p = (f"{_spine_block(script)}TOPIC: {topic.get('topic', '')}\nCURRENT NARRATION (one line per shot):\n" + "\n".join(rows)
+             + f"\nA strict reviewer scored it {sc}/100: \"{why}\" (weakest lines: {bad}).\n"
+             f"Rewrite the narration so a viewer who hears it ONCE can explain the CORE IDEA. Keep EXACTLY {len(segs)} lines; "
+             "line i is still spoken over its shot and stays in its word range; say every spine step in order, in plain "
+             "words (name the real mechanism, e.g. the actual organ, force or material); each line leads into the next by "
+             "cause, contrast or consequence; the last line pays off line 1; line 0 stays a surprising true statement "
+             "(never a yes/no question). Keep the true facts and numbers; invent nothing. " + _PLAIN_RULE
+             + ' Return ONLY JSON: {"lines": ["...", "..."]}')
+        out = _gen_json_retry(client, p, grounding=False, temperature=0.4)
+        new = out.get("lines") if isinstance(out, dict) else None
+        if not (isinstance(new, list) and len(new) == len(segs)):
+            print("[StoryGate] repair reply unusable; retesting as is")
+            continue
+        changed = 0
+        for i, rw in enumerate(new):
+            rw, old = str(rw or "").strip(), str(segs[i].get("narration") or "")
+            if not rw or rw == old or not _plain_ok(rw) or not _on_story(rw, old, topic):
+                continue
+            if i == 0 and _yn is not None and _yn.search(rw):
+                continue
+            segs[i]["narration"] = rw
+            segs[i].pop("tts_text", None)
+            changed += 1
+        print(f"[StoryGate] repair {att + 1}: {changed}/{len(segs)} line(s) rewritten")
+        if changed:
+            script = _final_fact_gate(script, topic, client, max_rounds=2)
+            script = _repeat_guarantee(script, topic, client)
+    if _best is not None:
+        import copy as _copy
+        script["segments"] = _copy.deepcopy(_best[1])
+    script["story_gate"] = "fail"
+    print("[StoryGate] FAILED: the script still cannot tell the topic's story; stopping before TTS/footage/render")
     return script
 
 

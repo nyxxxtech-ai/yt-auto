@@ -522,10 +522,12 @@ def _post_with_rotation(
                 elif resp.status_code == 404:
                     notfound_count += 1
                     print(f"[GeminiClient] Model not enabled on key slot {slot} (404). Rotating key without sleep...")
-                    if model_name:
-                        _shared_pool.mark_model_unavailable(key, model_name, 3600.0)
+                    if model_name:  # V9.45: not enabled on this key's project - that does not change within a day
+                        _shared_pool.mark_model_unavailable(key, model_name, 86400.0)
                     _shared_pool._idx = (_shared_pool._keys.index(key) + 1) % len(_shared_pool._keys)
-                    if notfound_count >= 3:
+                    # V9.45: try EVERY key (a 404 is instant). gemini-2.5-flash answers on some keys only; giving up
+                    # after 3 404s skipped the keys that work while every other model was 503/429.
+                    if notfound_count >= len(_shared_pool._keys):
                         raise RuntimeError(f"Model returned 404 across {notfound_count} key slots; failing over to next model")
                     break
                 else:
