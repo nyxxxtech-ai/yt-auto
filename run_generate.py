@@ -2,6 +2,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import sys
 import traceback
 import subprocess
@@ -413,6 +414,28 @@ def main():
             if not failed_segs:
                 print(f"[Judge AI] Video rejected or score {score} < 85 with no specific failed segments. Flagging all segments for repair.")
                 failed_segs = list(range(len(script["segments"])))
+            # V9.30 best-of repair: a repair may never leave the video worse (space-jellyfish run went 77 -> 70 -> 67).
+            # Snapshot the best-scoring b-roll set; a lower score restores it and repairs from there.
+            try:
+                import glob as _gl
+                _bdir = "output/_best_broll"
+                if not hasattr(main, "_best"):
+                    main._best = {"score": -1, "failed": []}
+                if score > main._best["score"]:
+                    shutil.rmtree(_bdir, ignore_errors=True)
+                    os.makedirs(_bdir, exist_ok=True)
+                    for _f in _gl.glob("output/broll_[0-9]*.mp4") + _gl.glob("output/broll_[0-9]*_*.json"):
+                        if re.fullmatch(r"output/broll_\d+(\.mp4|_(credit|winner|source)\.json)", _f):
+                            shutil.copy2(_f, _bdir)
+                    main._best = {"score": score, "failed": list(failed_segs)}
+                elif score < main._best["score"] and os.path.isdir(_bdir):
+                    for _f in os.listdir(_bdir):
+                        shutil.copy2(os.path.join(_bdir, _f), os.path.join("output", _f))
+                    print(f"[Judge AI] repair scored {score} < best {main._best['score']}: restored the best b-roll set; "
+                          f"repairing its failed segments {main._best['failed']} instead")
+                    failed_segs = list(main._best["failed"])
+            except Exception as _be:
+                print(f"[Judge AI] best-of snapshot skipped: {_be}")
                 
             if attempt == max_attempts:
                 print(f"\n[Judge AI] Review loop reached max attempts ({max_attempts}). Invoking advanced Surgical Action & Re-edition Engine...")

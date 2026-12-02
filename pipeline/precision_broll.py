@@ -181,6 +181,14 @@ def _finalize(pb, cand: dict, segment_index, out_path, w, h, duration, channel, 
         pass
     ok = os.path.exists(out_path) and os.path.getsize(out_path) > 10_000
     if ok:
+        try:  # V9.30: a replacement that looks like another segment is a repeat (judge: "visual duplicate")
+            from pipeline import yt_moments as _ymd
+            if _ymd.looks_duplicate(out_path, segment_index):
+                print(f"[Precision] Segment {segment_index}: {cand.get('source')} clip looks like another segment; next")
+                os.remove(out_path)
+                return False
+        except Exception:
+            pass
         print(f"[Precision] Segment {segment_index}: {label} {cand.get('source')} '{cand.get('title', '')[:50]}' vscore={cand.get('_vscore')}")
     return ok
 
