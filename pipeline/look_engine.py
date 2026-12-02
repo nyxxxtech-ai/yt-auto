@@ -273,6 +273,107 @@ def stat_card_events(text: str, kicker: str, t0: float, t1: float, look: dict,
     return ev
 
 
+# ── V9.35 data glyphs: a thin, true-to-scale graphic under the count-up number. Only for units where a shape
+#    MEANS something (editorial data-viz, not decoration): a percent fills a bar, "N x" compares a 1x sliver with an
+#    N x bar at true scale, a time span sweeps a stopwatch ring. Everything else keeps the plain card. ──
+_PCT_RE = re.compile(r"(?<![\d.])(\d{1,3}(?:\.\d+)?)\s*(?:%|PERCENT\b)", re.I)
+_MULT_RE = re.compile(r"(?<![\d.])(\d[\d,]*(?:\.\d+)?)\s*(?:X|×|TIMES)(?![A-Z])", re.I)
+_TIME_RE = re.compile(r"(?<![\d.])(\d[\d,]*(?:\.\d+)?)\s*(?:SEC|SECS|SECOND|SECONDS|MIN|MINS|MINUTE|MINUTES|HOURS?|HRS?|"
+                      r"DAYS?|WEEKS?|MONTHS?|YEARS?|YRS?)\b", re.I)
+
+
+def data_glyph_kind(text: str):
+    """('pct', v) | ('mult', v) | ('time', v) | None for a stat-card text."""
+    t = str(text or "")
+    for kind, rx in (("pct", _PCT_RE), ("mult", _MULT_RE), ("time", _TIME_RE)):
+        m = rx.search(t)
+        if m:
+            try:
+                v = float(m.group(1).replace(",", ""))
+            except ValueError:
+                continue
+            if kind == "pct" and not (0 < v <= 100):
+                continue
+            if kind == "mult" and not (1.5 <= v <= 1e7):
+                continue
+            if kind == "time" and v <= 0:
+                continue
+            return kind, v
+    return None
+
+
+def _ring_path(cx: float, cy: float, r_out: float, r_in: float, frac: float, n: int = 64) -> str:
+    """Closed annulus sector from 12 o'clock clockwise, as an ASS drawing (absolute coords)."""
+    import math
+    frac = max(0.0, min(1.0, frac))
+    k = max(2, int(round(n * frac)) + 1)
+    a0 = -math.pi / 2
+    outer = [(cx + r_out * math.cos(a0 + 2 * math.pi * frac * i / (k - 1)),
+              cy + r_out * math.sin(a0 + 2 * math.pi * frac * i / (k - 1))) for i in range(k)]
+    inner = [(cx + r_in * math.cos(a0 + 2 * math.pi * frac * i / (k - 1)),
+              cy + r_in * math.sin(a0 + 2 * math.pi * frac * i / (k - 1))) for i in reversed(range(k))]
+    pts = outer + inner
+    return "m " + f"{pts[0][0]:.1f} {pts[0][1]:.1f} l " + " ".join(f"{x:.1f} {y:.1f}" for x, y in pts[1:])
+
+
+def data_glyph_events(text: str, t0: float, t1: float, look: dict, res=(1080, 1920), y: int = 560) -> list[str]:
+    """Supporting graphic for stat_card_events(text, t0, t1, ..., y): same timing and easing as its count-up
+    (starts t0+0.12, runs count_s, exits with the card), drawn in the free band just below the number."""
+    kind = data_glyph_kind(text)
+    if not kind or t1 - t0 < 1.2:
+        return []
+    kind, v = kind
+    p = look["palette"]
+    paper, acc = hex_to_ass(p["paper"]), hex_to_ass(p["accent"])
+    ink_a = hex_to_ass(p["ink"], "60")
+    W = res[0]
+    cx = W // 2
+    gy = y + 112                      # number: \an8 at y-60, 132 px -> ends ~y+80
+    c0 = t0 + 0.12
+    count_s = min(0.6, (t1 - t0) * 0.35)
+    dur = int((t1 - c0) * 1000)
+    ex = 220
+    ms = int(count_s * 1000)
+    ev = []
+    head = f"Dialogue: 6,{_fmt(c0)},{_fmt(t1)},MG,DG,0,0,0,,{{\\an7\\pos(0,0)\\p1\\bord0\\shad0"
+    fade_in = "\\alpha&HFF&\\t(0,140,\\alpha&H00&)"
+    fade_out = f"\\t({dur - ex},{dur},\\alpha&HFF&)"
+    # \\alpha would override the track's own \\1a; the dim scale track fades on its fill alpha only
+    trk_fade = f"\\1a&HFF&\\t(0,140,\\1a&HB0&)\\t({dur - ex},{dur},\\1a&HFF&)"
+    if kind in ("pct", "mult"):
+        bw, bh = 560, 10
+        x0 = cx - bw // 2
+        if kind == "pct":
+            tracks = [(gy, bw, v / 100.0)]
+        else:  # true scale: the 1x reference is a sliver of the N x bar
+            tracks = [(gy - 12, bw, 1.0 / v), (gy + 12, bw, 1.0)]
+        for i, (ty, full, frac) in enumerate(tracks):
+            fw = max(4, int(round(full * frac)))
+            if kind == "pct" or i == 0:   # dim full-length track behind the fill (scale reference)
+                ev.append(f"{head}\\c{paper}{trk_fade}}}"
+                          f"m {x0} {ty} l {x0 + full} {ty} {x0 + full} {ty + bh} {x0} {ty + bh}{{\\p0}}")
+            col = acc if (kind == "pct" or i == 1) else paper
+            ev.append(f"{head}\\c{col}\\3c{ink_a}\\clip({x0},{ty - 2},{x0},{ty + bh + 2})"
+                      f"\\t(0,{ms},0.45,\\clip({x0},{ty - 2},{x0 + fw},{ty + bh + 2}))"
+                      f"\\t({dur - ex},{dur},\\clip({x0 + fw},{ty - 2},{x0 + fw},{ty + bh + 2}))}}"
+                      f"m {x0} {ty} l {x0 + fw} {ty} {x0 + fw} {ty + bh} {x0} {ty + bh}{{\\p0}}")
+        return ev
+    # time: stopwatch ring sweeping with the count-up (one drawing per step, eased like the number)
+    rcy, r_out, r_in = gy + 58, 56, 46
+    ev.append(f"{head}\\c{paper}{trk_fade}}}{_ring_path(cx, rcy, r_out, r_in, 1.0)}{{\\p0}}")
+    ev.append(f"{head}\\c{paper}{fade_in}{fade_out}}}"
+              f"m {cx - 3} {rcy - r_out - 12} l {cx + 3} {rcy - r_out - 12} {cx + 3} {rcy - r_out - 2} {cx - 3} {rcy - r_out - 2}{{\\p0}}")
+    frames = max(12, min(24, int(round(count_s * 30))))
+    for k in range(frames):
+        prog = 1 - (1 - (k + 1) / frames) ** 3
+        s_ = c0 + k * count_s / frames
+        e_ = c0 + (k + 1) * count_s / frames if k < frames - 1 else t1
+        tail = f"\\t({int((e_ - s_) * 1000) - ex},{int((e_ - s_) * 1000)},\\alpha&HFF&)" if k == frames - 1 else ""
+        ev.append(f"Dialogue: 7,{_fmt(s_)},{_fmt(e_)},MG,DG,0,0,0,,{{\\an7\\pos(0,0)\\p1\\bord0\\shad0\\c{acc}{tail}}}"
+                  f"{_ring_path(cx, rcy, r_out, r_in, prog)}{{\\p0}}")
+    return ev
+
+
 def mg_styles(font_name: str, look: dict) -> list[str]:
     p = look["palette"]
     paper, ink = hex_to_ass(p["paper"]), hex_to_ass(p["ink"])

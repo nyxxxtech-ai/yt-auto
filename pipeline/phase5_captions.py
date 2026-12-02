@@ -473,7 +473,7 @@ def generate_captions(audio_files: List[str], script: Dict[str, Any], format_typ
 
         # V6 kinetic stat cards (ASS motion graphics) replace static PNG callout cards when a look is active
         if look and i > 0 and str(seg.get("callout") or "").strip() and duration >= 2.0:
-            n_cards = sum(1 for e in ass_events if ",MG," in e and "\\p1" in e)
+            n_cards = sum(1 for e in ass_events if ",MG,," in e and "\\p1" in e)  # ",MG,DG," = data glyphs
             if n_cards < 3:  # V9.20: up to 3 number cards in a 25-35 s short
                 kicker = ""  # V7: generic "KEY FACT"/"THE TWIST" labels read as template filler
                 from pipeline.look_engine import edit_signature as _es2, annotation_events as _ann
@@ -507,6 +507,14 @@ def generate_captions(audio_files: List[str], script: Dict[str, Any], format_typ
                         time_offset + min(duration - 0.15, 2.7), look,
                         res=(play_res_x, play_res_y), y=_cy,
                     ))
+                    if os.environ.get("DATA_GLYPHS", "1") == "1":  # V9.35: bar / true-scale bars / stopwatch ring
+                        try:
+                            from pipeline.look_engine import data_glyph_events as _dg
+                            ass_events.extend(_dg(seg.get("callout"), time_offset + 0.25,
+                                                  time_offset + min(duration - 0.15, 2.7), look,
+                                                  res=(play_res_x, play_res_y), y=_cy))
+                        except Exception as _dge:
+                            print(f"[Captions] data glyph skipped: {_dge}")
         segment_spans.append((time_offset, time_offset + duration))
         time_offset += duration
         print(f"Segment {seg.get('id', i)} duration: {duration:.2f}s, Cumulative offset: {time_offset:.2f}s")

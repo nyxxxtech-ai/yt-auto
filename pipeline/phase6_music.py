@@ -101,6 +101,73 @@ def _ticking_clock(n_samples, tick_interval_samples):
 _FREESOUND_MUSIC_DISABLED = False
 
 
+# ── V9.35 music follows the VIDEO's emotional core, not just the channel: the script writer picks vocal_tone to
+#    "match the emotional core of the topic"; a wonder piece about auroras got a track named "Sadness Tumble"
+#    because every science video searched "cinematic ambient". ──
+_TONE_MOOD = {
+    "deep_curiosity": "wonder", "warm_storyteller": "wonder",
+    "dramatic_whisper": "tension", "suspenseful_mystery": "tension", "dark_revelation": "tension",
+    "energetic_storytelling": "drive", "bold_authority": "epic", "playful_wit": "playful",
+}
+_MOOD_FS = {
+    "wonder": ["ethereal ambient", "inspiring ambient", "ambient piano"],
+    "tension": ["cinematic tension", "suspense ambient", "dark ambient music"],
+    "drive": ["cinematic pulse", "driving electronic", "documentary electronic"],
+    "epic": ["epic cinematic", "orchestral cinematic", "cinematic build"],
+    "playful": ["playful pizzicato", "quirky", "light hearted ambient"],
+}
+_MOOD_OV = {
+    "wonder": ["ambient", "chillout", "ambient cinematic"],
+    "tension": ["dark ambient", "soundtrack", "cinematic"],
+    "drive": ["cinematic electronic", "electronica", "pulse"],
+    "epic": ["epic orchestral", "filmscore", "orchestral"],
+    "playful": ["downtempo", "lounge", "chillout"],
+}
+_MOOD_ANTI = {
+    "wonder": re.compile(r"\b(sad|sadness|sorrow|grief|griev|tragic|tragedy|melanchol|horror|creepy|scary|funeral|"
+                         r"lament|depress|despair|death|war)\w*", re.I),
+    "tension": re.compile(r"\b(happy|cheerful|joy|uplifting|funny|comedy|cute|kids|lullaby|summer|party)\w*", re.I),
+    "drive": re.compile(r"\b(sad|sadness|sleep|lullaby|meditation|funeral|lament)\w*", re.I),
+    "epic": re.compile(r"\b(sad|sadness|sleep|lullaby|cute|funny|comedy)\w*", re.I),
+    "playful": re.compile(r"\b(sad|sadness|horror|dark|tragic|tension|suspense|creepy|funeral|war)\w*", re.I),
+}
+_MOOD_FILE = os.path.join("cache_music", "moods.json")
+
+
+def _music_mood() -> str:
+    try:
+        with open("output/script.json") as f:
+            return _TONE_MOOD.get(str(json.load(f).get("vocal_tone") or ""), "")
+    except Exception:
+        return ""
+
+
+def _mood_ok(mood: str, text: str) -> bool:
+    rx = _MOOD_ANTI.get(mood)
+    return not (rx and rx.search(str(text or "")))
+
+
+def _cache_moods() -> dict:
+    try:
+        with open(_MOOD_FILE) as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+
+def _remember_mood(fname: str, mood: str) -> None:
+    if not mood:
+        return
+    try:
+        d = _cache_moods()
+        d[os.path.basename(fname)] = mood
+        os.makedirs(os.path.dirname(_MOOD_FILE), exist_ok=True)
+        with open(_MOOD_FILE, "w") as f:
+            json.dump(d, f)
+    except Exception:
+        pass
+
+
 def _fetch_freesound_music(topic: str, duration_seconds: int) -> str | None:
     """Try to download a CC0 ambient track from Freesound. Returns wav path or None."""
     global _FREESOUND_MUSIC_DISABLED
@@ -145,6 +212,11 @@ def _fetch_freesound_music(topic: str, duration_seconds: int) -> str | None:
     else:
         queries = ["cinematic ambient", "ambient electronic music", "ambient piano"]
 
+    _mood = _music_mood()
+    if _mood:
+        queries = _MOOD_FS[_mood] + [q for q in queries if q not in _MOOD_FS[_mood]][:1]
+        print(f"[Music] mood '{_mood}' (from the script's vocal tone)")
+
     history_file = "music_history.json"
     recent_ids = set()
     if os.path.exists(history_file):
@@ -186,6 +258,7 @@ def _fetch_freesound_music(topic: str, duration_seconds: int) -> str | None:
             r for r in results
             if f"freesound_{r.get('id')}.wav" not in recent_ids
             and not any(bw in str(r.get("name", "")).lower() for bw in bad_words)
+            and _mood_ok(_mood, f"{r.get('name', '')} {' '.join(map(str, r.get('tags') or []))}")
         ]
         # V9: rank by listener evidence instead of a random pick (a random "synth pulse" hit was a 2-chord loop).
         # Loops / beats / sample-pack material are not music beds.
@@ -196,6 +269,10 @@ def _fetch_freesound_music(topic: str, duration_seconds: int) -> str | None:
             import math
             return float(r.get("avg_rating") or 0) * math.log1p(float(r.get("num_downloads") or 0)) * \
                 (1.0 if int(r.get("num_ratings") or 0) >= 3 else 0.5)
+        results = [r for r in results if _mood_ok(_mood, f"{r.get('name', '')} {' '.join(map(str, r.get('tags') or []))}")]
+        if not results:
+            print(f"[Music] every '{query}' result contradicts the '{_mood}' mood; next query")
+            continue
         musical = [r for r in (fresh_results or results)
                    if not _not_music.search(f"{r.get('name', '')} {' '.join(map(str, r.get('tags') or []))}")]
         ranked = sorted(musical or fresh_results or results, key=_rank, reverse=True)
@@ -210,6 +287,7 @@ def _fetch_freesound_music(topic: str, duration_seconds: int) -> str | None:
 
         cache_dir = "cache_music"
         cache_path = os.path.join(cache_dir, f"freesound_{sound_id}.wav")
+        _remember_mood(cache_path, _mood)
         if os.path.exists(cache_path) and os.path.getsize(cache_path) > 1000:
             print(f"[Music] Found cached Freesound track #{sound_id} → {cache_path}")
             return cache_path
@@ -429,6 +507,9 @@ def _openverse_music(niche: str, recent: list) -> tuple[str, str, str] | None:
         return None
     moods = list(_OV_MOODS.get(niche, _OV_MOODS["science"]))
     _r.shuffle(moods)
+    _mood = _music_mood()
+    if _mood:  # V9.35: the video's mood leads, the channel's sound follows
+        moods = list(_MOOD_OV[_mood]) + [m for m in moods if m not in _MOOD_OV[_mood]]
     cache_dir = "cache_music"
     os.makedirs(cache_dir, exist_ok=True)
     for q in moods[:3]:
@@ -462,6 +543,8 @@ def _openverse_music(niche: str, recent: list) -> tuple[str, str, str] | None:
             _tags = {str((x or {}).get("name", "")).lower() for x in (t.get("tags") or []) if isinstance(x, dict)}
             if _tags & {"vocal", "vocals", "male", "female", "voice", "singer", "lyrics", "rap", "choir", "speech"}:
                 continue  # V7.5.3: Jamendo marks vocals in TAGS, not titles
+            if not _mood_ok(_mood, f"{title} {' '.join(_tags)}"):
+                continue
             good.append(t)
         _r.shuffle(good)
         for t in good[:3]:
@@ -591,6 +674,10 @@ def generate_music(topic: str, duration_seconds: int = 35) -> str:
         if f.startswith("freesound_") and f.endswith(".wav") and os.path.getsize(os.path.join(cache_dir, f)) > 100000
     ]
     fresh_fs = [f for f in cached_fs if f not in recent_history[-3:]]
+    _mood = _music_mood()
+    if _mood:  # V9.35: a cached stem is only reused under a video of the same mood
+        _cm = _cache_moods()
+        fresh_fs = [f for f in fresh_fs if _cm.get(f) == _mood]
     if not fresh_fs or random.random() < 0.55:
         try:
             fs_wav = _fetch_freesound_music(topic, duration_seconds)
