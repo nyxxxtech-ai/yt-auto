@@ -419,6 +419,16 @@ class JudgeClient:
                 with open(out_frame, "rb") as f:
                     b64 = base64.b64encode(f.read()).decode()
 
+                _subj = ""
+                try:  # V9.36: the judge must know WHAT the video is about (ferrofluid demo: ink swirls passed at 85)
+                    from pipeline import footage_first as _ffj
+                    _subj = str((_ffj.load() or {}).get("subject") or "").strip()
+                except Exception:
+                    pass
+                _subject_rule = (f"0. SUBJECT IDENTITY: this video is about {_subj!r}. If the frame shows a DIFFERENT thing or "
+                                 f"material that merely looks similar (ink, paint or a generic liquid standing in for "
+                                 f"ferrofluid; a different species; a model or replica), set mismatch_detected=true and "
+                                 f"relevance_score <= 40, even if the narration was written to describe it.\n") if _subj else ""
                 prompt = f"""You are a ruthless forensic media director and quality assurance judge inspecting a video segment.
 Video Title: "{title}"
 Segment {idx+1} Narration: "{narration}"
@@ -436,7 +446,7 @@ CRITICAL REJECTION RULES (Mark mismatch_detected=true or slop_detected=true if v
 8. TALKING HEADS: Strictly reject vloggers, facecams, or podcast hosts.
 9. BAKED-IN SUBTITLES & WATERMARKS: Strictly reject any source footage that has pre-existing English subtitles, hardcoded caption banners, news channel ticker bars, or creator watermark text burned into the video frame.
 10. SCREENSHOTS & SOFTWARE UI: Strictly reject web browser screenshots, cookie consent popups, website dialog banners, computer desktop windows, Google Maps screengrabs, phone UI screenshots, or software code windows. Visuals must be real, physical, cinematic footage or authentic physical photographs of real-world objects, places, or machinery!
-11. BIOLOGY/POLLEN IN QUANTUM & PIXELATED THUMBNAILS: If Video Title is physics, quantum mechanics, optics, lasers, electronics, or engineering, strictly REJECT botanical pollen-grain/spore SEM micrographs or biological cells; also strictly REJECT heavily pixelated/blurry low-res upscaled photos or over-the-shoulder human backs obscuring the laboratory apparatus.
+{_subject_rule}11. BIOLOGY/POLLEN IN QUANTUM & PIXELATED THUMBNAILS: If Video Title is physics, quantum mechanics, optics, lasers, electronics, or engineering, strictly REJECT botanical pollen-grain/spore SEM micrographs or biological cells; also strictly REJECT heavily pixelated/blurry low-res upscaled photos or over-the-shoulder human backs obscuring the laboratory apparatus.
 
 Return JSON ONLY:
 {{

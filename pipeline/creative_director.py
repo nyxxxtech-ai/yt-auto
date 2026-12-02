@@ -138,6 +138,9 @@ HYPE_RE = re.compile(
     re.I,
 )
 _EMOJI_RE = re.compile("[\U0001F000-\U0001FAFF\u2600-\u27BF\uFE0F]")
+# V9.36: a yes/no question is the weakest opener ("Do black liquid spikes feel soft or sharp?" won the ferrofluid
+# demo as the unfiltered original); the viewer can answer it and scroll. "Why/How ...?" questions stay allowed.
+YESNO_RE = re.compile(r"^\s*(do|does|did|is|are|was|were|can|could|would|will|should|has|have|had)\b[^?]*\?\s*$", re.I)
 _ABSOLUTE_RE = re.compile(r"\b(forever|always|never|everyone|everything|impossible|every)\b", re.I)
 
 
@@ -384,6 +387,7 @@ Return ONLY JSON: [{{"archetype": "...", "line": "...", "onscreen": "..."}}]"""
         cands = _gen_json(client, gen_prompt, 0.9, list) or []
         cands = [c for c in cands if isinstance(c, dict) and c.get("line")]
         cands = [c for c in cands if not BANNED_OPENERS.search(c["line"]) and not HYPE_RE.search(c["line"])
+                 and not YESNO_RE.search(c["line"])
                  and 5 <= len(c["line"].split()) <= 12
                  # V9.31: absolutes get the winner rewritten into a bland line by the fact gate ("during EVERY
                  # twilight launch" -> "often form during twilight launches"): drop them before the vote
@@ -391,7 +395,8 @@ Return ONLY JSON: [{{"archetype": "...", "line": "...", "onscreen": "..."}}]"""
                                    c["line"], re.I)]
         if not cands:
             return script
-        cands.append({"archetype": "original", "line": current, "onscreen": str(script.get("thumbnail_text") or "")})
+        if not YESNO_RE.search(current):  # a yes/no original never re-enters the vote
+            cands.append({"archetype": "original", "line": current, "onscreen": str(script.get("thumbnail_text") or "")})
 
         listing = "\n".join(f"{i}. [{c.get('archetype')}] \"{c['line']}\" | on-screen: \"{c.get('onscreen', '')}\"" for i, c in enumerate(cands))
         judge_prompt = f"""You are a ruthless Shorts editor. Score each candidate opening line 0-10 on each criterion:

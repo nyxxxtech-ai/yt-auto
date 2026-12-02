@@ -26,6 +26,10 @@ import time
 
 PATH = "output/footage_plan.json"
 MIN_SHOTS = int(os.environ.get("FOOTAGE_MIN_SHOTS", "4"))
+_GENERIC_STEMS = {"liquid", "fluid", "water", "light", "metal", "gas", "smoke", "fire", "rock", "stone", "black", "white",
+                  "red", "blue", "green", "close", "macro", "experiment", "science", "nature", "animal", "magnet",
+                  "magnetic", "slow", "motion", "time", "lapse", "video", "footage", "abstract", "pattern", "texture",
+                  "flow", "wave", "cloud", "sky", "ice", "oil", "paint", "ink", "drop", "bubble", "glow"}
 MIN_SCORE = int(os.environ.get("FOOTAGE_MIN_SCORE", "75"))
 TOPIC_MATCH_MIN = int(os.environ.get("FOOTAGE_TOPIC_MATCH_MIN", "70"))
 MONTAGE_CUTS = int(os.environ.get("FOOTAGE_MONTAGE_CUTS", "3"))
@@ -100,8 +104,11 @@ def _gather(topic: dict, subject: str, t0: float) -> list[dict]:
             names = set(subj_st)
             for x in lad["terms"].get("aliases", [])[:4]:
                 names |= ym._stems(x)
+            # V9.36: generic alias words ("liquid", "fluid", "light") let stand-ins in: "a close up of a red liquid"
+            # and "mesmerizing fluid dynamics experiment" became ferrofluid shots. Match on specific words only.
+            _spec = {x for x in names if x not in _GENERIC_STEMS} or names
             alt = [c for c in alt if not ym._BAN.search(c["title"]) and not ym._STOCK.search(c["title"]) and
-                   (names & ym._stems(f"{c['title']} {' '.join(map(str, c.get('tags') or []))}")
+                   (_spec & ym._stems(f"{c['title']} {' '.join(map(str, c.get('tags') or []))}")
                     or (c.get("source") == "Wikimedia Commons" and lad["commons_cats"]))]
             print(f"[Footage] open-licence candidates: {len(alt)} ({', '.join(sorted({c.get('source', '?') for c in alt}))})")
             # V9.32 thin-footage fail-fast (12-02: Kaye effect 1 on-subject CC video, Saffman-Taylor 0 -> 3-11 min
