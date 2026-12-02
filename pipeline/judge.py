@@ -624,7 +624,10 @@ Return JSON ONLY:
                 "status": "REJECTED",
                 "reason": f"Multimodal AI visual check was unavailable ({last_error}). Strictly rejecting auto-publish to prevent video mismatches.",
                 "cohesiveness_score": 50,
-                "failed_segments": [0, 1, 2, 3, 4]
+                # V9.25: NOT a verdict on the footage -> no segment is "failed" (it used to flag all 5, and the
+                # repair loop then replaced good b-roll it had never judged)
+                "failed_segments": [],
+                "unavailable": True,
             }
         except Exception as local_err:
             raise RuntimeError(f"Local video health check failed: {local_err}") from local_err

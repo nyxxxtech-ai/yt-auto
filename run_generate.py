@@ -362,6 +362,21 @@ def main():
             print(f"\n[Judge AI] Review Attempt {attempt}/{max_attempts} for video: {final_video}...")
             try:
                 review_result = judge.review_video(final_video, review_metadata)
+                # V9.25: "judge could not look" (quota/overload) is not "judge rejected the footage": wait for a
+                # full model (overload clears in minutes) instead of tearing down b-roll nobody judged
+                _waits = int(os.environ.get("JUDGE_UNAVAILABLE_RETRIES", "3"))
+                while review_result.get("unavailable") and _waits > 0 and \
+                        time.time() - pipeline_start_time < runtime_guard_s - 600:
+                    _waits -= 1
+                    print(f"[Judge AI] judge unavailable (no full model answering); retrying in 5 min "
+                          f"({_waits} retries left). The video is kept as is.")
+                    time.sleep(int(os.environ.get("JUDGE_UNAVAILABLE_WAIT_S", "300")))
+                    review_result = judge.review_video(final_video, review_metadata)
+                if review_result.get("unavailable"):
+                    print("[Judge AI] judge still unavailable: video kept, NOT approved (fail closed, no publish).")
+                    with open("output/judge_report.json", "w") as rf:
+                        json.dump(review_result, rf, indent=2)
+                    sys.exit(1)
             except Exception as judge_err:
                 ok, health_reason = _video_health_ok(final_video)
                 print(f"[Judge AI] System error during review: {judge_err}")
