@@ -1124,6 +1124,7 @@ Return ONLY raw JSON:
     if format_type == "short" and _cd_fmt and not is_fallback_script:
         # V9.26: anchor lines to their shots BEFORE the hook tournament, so the winning hook is never rewritten
         # afterwards (soap-bubble run: the tournament's hook was replaced by the show-tell fix)
+        script = _length_pass(script, client)    # V9.28: writers ignore word ranges (43 words over 36 s of footage)
         script = _show_tell_gate(script, client)
         try:
             from pipeline.creative_director import direct
@@ -1153,6 +1154,63 @@ _UNIT_SHORT = {"degree": "°", "degrees": "°", "percent": "%", "meter": "M", "m
                "kilometer": "KM", "kilometers": "KM", "kilometre": "KM", "kilometres": "KM", "seconds": "SEC",
                "second": "SEC", "minutes": "MIN", "minute": "MIN", "hours": "HR", "hour": "HR", "years": "YRS",
                "year": "YR", "feet": "FT", "miles": "MI", "mile": "MI", "tons": "T", "tonnes": "T", "times": "X"}
+
+
+def _length_pass(script: dict, client) -> dict:
+    """Lengthen middle lines that are far under their shot's word budget: ONE call, each line gains one TRUE
+    concrete detail about what its shot shows. Hook (line 1) and button (last line) stay short by design.
+    Runs before show-tell + fact gate, so every added word is still checked against picture and facts."""
+    try:
+        from pipeline import footage_first as _ff
+        plan = _ff.load()
+    except Exception:
+        plan = None
+    segs = script.get("segments") or []
+    shots = (plan or {}).get("shots") or []
+    n = min(len(segs), len(shots))
+    if n < 3 or os.environ.get("LENGTH_PASS", "1") != "1":
+        return script
+    budgets = [_ff.word_budget(sh) or 14 for sh in shots[:n]]
+    lo = max(n * 8, int(min(n * 18, sum(budgets)) * 0.85))
+    wc = [len(str(sg.get("narration") or "").split()) for sg in segs[:n]]
+    if sum(wc) >= lo - 4:
+        return script
+    short = [i for i in range(1, n - 1) if wc[i] < budgets[i] - 4]
+    if not short:
+        return script
+    want = {i: max(wc[i] + 3, budgets[i] - 2) for i in short}
+    listing = "\n".join(f'{i}. SHOT: {shots[i].get("shows", "")}\n   LINE ({wc[i]} words -> about {want[i]}, '
+                        f'never more than {budgets[i]}): '
+                        f'"{segs[i].get("narration", "")}"' for i in short)
+    context = "\n".join(f'{i}. "{sg.get("narration", "")}"' for i, sg in enumerate(segs[:n]))
+    p = f"""This YouTube Short is too short for its real footage. Lengthen ONLY the listed lines to about the given word
+count by adding ONE more TRUE, concrete, checkable detail about what that line's shot shows (a number, a named part, a
+visible change). Keep the line's meaning, its job in the story and any number it already has; one or two plain
+sentences; 5th-grade words; no hype words; no question; never invent facts; never repeat a phrase from another line.
+FULL SCRIPT FOR CONTEXT:
+{context}
+LINES TO LENGTHEN:
+{listing}
+Return ONLY JSON: {{"lines": [{{"i": 1, "rewrite": "..."}}]}}"""
+    try:
+        v = _robust_json_loads(client.generate_text(p, use_grounding=False, temperature=0.4)) or {}
+    except Exception as e:
+        print(f"[Length] pass unavailable ({e})")
+        return script
+    grown = 0
+    for it in (v.get("lines") or []) if isinstance(v, dict) else []:
+        try:
+            i = int(it.get("i"))
+        except (TypeError, ValueError, AttributeError):
+            continue
+        rw = str(it.get("rewrite") or "").strip()
+        if i in want and rw and wc[i] < len(rw.split()) <= budgets[i] + 2:
+            segs[i]["narration"] = rw
+            segs[i].pop("tts_text", None)
+            grown += 1
+    new_total = sum(len(str(sg.get("narration") or "").split()) for sg in segs[:n])
+    print(f"[Length] {grown} line(s) lengthened: {sum(wc)} -> {new_total} words (target >= {lo})")
+    return script
 
 
 def _show_tell_gate(script: dict, client) -> dict:
