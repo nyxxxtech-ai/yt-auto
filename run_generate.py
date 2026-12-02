@@ -161,9 +161,12 @@ def main():
                     print(f"[Footage] scout error: {_fe}")
                     _fp = None
                 if _fp:
-                    if _fp.get("retarget") and _fp.get("story"):
-                        topic = dict(topic, original_topic=topic.get("topic", ""),
-                                     topic=f"{_fp.get('subject', '')}: {_fp['story']}"[:240], short_hook=_fp["story"][:200])
+                    if _fp.get("retarget") and (_fp.get("angle") or _fp.get("story")):
+                        # V9.23 reframe-not-reject: the topic follows the most surprising TRUE angle the real
+                        # footage shows (storyboard 'angle'), instead of a 10-min scout being thrown away
+                        _ang = _fp.get("angle") or f"{_fp.get('subject', '')}: {_fp['story']}"
+                        topic = dict(topic, original_topic=topic.get("topic", ""), topic=_ang[:240],
+                                     short_hook=(_fp.get("story") or _ang)[:200])
                         print(f"[Footage] topic retargeted to the real footage: '{topic['topic'][:110]}'")
                         with open(topic_json_path, "w") as f:
                             json.dump(topic, f, indent=2)

@@ -286,7 +286,7 @@ def _proxy(path: str, a: float, b: float) -> bytes | None:
             pass
 
 
-def refine(shots: list[dict], metas: dict, subject: str) -> int:
+def refine(shots: list[dict], metas: dict, subject: str, hook_first: bool = False) -> int:
     """Native-video fine pass on the chosen shots: exact in/out + subject x at in/out. Mutates shots in place
     (adds in/out/sx0/sx1, or bad=True). Returns how many shots were refined. Never raises."""
     if os.environ.get("SHOT_FINE_PASS", "1") != "1" or not shots:
@@ -307,7 +307,10 @@ def refine(shots: list[dict], metas: dict, subject: str) -> int:
         if not px:
             continue
         clips.append((f"C{k}", sh, a, b))
-        parts.append({"text": f"CLIP C{k} ({b - a:.1f} s). Planned to show: {sh.get('shows', '')}"})
+        _hk = (" THIS IS THE OPENING HOOK SHOT: the window must START inside the action, at most 0.3 s before its "
+               "most striking moment (impact, burst, strike, peak motion), never on a calm lead-in; viewers swipe "
+               "away in under 2 s.") if (hook_first and k == 1) else ""
+        parts.append({"text": f"CLIP C{k} ({b - a:.1f} s). Planned to show: {sh.get('shows', '')}.{_hk}"})
         parts.append({"inlineData": {"mimeType": "video/mp4", "data": base64.b64encode(px).decode()}})
     if not clips:
         return 0

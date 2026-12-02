@@ -180,11 +180,16 @@ def _storyboard(sheets: list[bytes], topic: dict, subject: str, n: int, titles: 
         "story = one sentence: what this footage, in this order, actually shows (the TRUE phenomenon on screen).\n"
         "topic_match = 0-100: how literally the chosen shots show the TOPIC's specific event as stated (100 = the exact "
         "event is clearly visible in at least 2 shots; 40 = related subject but a different event).\n"
-        "feasible = false if fewer than "
-        f"{MIN_SHOTS} strong real on-subject shots exist.\n"
+        "feasible = false ONLY if fewer than "
+        f"{MIN_SHOTS} strong, clean, real shots of the SUBJECT exist at all (junk, text overlays, CGI, presenters). "
+        "If the subject's footage is strong but does not show the topic's exact event, DO NOT return zero shots: "
+        "pick the best shots anyway, give a low topic_match, and set angle (below) to what this footage CAN tell.\n"
+        "angle = the most surprising TRUE fact about the subject that THESE shots can show on screen, phrased as a "
+        "YouTube Short topic (12-22 words): a twist most adults do not know (not school-textbook), visible in the "
+        "footage, never an invented or exaggerated claim. Always fill it.\n"
         "spares = up to 6 OTHER strong on-subject tiles (not in shots) that could replace a shot if its clip turns out "
         "bad; same fields.\n"
-        'Return JSON (tile = the label id only, e.g. "V1-03" or "V1-S03"): {"feasible": true, "story": "...", "topic_match": 85, "shots": [{"tile": "V1-03", "shows": "...", "score": 88, '
+        'Return JSON (tile = the label id only, e.g. "V1-03" or "V1-S03"): {"feasible": true, "story": "...", "angle": "...", "topic_match": 85, "shots": [{"tile": "V1-03", "shows": "...", "score": 88, '
         '"subject_x": 0.5, "subject_y": 0.5}], "spares": [{"tile": "V2-05", "shows": "...", "score": 80, '
         '"subject_x": 0.5, "subject_y": 0.5}]}'
     )
@@ -376,6 +381,11 @@ def _junk_gate(vids: list[dict], texts: list[str], pre: dict) -> list[dict]:
             bad.append((m, st))
         else:
             ok.append(m)
+    if bad and not ok and max(st["pos"] for _, st in bad) < float(os.environ.get("FAIL_FAST_POS", "0.165")):
+        # V9.23 fail fast: EVERY source is clearly not the subject (calibrated: junk <= 0.16, real >= 0.18) ->
+        # reject this topic now instead of after the full shot index + storyboard (~10 min each)
+        print(f"[Footage] fail-fast: no source looks like the subject (best {max(st['pos'] for _, st in bad):.2f})")
+        return []
     if bad and ok:
         for m, st in bad:
             pre.pop(m["id"], None)
@@ -444,6 +454,9 @@ def scout(topic: dict, n_shots: int = int(os.environ.get("FOOTAGE_TARGET_SHOTS",
     pre: dict = {}
     if shot_mode and len(vids) > 1:
         vids = _junk_gate(vids, texts, pre)
+        if not vids:
+            print(f"[Footage] NOT FEASIBLE (fail-fast): no on-subject footage of '{subject}'.")
+            return None
     for vi, m in enumerate(vids, 1):
         if shot_mode and time.monotonic() > t_shots:
             print("[Footage] shot-index time budget spent; remaining sources use keyframe tiles")
@@ -562,7 +575,7 @@ def scout(topic: dict, n_shots: int = int(os.environ.get("FOOTAGE_TARGET_SHOTS",
     if shots and any("start" in x for x in shots):
         try:
             from pipeline import shot_index as _si
-            _si.refine(shots, metas, subject)
+            _si.refine(shots, metas, subject, hook_first=True)
         except Exception as e:
             print(f"[Footage] fine pass skipped: {e}")
         for k_, x in enumerate(list(shots)):
@@ -644,7 +657,7 @@ def scout(topic: dict, n_shots: int = int(os.environ.get("FOOTAGE_TARGET_SHOTS",
     if retarget:
         print(f"[Footage] topic_match {tm} < {TOPIC_MATCH_MIN}: retargeting the story to what the footage shows.")
     plan = {"subject": subject, "story": str(sb.get("story") or "")[:300], "shots": shots, "topic_match": tm,
-            "retarget": retarget,
+            "retarget": retarget, "angle": re.sub(r"\s+", " ", str(sb.get("angle") or "")).strip()[:240],
             "spares": spares,
             "videos": {k: v for k, v in metas.items() if any(x["id"] == k for x in shots + spares)}}
     os.makedirs("output", exist_ok=True)
