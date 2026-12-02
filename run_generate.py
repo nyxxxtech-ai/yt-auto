@@ -377,6 +377,14 @@ def main():
                     print("[Judge AI] judge still unavailable: video kept, NOT approved (fail closed, no publish).")
                     with open("output/judge_report.json", "w") as rf:
                         json.dump(review_result, rf, indent=2)
+                    try:  # V9.39: judge_only.py reviews THIS video later instead of regenerating it
+                        if os.path.exists(final_video) and os.path.abspath(final_video) != os.path.abspath("output/final_short.mp4"):
+                            shutil.copy(final_video, "output/final_short.mp4")
+                        with open("output/.judge_pending", "w") as pf:
+                            json.dump(review_metadata, pf)
+                        print("[Judge AI] marked output/.judge_pending for a judge-only review on a later tick")
+                    except Exception as _pe:
+                        print(f"[Judge AI] could not mark judge pending: {_pe}")
                     sys.exit(1)
             except Exception as judge_err:
                 ok, health_reason = _video_health_ok(final_video)

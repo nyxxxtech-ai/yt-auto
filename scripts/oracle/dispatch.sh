@@ -80,6 +80,7 @@ for stg in "$FLEET_DIR"/staging/*/; do
       # ANY code change must pass a fresh no-upload verification run + review before publishing again
       rm -f "$FLEET_DIR/.v6_verified" "$FLEET_DIR/.v6_test_done"
       rm -rf "$FLEET_DIR/.v6_tests"   # V9.29: new code -> every channel is re-verified
+      rm -f "$FLEET_DIR/$c/output/.judge_pending"   # V9.39: a video made by old code is never judged as new
     else
       touch "$stg/.ready"   # copy failed (disk?) -> retry next tick instead of leaving a half deploy
       log "staged deploy -> $c FAILED; will retry"
@@ -135,6 +136,28 @@ if [ ! -f "$FLEET_DIR/.v6_verified" ]; then
   # Passing videos are archived to demos/ untouched. Publishing still needs the human-created .v6_verified.
   mkdir -p "$FLEET_DIR/.v6_tests" "$FLEET_DIR/demos"
   CHS="yt-auto yt-auto-ch2 yt-auto-ch3 yt-auto-ch4 yt-auto-ch5"
+  # V9.39: a finished video whose review could not run (quota/overload) is judged again as is - minutes, not a
+  # fresh 1.5 h generation. Same judge, same video; anything but a clean pass fails closed.
+  for c in $CHS; do
+    [ -f "$FLEET_DIR/$c/output/.judge_pending" ] && [ ! -f "$FLEET_DIR/.v6_tests/$c.ok" ] || continue
+    [ -f "$FLEET_DIR/$c/judge_only.py" ] || continue
+    log "judge-only review of the kept $c video"
+    flock -u 8
+    ( cd "$FLEET_DIR/$c" && set -a && { [ -f local_env.sh ] && source local_env.sh; true; } && set +a && \
+      GEMINI_STATE_FILE="$FLEET_DIR/gemini_state.json" PUBLISH_ENABLED=false timeout 1800 nice -n 15 \
+      "$FLEET_DIR/venv/bin/python" judge_only.py ) >> "$FLEET_DIR/logs/judge_only_$(date -u +%Y%m%d_%H%M)_$c.log" 2>&1
+    rc=$?
+    log "judge-only review finished rc=$rc ($c)"
+    if [ $rc -eq 0 ] && [ -f "$FLEET_DIR/$c/output/final_short.mp4" ]; then
+      ts=$(date -u +%Y%m%d_%H%M)
+      cp "$FLEET_DIR/$c/output/final_short.mp4" "$FLEET_DIR/demos/${c}_${ts}.mp4" 2>/dev/null
+      cp "$FLEET_DIR/$c/output/judge_report.json" "$FLEET_DIR/demos/${c}_${ts}.judge.json" 2>/dev/null
+      cp "$FLEET_DIR/$c/output/script.json" "$FLEET_DIR/demos/${c}_${ts}.script.json" 2>/dev/null
+      touch "$FLEET_DIR/.v6_tests/$c.ok"
+      log "verification PASSED for $c (judge-only) -> demos/${c}_${ts}.mp4"
+    fi
+    exit 0
+  done
   last=$(cat "$FLEET_DIR/.v6_tests/last" 2>/dev/null || echo "")
   pick=""; seen_last=0
   for c in $CHS $CHS; do  # round-robin starting after the last tested channel, skipping passed ones
