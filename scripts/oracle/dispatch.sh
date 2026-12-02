@@ -79,6 +79,7 @@ for stg in "$FLEET_DIR"/staging/*/; do
       log "applied staged deploy -> $c"
       # ANY code change must pass a fresh no-upload verification run + review before publishing again
       rm -f "$FLEET_DIR/.v6_verified" "$FLEET_DIR/.v6_test_done"
+      rm -rf "$FLEET_DIR/.v6_tests"   # V9.29: new code -> every channel is re-verified
     else
       touch "$stg/.ready"   # copy failed (disk?) -> retry next tick instead of leaving a half deploy
       log "staged deploy -> $c FAILED; will retry"
@@ -121,7 +122,6 @@ return "${PIPESTATUS[0]}"
 }
 
 if [ ! -f "$FLEET_DIR/.v6_verified" ]; then
-  [ -f "$FLEET_DIR/.v6_test_done" ] && exit 0
   # a verification run on fallback models is not a valid quality test (and drains the fallback quota too)
   if gemini_exhausted; then
     if [ -f "$FLEET_DIR/.allow_fallback_once" ]; then  # one-shot human override: test on fallback models
@@ -130,11 +130,38 @@ if [ ! -f "$FLEET_DIR/.v6_verified" ]; then
       log "verification deferred: gemini primary pool exhausted"; exit 0
     fi
   fi
-  log "V6 verification run (no upload) -> yt-auto"
-  touch "$FLEET_DIR/.v6_test_done"
+  # V9.29 autonomous verification: rotate no-upload test runs over ALL 5 channels until each has one video the
+  # pipeline itself passed (judge + QC). A code deploy clears .v6_tests/ so every channel is re-tested on new code.
+  # Passing videos are archived to demos/ untouched. Publishing still needs the human-created .v6_verified.
+  mkdir -p "$FLEET_DIR/.v6_tests" "$FLEET_DIR/demos"
+  CHS="yt-auto yt-auto-ch2 yt-auto-ch3 yt-auto-ch4 yt-auto-ch5"
+  last=$(cat "$FLEET_DIR/.v6_tests/last" 2>/dev/null || echo "")
+  pick=""; seen_last=0
+  for c in $CHS $CHS; do  # round-robin starting after the last tested channel, skipping passed ones
+    if [ -z "$last" ] || [ $seen_last = 1 ]; then
+      [ -f "$FLEET_DIR/.v6_tests/$c.ok" ] || { pick=$c; break; }
+    fi
+    [ "$c" = "$last" ] && seen_last=1
+  done
+  if [ -z "$pick" ]; then
+    [ -f "$FLEET_DIR/.v6_tests/all_done" ] || { log "verification: all 5 channels passed; awaiting human .v6_verified"; touch "$FLEET_DIR/.v6_tests/all_done"; }
+    exit 0
+  fi
+  echo "$pick" > "$FLEET_DIR/.v6_tests/last"
+  log "V6 verification run (no upload) -> $pick"
   flock -u 8
-  PUBLISH_ENABLED=false DISABLE_YT_UPLOAD=1 timeout --kill-after=2m "$MAX_RUN" "$FLEET_DIR/run_slot.sh" yt-auto short
-  log "V6 verification run finished rc=$?"
+  PUBLISH_ENABLED=false DISABLE_YT_UPLOAD=1 timeout --kill-after=2m "$MAX_RUN" "$FLEET_DIR/run_slot.sh" "$pick" short
+  rc=$?
+  log "V6 verification run finished rc=$rc ($pick)"
+  if [ $rc -eq 0 ] && [ -f "$FLEET_DIR/$pick/output/final_short.mp4" ]; then
+    ts=$(date -u +%Y%m%d_%H%M)
+    cp "$FLEET_DIR/$pick/output/final_short.mp4" "$FLEET_DIR/demos/${pick}_${ts}.mp4" 2>/dev/null
+    cp "$FLEET_DIR/$pick/output/judge_report.json" "$FLEET_DIR/demos/${pick}_${ts}.judge.json" 2>/dev/null
+    cp "$FLEET_DIR/$pick/output/script.json" "$FLEET_DIR/demos/${pick}_${ts}.script.json" 2>/dev/null
+    touch "$FLEET_DIR/.v6_tests/$pick.ok"
+    log "verification PASSED for $pick -> demos/${pick}_${ts}.mp4"
+    ls -1t "$FLEET_DIR"/demos/*.mp4 2>/dev/null | tail -n +16 | while read -r old; do rm -f "$old" "${old%.mp4}".*.json; done
+  fi
   exit 0
 fi
 
