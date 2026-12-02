@@ -193,7 +193,9 @@ def _storyboard(sheets: list[bytes], topic: dict, subject: str, n: int, titles: 
         "the splash), false if it only shows the subject at rest, a prop, a setting or an ingredient (grapes in a "
         "vineyard for a microwave-plasma topic = false). The subject merely moving is NOT the phenomenon unless the topic "
         "IS that movement: an octopus crawling or resting is process=false for a colour-change topic; only the skin "
-        "visibly changing colour or pattern is true. At most ONE process=false shot, never shot 1.\n"
+        "visibly changing colour or pattern is true. If the topic is about a place, building, structure, artefact or a "
+        "past event at a place that still exists (a fortress, a wall, a ship, a coin), the subject itself clearly on "
+        "screen IS process=true. At most ONE process=false shot, never shot 1.\n"
         "subject_x / subject_y = centre of the main subject in the tile (0..1).\n"
         "Judge topic_match on the PHENOMENON, not on incidental props: thermite melting through a pot DOES show a "
         "'thermite melts steel' topic even if the topic text names a different object; it must still be the same real "
@@ -321,6 +323,13 @@ def _enforce_process(sb: dict) -> dict:
     shots = [x for x in (sb.get("shots") or []) if isinstance(x, dict)]
     if not shots or not any("process" in x for x in shots):
         return sb  # model ignored the field: old behaviour
+    try:  # V9.46: a 1453 siege cannot be filmed happening; the walls that still stand ARE the history footage
+        from pipeline.config import CHANNEL_NICHE as _cn
+        _niche = (os.environ.get("CHANNEL_NICHE") or _cn or "").lower()
+    except Exception:
+        _niche = (os.environ.get("CHANNEL_NICHE") or "").lower()
+    if _niche in ("history", "business"):
+        return sb
     isp = lambda x: x.get("process") is not False and str(x.get("process")).lower() != "false"
     proc = [x for x in shots if isp(x)]
     rest = [x for x in shots if not isp(x)]
