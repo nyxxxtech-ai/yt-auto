@@ -62,11 +62,18 @@ def _heuristic_frame_check(frames: list[bytes], topic: str = "", narration: str 
             _cells = sum(1 for _r in range(4) for _c in range(4)
                          if _gh and _gw and _edge[_r*_gh:(_r+1)*_gh, _c*_gw:(_c+1)*_gw].mean() > 0.004)
             structured = float(_edge.mean()) >= 0.01 and _cells >= 3
+            # V9.34: a lit subject on black (candle, flame, aurora, lava, stars) has a low mean but bright, high-variance
+            # pixels; candle footage was dropped as "pure black" (mean 9.4, std 33, p99.5 214). Only for frames the
+            # vision storyboard picked (dark_ok); a fully black frame still fails.
+            lit_on_black = (dark_ok and std_lum >= 15.0 and float(np.percentile(arr, 99.5)) >= 120.0
+                            and float(np.mean(arr > 40)) < 0.5)
             # 1. Pure black or flat solid/gradient blank screen (low variance / featureless plate)
-            if ((std_lum < 4.0 or mean_lum < 6.0) if dark_ok else
+            if lit_on_black:
+                pass
+            elif ((std_lum < 4.0 or mean_lum < 6.0) if dark_ok else
                     ((std_lum < 12.5 or (mean_lum < 48.0 and std_lum < 15.0)) and not (structured and std_lum >= 6 and mean_lum >= 10))):
                 return False, f"Heuristic reject: Flat solid/blank screen in frame {idx} (mean={mean_lum:.1f}, std={std_lum:.1f})"
-            if mean_lum < 10.0:
+            if mean_lum < 10.0 and not lit_on_black:
                 return False, f"Heuristic reject: Pure black screen in frame {idx} (mean={mean_lum:.1f})"
 
             # 2. Blank white screen / slide
@@ -75,7 +82,7 @@ def _heuristic_frame_check(frames: list[bytes], topic: str = "", narration: str 
 
             # 2b. True digital top/bottom letterbox or left/right pillarbox borders (>11% pure flat black border, avoid dark studio scenes)
             h_f, w_f = arr.shape
-            if h_f >= 120 and w_f >= 120:
+            if h_f >= 120 and w_f >= 120 and not lit_on_black:  # real bars are cropped upstream (bars_crop)
                 bh = max(12, int(h_f * 0.11))
                 bw = max(12, int(w_f * 0.11))
                 top_strip, bot_strip = arr[:bh, :], arr[-bh:, :]
@@ -115,11 +122,14 @@ def _heuristic_frame_check(frames: list[bytes], topic: str = "", narration: str 
                 c_arr = arr[int(h_f * 0.15):int(h_f * 0.85), int(w_f * 0.15):int(w_f * 0.85)].astype(np.float32)
                 lap = np.abs(
                     4.0 * c_arr[1:-1, 1:-1] - c_arr[:-2, 1:-1] - c_arr[2:, 1:-1] - c_arr[1:-1, :-2] - c_arr[1:-1, 2:]
-                ).mean()
+                )
+                _litm = c_arr[1:-1, 1:-1] > 40
+                # V9.34: on a lit-on-black frame judge sharpness on the SUBJECT, not the empty background
+                lap = lap[_litm].mean() if (lit_on_black and int(_litm.sum()) > 2000) else lap.mean()
                 dark_frac = float(np.mean(arr < 36))
                 if not dark_ok and dark_frac > 0.66 and float(lap) < 5.0 and mean_lum < 60.0:
                     return False, f"Heuristic reject: Dark out-of-focus sludge in frame {idx} (dark={dark_frac:.2f}, lap={lap:.2f})"
-                if float(lap) < ((1.0 if trusted else 0.7) if dark_ok else 2.2):
+                if float(lap) < (2.5 if lit_on_black else (1.0 if trusted else 0.7) if dark_ok else 2.2):
                     return False, f"Heuristic reject: Severely blurry/low-detail frame {idx} (lap={lap:.2f})"
             if not trusted and is_wildlife and contrast < 40.0 and mean_lum < 80.0:
                 return False, f"Heuristic reject: Murky low-contrast empty frame {idx} (contrast={contrast:.1f}) for wildlife topic"
