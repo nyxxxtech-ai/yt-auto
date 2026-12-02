@@ -1122,13 +1122,15 @@ Return ONLY raw JSON:
 
     # ── V6 Creative Director post-pass: hook tournament, on-screen hook text, performance markup ──
     if format_type == "short" and _cd_fmt and not is_fallback_script:
+        # V9.26: anchor lines to their shots BEFORE the hook tournament, so the winning hook is never rewritten
+        # afterwards (soap-bubble run: the tournament's hook was replaced by the show-tell fix)
+        script = _show_tell_gate(script, client)
         try:
             from pipeline.creative_director import direct
             script = direct(script, topic, _cd_fmt, _cd_channel)
         except Exception as _cd_err:
             print(f"[CreativeDirector] Post-pass skipped: {_cd_err}")
         script = _slop_pass(script, client)
-        script = _show_tell_gate(script, client)  # V9.24: the viewer must SEE what they HEAR (before facts + TTS)
         script = _final_fact_gate(script, topic, client)
         if script.get("fact_gate") in ("fixed", "fail"):
             script = _slop_pass(script, client)
