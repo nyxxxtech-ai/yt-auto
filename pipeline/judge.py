@@ -508,11 +508,13 @@ Return JSON ONLY:
         story_rejected, story_note = False, ""
         if os.environ.get("JUDGE_STORY_AUDIT", "1") == "1" and num_segs >= 2:
             try:
-                _topic_txt, _subj = "", ""
+                _topic_txt, _subj, _idea, _spine = "", "", "", ""
                 try:
                     with open("output/script.json") as _sf:
                         _sj = json.load(_sf)
                     _topic_txt = str(_sj.get("topic") or _sj.get("title") or "")
+                    _idea = str(_sj.get("idea") or "").strip()
+                    _spine = " -> ".join(str(x) for x in (_sj.get("spine") or [])[:5])
                 except Exception:
                     pass
                 try:
@@ -526,9 +528,12 @@ Return JSON ONLY:
 TITLE: "{title}"
 TOPIC: "{_topic_txt or title}"
 SUBJECT: "{_subj}"
+CORE IDEA IT MUST CONVEY: "{_idea or 'the topic'}"
+IDEA STEPS (in order): {_spine or 'n/a'}
 NARRATION:
 {_lines}
-Answer strictly. story_score 0-100 = does the narration, read aloud, tell the TOPIC as ONE clear story a viewer
+Answer strictly. A viewer who hears it ONCE must be able to explain the CORE IDEA in their own words; a missing or
+garbled idea step scores <= 55. story_score 0-100 = does the narration, read aloud, tell the TOPIC as ONE clear story a viewer
 understands (what happens, and why/how), in natural spoken English, each line leading into the next (cause,
 contrast, consequence) and the ending paying off the opening? A list of disconnected facts scores <= 60. Score <= 50 if it mostly describes scenery or
 props instead of the topic, if any line is word salad / not sayable, or if the title is nonsense.

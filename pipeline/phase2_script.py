@@ -35,6 +35,43 @@ SLOP_RE = re.compile(
 _QUESTION_END = re.compile(r"(?:^|[,;]\s*(?:but|so|and)?\s*)(?:what|why|how|who|where|which)\b[^.?!]*\.$", re.I)
 
 
+def _spine_block(script: dict) -> str:
+    """V9.38 idea spine: the ONE idea + its cause->effect steps. Every rewriter gets it as a hard constraint (the
+    aurora demo lost 'red needs ~110 s undisturbed' to shot-matching and repeat repair; the ferrofluid title became
+    'pool stays flat' - nothing in the pipeline knew what the video had to convey)."""
+    idea = str(script.get("idea") or "").strip()
+    sp = [str(x).strip() for x in (script.get("spine") or []) if str(x).strip()][:5]
+    if not idea and not sp:
+        return ""
+    out = f"CORE IDEA the viewer must leave with: {idea}\n" if idea else ""
+    if sp:
+        out += "IDEA SPINE (cause -> effect steps the narration must say, in this order): " + " -> ".join(sp) + "\n"
+    return out + ("A rewrite must never remove or blur the spine step its line carries; an invisible cause may be said "
+                  "over a shot that cannot show it, as long as the line also names something visible.\n")
+
+
+def _ensure_spine(script: dict, topic: dict, client) -> dict:
+    """Writer skipped idea/spine -> derive them once (grounded) from the topic and draft before any rewriter runs."""
+    if str(script.get("idea") or "").strip() and script.get("spine"):
+        script["spine"] = [str(x) for x in script["spine"]][:5]
+        print(f"[Spine] idea: {script['idea'][:140]}")
+        return script
+    lines = "\n".join(f"{i}. {sg.get('narration', '')}" for i, sg in enumerate(script.get("segments") or []))
+    p = (f"TOPIC: {topic.get('topic', '')}\nDRAFT NARRATION:\n{lines}\n"
+         "State the ONE idea this Short must make the viewer understand (one literally true cause -> effect sentence) "
+         "and its spine: 2-4 short facts in order (observation -> cause -> mechanism -> consequence) that explain it. "
+         'Use Google Search to keep every fact true. Return ONLY JSON: {"idea": "...", "spine": ["...", "..."]}')
+    try:
+        v = _gen_json_retry(client, p, grounding=True, temperature=0.2)
+        if isinstance(v, dict) and str(v.get("idea") or "").strip():
+            script["idea"] = str(v["idea"]).strip()[:300]
+            script["spine"] = [str(x).strip()[:160] for x in (v.get("spine") or []) if str(x).strip()][:5]
+            print(f"[Spine] derived idea: {script['idea'][:140]}")
+    except Exception as e:
+        print(f"[Spine] unavailable: {e}")
+    return script
+
+
 def _plain_ok(line: str) -> bool:
     """V9.33: spoken lines must sound like a person talking. Rewrites drifted into thesaurus prose ("Constant impacts
     prevent that sluggish crimson pulse ... density remains sufficient", avg word 6.2 letters, 4 long words) while
@@ -143,7 +180,8 @@ def _repeat_repair(script: dict, client) -> dict:
             story = "\n".join(f"{k}. {s.get('narration', '')}" for k, s in enumerate(segs))
             for _att in range(2):
                 try:
-                    p = (f"This YouTube Short repeats itself between lines {i} and {j} ({g}).\nSCRIPT:\n{story}\n"
+                    p = (f"This YouTube Short repeats itself between lines {i} and {j} ({g}).\nSCRIPT:\n{story}\n{_spine_block(script)}"
+                         "Change as FEW words as possible (often only the repeated phrase); keep the line's meaning.\n"
                          f"Rewrite ONLY line {j} so it adds a NEW true detail instead of repeating, uses different content words from every other line, keeps its job and the same "
                          f"visible subject, flows from line {j - 1}, same length (+-2 words), no hype. {_PLAIN_RULE}\n"
                          'Return ONLY JSON: {"line": "..."}')
@@ -175,6 +213,7 @@ def _final_fact_gate(script: dict, topic: dict, client, max_rounds: int = 4) -> 
         p = f"""Fact-check this YouTube Short line by line with Google Search. Be strict about exaggeration.
 SUBJECT: {topic.get('subject') or topic.get('topic', '')}
 VERIFIED CORRECTION (must never be contradicted): {script.get('premise_correction') or 'none'}
+{_spine_block(script)}(If a spine fact itself is false, fix the line AND keep the corrected step in the chain.)
 TITLE: "{script.get('title', '')}"
 ON-SCREEN TEXT: "{script.get('hook_text', '')}"
 LINES:
@@ -374,6 +413,8 @@ COMPANION LAYER - NICHE & FORMAT UPGRADE (SHORT):
 You MUST return your response ONLY as a raw JSON object with no markdown syntax. The JSON structure MUST be exactly like this:
 {{
   "title": "Plain working title, 22-42 chars, subject noun first, no emoji (a title tournament replaces it)",
+  "idea": "PLAN THIS FIRST. The ONE thing the viewer must understand by the end, as one literally true cause -> effect sentence (e.g. 'Oxygen's red glow needs ~110 s without a collision, so it only survives high up where the air is thin; low down only the fast green glow escapes').",
+  "spine": ["2-4 short facts, IN ORDER, that build the idea step by step (observation -> cause -> mechanism -> consequence). Every spine fact must be spoken by one line; lines carry them in this order."],
   "voiceover_plan": "A 2-3 sentence internal plan detailing the emotional arc of the voiceover. How should the narrator sound? Think step-by-step to plan the performance before writing.",
   "vocal_tone": "Select the single best vocal delivery style for this topic. Choose EXACTLY ONE from this list: 'dramatic_whisper', 'suspenseful_mystery', 'energetic_storytelling', 'deep_curiosity', 'bold_authority', 'warm_storyteller', 'dark_revelation', 'playful_wit'. Match the tone to the emotional core of the topic.",
   "description": "one plain sentence saying what the viewer sees and learns\\n📲 Follow our socials & links -> {BEACONS_LINK}\\n\\n#science #physics #shorts",
@@ -1156,6 +1197,7 @@ Return ONLY raw JSON:
     if format_type == "short" and _cd_fmt and not is_fallback_script:
         # V9.26: anchor lines to their shots BEFORE the hook tournament, so the winning hook is never rewritten
         # afterwards (soap-bubble run: the tournament's hook was replaced by the show-tell fix)
+        script = _ensure_spine(script, topic, client)  # V9.38: the idea every rewriter must preserve
         script = _length_pass(script, client)    # V9.28: writers ignore word ranges (43 words over 36 s of footage)
         script = _show_tell_gate(script, client, topic)
         try:
@@ -1296,7 +1338,7 @@ animal or action that the shot does NOT show (e.g. "city streets" over a cave in
 ("this", "here", "watch") that is not on screen. Explaining an invisible cause is fine when the line ALSO names what
 is visible. Lines that match stay "ok". For "fix": rewrite so it refers to what the shot shows, keeping the line's
 true fact and its job in the story; word count -2 to +2; no hype; never invent facts or numbers. {_PLAIN_RULE}
-Line 0 is the HOOK: a fix must keep its question or surprising claim and only swap the wrong visible noun; never turn
+{_spine_block(script)}Line 0 is the HOOK: a fix must keep its question or surprising claim and only swap the wrong visible noun; never turn
 it into scene description ("Watch the sky shimmer...") and never start it with Watch/Look/See.
 STORY FIRST (V9.37): if the line carries the story (its mechanism, fact or number) and its shot is only a prop or setting
 that cannot carry it (grapes in a vineyard under a microwave-plasma explanation), DO NOT turn the line into a
@@ -1376,10 +1418,13 @@ def _table_read(script: dict, topic: dict, client, rounds: int = 2) -> dict:
                             for i, sg in enumerate(segs))
         p = f"""You are the narrator doing the final TABLE READ of a documentary YouTube Short before recording.
 TOPIC: {topic.get('topic', '')}
-TITLE: "{script.get('title', '')}"
+{_spine_block(script)}TITLE: "{script.get('title', '')}"
 ON-SCREEN TEXT: "{script.get('hook_text', '')}"
 {listing}
-Read it aloud as ONE story. Mark a line "fix" ONLY if a real narrator could not say it as written:
+Read it aloud as ONE story. FIRST check the CORE IDEA: after hearing it once, would a viewer be able to explain the
+idea in their own words? Every spine step must be clearly SAID, in order, in plain words; a missing or garbled step =
+"fix" on the line that should carry it, rewritten to say that step (keep its shot fit). A TITLE that contradicts or
+does not point at the idea = "fix". Mark a line "fix" ONLY if a real narrator could not say it as written:
 - not natural spoken English (word salad, garbled grammar, a wrong word such as "shoots" for "chute");
 - it makes no sense on its own, or does not follow from the line before (the story breaks);
 - it describes scenery or props instead of telling the story ("This hand holds grapes in a vineyard" in a story
@@ -1412,16 +1457,47 @@ Return ONLY JSON: {{"title": {{"verdict": "ok", "rewrite": ""}}, "hook_text": {{
             if rw and rw == old.strip():
                 continue
             others = [str(segs[k].get("narration") or "") for k in range(len(segs)) if k != i]
-            ok = bool(rw) and _plain_ok(rw) and _on_story(rw, old, topic) \
-                and abs(len(rw.split()) - len(old.split())) <= 4 and not any(_any_repeat(o, rw) for o in others) \
-                and not (i == 0 and _yn is not None and _yn.search(rw))
+
+            def _why_bad(x: str) -> str:
+                if not x:
+                    return "empty"
+                if not _plain_ok(x):
+                    return "not plain speech (long/rare words)"
+                if not _on_story(x, old, topic):
+                    return "drops the topic"
+                if abs(len(x.split()) - len(old.split())) > 4:
+                    return f"{len(x.split())} words; must be {max(5, len(old.split()) - 4)}-{len(old.split()) + 4}"
+                if any(_any_repeat(o, x) for o in others):
+                    return "repeats a phrase from another line"
+                if i == 0 and _yn is not None and _yn.search(x):
+                    return "yes/no question hook"
+                return ""
+            _bad = _why_bad(rw)
+            if _bad and os.environ.get("TABLE_READ_RETRY", "1") == "1":
+                # V9.38: one targeted retry that states the exact constraint, before the line is ever cut
+                _rp = (f"{_spine_block(script)}SCRIPT:\n{listing}\nRewrite ONLY line {i} (problem: "
+                       f"{str(it.get('why', ''))[:140]}). Your last attempt was rejected: {_bad}. Rules: "
+                       f"{max(5, len(old.split()) - 4)}-{len(old.split()) + 4} words, keep its spine step and true facts, "
+                       f"follow from line {i - 1 if i else 0} and lead into the next line, natural spoken English. "
+                       f"{_PLAIN_RULE}" + (" It is the HOOK: a surprising true statement, not a yes/no question." if i == 0 else "")
+                       + ' Return ONLY JSON: {"line": "..."}')
+                try:
+                    _o = _robust_json_loads(client.generate_text(_rp, use_grounding=False, temperature=0.3, max_tokens=2048)) or {}
+                    _rw2 = str(_o.get("line") or "").strip() if isinstance(_o, dict) else ""
+                    if _rw2 and not _why_bad(_rw2):
+                        rw, _bad = _rw2, ""
+                    else:
+                        _bad = f"{_bad}; retry: {_why_bad(_rw2)}"
+                except Exception as _re:
+                    _bad = f"{_bad}; retry failed: {_re}"
+            ok = not _bad
             if ok:
                 print(f"[TableRead] line {i + 1}: {str(it.get('why', ''))[:90]} -> \"{rw}\"")
                 segs[i]["narration"] = rw
                 segs[i].pop("tts_text", None)
                 changed += 1
             else:
-                print(f"[TableRead] line {i + 1} flagged ({str(it.get('why', ''))[:90]}); no valid rewrite")
+                print(f"[TableRead] line {i + 1} flagged ({str(it.get('why', ''))[:90]}); no valid rewrite ({_bad}): \"{rw[:80]}\"")
                 unresolved.append(i)
         for k, lim in (("title", 80), ("hook_text", 40)):
             r = v.get(k) or {}

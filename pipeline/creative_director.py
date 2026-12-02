@@ -161,8 +161,10 @@ def title_tournament(script: dict, topic: dict, client=None) -> dict:
         if script.get("premise_correction"):
             facts += f"\n- (verified mechanism) {script['premise_correction']}"
         subject = topic.get("subject") or topic.get("plain_title") or topic.get("topic", "")
+        _idea = str(script.get("idea") or "").strip()
         gen = f"""Write 8 YouTube Shorts titles for this video.
 SUBJECT: {subject}
+CORE IDEA OF THE VIDEO (every title must point at THIS, never contradict it): {_idea or "(see payoff)"}
 SPOKEN HOOK (already heard in the video): "{hook}"
 PAYOFF LINE: "{payoff}"
 VERIFIED FACTS (the only claims you may make):
@@ -360,6 +362,7 @@ TOPIC: {topic.get('topic', '')}
 STORY FORMAT: {fmt['name']} — {fmt['brief']}
 FULL SCRIPT (facts you may use — invent nothing beyond these):
 {full_script}
+CORE IDEA the video explains (the hook must open THIS question, never a side detail): {str(script.get("idea") or "").strip() or "(see script)"}
 CURRENT OPENING LINE: "{current}"
 THE LINE THAT MUST FOLLOW IT: "{follow}"
 B-ROLL ON SCREEN DURING THE HOOK (real footage, the line must be about it): "{_hook_shot or segs[0].get('broll_query', '')}"
