@@ -249,9 +249,11 @@ def _shot_ok(m: dict, t: float, win: tuple | None = None) -> bool:
         from pipeline.vision_match import _heuristic_frame_check
         frames = []
         pts = ((win[0] + 0.3, min(win[1] - 0.3, win[0] + 2.4)) if win else (t + 0.6, t + 2.4))
+        from pipeline import yt_moments as _ymb
+        _cb = _ymb.bars_crop(m["path"], m.get("duration", 0))  # V9.27: judge the frame the cut will really use
         for tt in pts:
             b = subprocess.run(["ffmpeg", "-v", "error", "-ss", f"{max(0.0, tt):.2f}", "-i", m["path"], "-frames:v", "1",
-                                "-vf", "scale=540:-2", "-f", "image2pipe", "-vcodec", "mjpeg", "-"],
+                                "-vf", (_cb + "," if _cb else "") + "scale=540:-2", "-f", "image2pipe", "-vcodec", "mjpeg", "-"],
                                capture_output=True, timeout=40).stdout
             if b:
                 frames.append(b)

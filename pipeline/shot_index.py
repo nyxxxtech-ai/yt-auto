@@ -322,8 +322,10 @@ def refine(shots: list[dict], metas: dict, subject: str, hook_first: bool = Fals
         "Times are seconds from the START of that clip (decimals allowed). subject_x_in / subject_x_out = horizontal "
         "centre (0..1) of the main subject at the window's first and last moment (for a vertical 9:16 crop).\n"
         "ok=false if no usable window of at least 2.5 s exists, or the clip does not show what was planned.\n"
+        "shows = what the chosen window LITERALLY shows, as you watched it (<= 16 words: colours, objects, action; "
+        "e.g. 'colourful swirling bubble film under a dark sky', never a guess).\n"
         'Return ONLY JSON: {"clips": [{"clip": "C1", "ok": true, "in": 0.6, "out": 6.2, "subject_x_in": 0.45, '
-        '"subject_x_out": 0.55, "issue": ""}]}')
+        '"subject_x_out": 0.55, "shows": "", "issue": ""}]}')
     payload = {"contents": [{"parts": [{"text": prompt}] + parts}],
                "generationConfig": {"temperature": 0.1, "maxOutputTokens": 4096, "responseMimeType": "application/json",
                                     "thinkingConfig": {"thinkingBudget": 512}}}
@@ -358,6 +360,10 @@ def refine(shots: list[dict], metas: dict, subject: str, hook_first: bool = Fals
         if o_ - i_ < 2.4:
             continue
         sh["in"], sh["out"] = round(a + i_, 2), round(a + o_, 2)
+        _sw = re.sub(r"\s+", " ", str(c.get("shows") or "")).strip()
+        if 3 <= len(_sw.split()) <= 24:  # V9.27: the WATCHED description replaces the 3-still guess (show-tell uses it)
+            sh["shows_storyboard"] = sh.get("shows", "")
+            sh["shows"] = _sw[:160]
         for k_, src in (("sx0", "subject_x_in"), ("sx1", "subject_x_out")):
             try:
                 sh[k_] = max(0.0, min(1.0, float(c.get(src))))

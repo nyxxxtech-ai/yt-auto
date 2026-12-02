@@ -951,6 +951,57 @@ def spare_for_segment(segment_index, duration: float, out_path: str, w: int, h: 
     return _cut(segment_index, idx, sp, plan, duration, out_path, w, h) or ""
 
 
+_BARS: dict = {}
+
+
+def bars_crop(path: str, duration: float = 0.0) -> str:
+    """V9.27: 'crop=w:h:x:y' that removes baked-in black bars (4:3 inside 16:9 pillarbox, letterbox), or ''.
+    cropdetect at 3 points; the LARGEST box wins so a dark scene is never mistaken for bars. Cached per file."""
+    if path in _BARS:
+        return _BARS[path]
+    side = path + ".crop"
+    try:
+        if os.path.exists(side):
+            _BARS[path] = open(side).read().strip()
+            return _BARS[path]
+    except OSError:
+        pass
+    boxes = []
+    d = float(duration or 0) or 30.0
+    for f in (0.15, 0.5, 0.85):
+        try:
+            r = subprocess.run(["ffmpeg", "-v", "info", "-ss", f"{d * f:.2f}", "-i", path, "-t", "0.6",
+                                "-vf", "cropdetect=limit=24:round=2:reset=0", "-an", "-f", "null", "-"],
+                               capture_output=True, text=True, timeout=40)
+            mm = re.findall(r"crop=(\d+):(\d+):(\d+):(\d+)", r.stderr)
+            if mm:
+                boxes.append(tuple(int(v) for v in mm[-1]))
+        except Exception:
+            pass
+    res = ""
+    try:
+        pj = json.loads(subprocess.check_output(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+                                                 "stream=width,height", "-of", "json", path], timeout=30))
+        W, H = int(pj["streams"][0]["width"]), int(pj["streams"][0]["height"])
+        if len(boxes) >= 2:
+            bw, bh = max(b[0] for b in boxes), max(b[1] for b in boxes)
+            bx, by = min(b[2] for b in boxes), min(b[3] for b in boxes)
+            # only real bars: >= 4% removed on an axis, roughly centred, and the content keeps >= 55% of the frame
+            if ((W - bw) >= 0.04 * W or (H - bh) >= 0.04 * H) and bw >= 0.55 * W and bh >= 0.55 * H and \
+                    abs(bx - (W - bw - bx)) <= 0.03 * W + 4 and abs(by - (H - bh - by)) <= 0.03 * H + 4:
+                res = f"crop={bw}:{bh}:{bx}:{by}"
+    except Exception:
+        res = ""
+    _BARS[path] = res
+    try:
+        open(side, "w").write(res)
+    except OSError:
+        pass
+    if res:
+        print(f"[YTMoments] black bars detected in {os.path.basename(path)} -> {res}")
+    return res
+
+
 def _cut(segment_index, idx, ln, plan, duration, out_path, w, h):
     LAST_USED[str(segment_index)] = ln
     m = plan["videos"].get(ln["id"])
@@ -1016,7 +1067,8 @@ def _cut(segment_index, idx, ln, plan, duration, out_path, w, h):
     try:
         # -t BEFORE -i: limits SOURCE seconds, so a 1.25x slow-down keeps all of its (longer) output
         subprocess.run(["ffmpeg", "-v", "error", "-y", "-ss", f"{start:.2f}", "-t", f"{need:.2f}", "-i", m["path"],
-                        "-vf", vf, "-an", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "16", "-pix_fmt", "yuv420p", tmp],
+                        "-vf", ((bars_crop(m["path"], m.get("duration", 0)) + ",") if bars_crop(m["path"], m.get("duration", 0)) else "") + vf,
+                        "-an", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "16", "-pix_fmt", "yuv420p", tmp],
                        check=True, timeout=300)
     except Exception as e:
         print(f"[YTMoments] cut failed seg {idx}: {e}")
