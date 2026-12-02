@@ -614,7 +614,8 @@ def _vision_map(sheets: list[bytes], segments: list[dict], topic: str, subject: 
                "generationConfig": {"temperature": 0.1, "maxOutputTokens": 8192, "responseMimeType": "application/json",
                                     "thinkingConfig": {"thinkingBudget": 512}}}
     from pipeline.gemini import VISION_MODELS
-    for model in dict.fromkeys([GEMINI_FLASH] + VISION_MODELS):
+    from pipeline.gemini import rotate_models as _rmv
+    for model in [m for m in _rmv([GEMINI_FLASH]) if m in VISION_MODELS or m == GEMINI_FLASH]:  # V9.44 health-ordered
         try:
             resp = _post_with_rotation(f"{GEMINI_API_BASE}/models/{model}:generateContent?key={{key}}", payload, timeout=90)
             if resp is not None and resp.status_code == 200:

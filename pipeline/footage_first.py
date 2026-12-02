@@ -221,7 +221,8 @@ def _storyboard(sheets: list[bytes], topic: dict, subject: str, n: int, titles: 
     payload = {"contents": [{"parts": parts}],
                "generationConfig": {"temperature": 0.2, "maxOutputTokens": 8192, "responseMimeType": "application/json",
                                     "thinkingConfig": {"thinkingBudget": 1024}}}
-    for model in dict.fromkeys([GEMINI_FLASH] + VISION_MODELS):
+    from pipeline.gemini import rotate_models as _rmv
+    for model in [m for m in _rmv([GEMINI_FLASH]) if m in VISION_MODELS or m == GEMINI_FLASH]:  # V9.44 health-ordered
         try:
             r = _post_with_rotation(f"{GEMINI_API_BASE}/models/{model}:generateContent?key={{key}}", payload, timeout=120)
             if r is None or r.status_code != 200:
@@ -629,6 +630,7 @@ def scout(topic: dict, n_shots: int = int(os.environ.get("FOOTAGE_TARGET_SHOTS",
     shots, per = [], {}
     print(f"[Footage] storyboard returned {len(sb.get('shots') or [])} shots, {len(sb.get('spares') or [])} spares, "
           f"feasible={sb.get('feasible')}, topic_match={sb.get('topic_match')}")
+    _overflow: list = []
     for sh in sb.get("shots") or []:
         try:
             tile, sc = _norm_tile(sh.get("tile"), index), int(sh.get("score") or 0)
@@ -640,7 +642,11 @@ def scout(topic: dict, n_shots: int = int(os.environ.get("FOOTAGE_TARGET_SHOTS",
             continue
         vid = index[tile]["id"]
         if per.get(vid, 0) >= MAX_PER_SOURCE:
-            print(f"[Footage] shot {tile} skipped: already {MAX_PER_SOURCE} shots from this source")
+            # V9.44: not thrown away - offered to spare promotion first, which allows ONE more shot per source only
+            # if it is far apart and looks clearly different (leaf insect: 7 story shots, 4 dropped here -> 3 shots,
+            # NOT FEASIBLE after 13 min, while V2/V3 held distinct scenes)
+            _overflow.append(sh)
+            print(f"[Footage] shot {tile} deferred: already {MAX_PER_SOURCE} shots from this source (spare candidate)")
             continue
         # V8.6: same-source shots closer than MIN_GAP_S read as one shot twice (judge: "visual duplicate";
         # each cut also runs ~2x the line length into the next tile)
@@ -666,7 +672,7 @@ def scout(topic: dict, n_shots: int = int(os.environ.get("FOOTAGE_TARGET_SHOTS",
         if len(shots) >= max(6, int(n_shots)):
             break
     spares = []
-    for sh in sb.get("spares") or []:  # V8.7: replacement shots from the same footage (checked like shots)
+    for sh in _overflow + list(sb.get("spares") or []):  # V8.7 spares (+ V9.44 per-source overflow first)
         try:
             tile, sc = _norm_tile(sh.get("tile"), index), int(sh.get("score") or 0)
         except (TypeError, ValueError, AttributeError):

@@ -160,7 +160,8 @@ def _vision_pick_hero(paths: list[str], topic: str) -> int | None:
                                         "thinkingConfig": {"thinkingBudget": 256}}}
         from pipeline.config import GEMINI_API_BASE, GEMINI_FLASH
         from pipeline.gemini import _post_with_rotation, VISION_MODELS
-        for model in list(dict.fromkeys([GEMINI_FLASH] + VISION_MODELS))[:5]:
+        from pipeline.gemini import rotate_models as _rmv
+        for model in [m for m in _rmv([GEMINI_FLASH]) if m in VISION_MODELS or m == GEMINI_FLASH][:5]:  # V9.44
             try:
                 r = _post_with_rotation(f"{GEMINI_API_BASE}/models/{model}:generateContent?key={{key}}", payload, timeout=60)
                 if r is None or r.status_code != 200:
