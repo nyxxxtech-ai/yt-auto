@@ -243,8 +243,8 @@ def stat_card_events(text: str, kicker: str, t0: float, t1: float, look: dict,
             target = None
         if target is not None and abs(target) < 1e13:
             decimals = len(raw.split(".")[1]) if "." in raw else 0
-            frames = 12
             count_s = min(0.6, (t1 - t0) * 0.35)
+            frames = max(12, min(24, int(round(count_s * 30))))  # V9.24: one new value per video frame (no ticking)
             for k in range(frames):
                 prog = (k + 1) / frames
                 eased = 1 - (1 - prog) ** 3  # easeOutCubic
@@ -256,8 +256,12 @@ def stat_card_events(text: str, kicker: str, t0: float, t1: float, look: dict,
                     f"\\t({int((e - s) * 1000) - exit_ms},{int((e - s) * 1000)},0.5,\\alpha&HFF&\\fscy40)"
                     if k == frames - 1 else ""
                 )
+                # V9.24 soft entry: fade + rise across the first 4 values (~130 ms) instead of a 1-frame pop
+                ent = ""
+                if k < 4:
+                    ent = f"\\alpha&H{int(255 * (1 - (k + 1) / 4)):02X}&\\fscy{85 + 5 * (k + 1)}"
                 ev.append(
-                    f"Dialogue: 7,{_fmt(s)},{_fmt(e)},MG,,0,0,0,,{base}{tail}}}"
+                    f"Dialogue: 7,{_fmt(s)},{_fmt(e)},MG,,0,0,0,,{base}{ent}{tail}}}"
                     f"{m.group('pre')}{num_s}{{\\c{acc}}}{m.group('post')}"
                 )
             return ev

@@ -497,10 +497,15 @@ def generate_captions(audio_files: List[str], script: Dict[str, Any], format_typ
                                            res=(play_res_x, play_res_y), anchor=_anchor, side=_side))
                 elif re.search(r"\d", str(seg.get("callout"))) or len(str(seg.get("callout")).split()) >= 2:
                     # V9.13: a stat card must carry a number or a 2+ word claim; a lone word ("LOCKED") is filler
+                    # V9.24: dodge the subject: card band y~480-660; subject there -> the free band below the
+                    # (already gone) hook title
+                    _cy = 600
+                    if _anchor and 440 < _anchor[1] < 860:
+                        _cy = 380
                     ass_events.extend(stat_card_events(
                         seg.get("callout"), kicker, time_offset + 0.25,
                         time_offset + min(duration - 0.15, 2.7), look,
-                        res=(play_res_x, play_res_y), y=600,
+                        res=(play_res_x, play_res_y), y=_cy,
                     ))
         segment_spans.append((time_offset, time_offset + duration))
         time_offset += duration

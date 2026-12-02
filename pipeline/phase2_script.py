@@ -154,7 +154,8 @@ TITLE: "{script.get('title', '')}"
 ON-SCREEN TEXT: "{script.get('hook_text', '')}"
 LINES:
 {listing}
-Mark "fix" if a claim is false, overstated (absolutes, 'instantly', 'impenetrable', 'every', 'endless' when not literal),
+Mark "fix" if a claim is false, overstated (absolutes, 'instantly', 'impenetrable', 'every', 'endless' when not literal;
+a metaphor stated as a literal change that does not happen, e.g. "turns liquid into hard rock", "becomes steel"),
 contradicts the correction, or contradicts another line or the title. Lines that are merely loose but true stay "ok".
 ALSO mark "fix" (STORY FLOW) when a line restates a fact another line already gave (e.g. the same height in miles
 and then in kilometres) - the rewrite must add a NEW true fact instead; when units are mixed (use the hook's unit
@@ -166,6 +167,8 @@ For "fix" give a true rewrite that a viewer hears as part of ONE flowing story:
   never with vagueness. Never end on a generic verdict ("is a powerful place", "shows nature's power").
 - must NOT reuse any 3-word phrase that appears in another line (read the other lines and their rewrites together)
 - must still connect to the line before and after it.
+ON-SCREEN TEXT rewrites: 2-5 plain words that name the subject by its real name (never a new or wrong object such as
+calling a cornstarch slurry "soup"), a promise or a number, no full sentence.
 Return ONLY JSON: {{"title": {{"verdict": "ok", "rewrite": ""}}, "hook_text": {{"verdict": "ok", "rewrite": ""}},
 "lines": [{{"i": 0, "verdict": "ok", "why": "", "rewrite": ""}}]}}"""
         try:
@@ -1125,6 +1128,7 @@ Return ONLY raw JSON:
         except Exception as _cd_err:
             print(f"[CreativeDirector] Post-pass skipped: {_cd_err}")
         script = _slop_pass(script, client)
+        script = _show_tell_gate(script, client)  # V9.24: the viewer must SEE what they HEAR (before facts + TTS)
         script = _final_fact_gate(script, topic, client)
         if script.get("fact_gate") in ("fixed", "fail"):
             script = _slop_pass(script, client)
@@ -1147,6 +1151,54 @@ _UNIT_SHORT = {"degree": "°", "degrees": "°", "percent": "%", "meter": "M", "m
                "kilometer": "KM", "kilometers": "KM", "kilometre": "KM", "kilometres": "KM", "seconds": "SEC",
                "second": "SEC", "minutes": "MIN", "minute": "MIN", "hours": "HR", "hour": "HR", "years": "YRS",
                "year": "YR", "feet": "FT", "miles": "MI", "mile": "MI", "tons": "T", "tonnes": "T", "times": "X"}
+
+
+def _show_tell_gate(script: dict, client) -> dict:
+    """One text call: every line is narrated over a FIXED real shot; a line that names something the shot does not
+    show (a city over a cave, 'watch this' over nothing) is rewritten around what IS on screen, keeping its fact.
+    Viewers comment 'you say X but show Y' long before they notice anything else."""
+    try:
+        from pipeline import footage_first as _ff
+        plan = _ff.load()
+    except Exception:
+        plan = None
+    segs = script.get("segments") or []
+    shots = (plan or {}).get("shots") or []
+    n = min(len(segs), len(shots))
+    if n < 2 or os.environ.get("SHOW_TELL_GATE", "1") != "1":
+        return script
+    listing = "\n".join(f'{i}. SHOT ON SCREEN: {shots[i].get("shows", "")}\n   LINE SPOKEN: "{segs[i].get("narration", "")}"'
+                        for i in range(n))
+    p = f"""You are the picture editor of a premium documentary Short. Each LINE is spoken while its SHOT is on screen.
+A viewer must SEE what they HEAR. For each pair mark "fix" when the line names a visible object, place, person,
+animal or action that the shot does NOT show (e.g. "city streets" over a cave interior), or points at something
+("this", "here", "watch") that is not on screen. Explaining an invisible cause is fine when the line ALSO names what
+is visible. Lines that match stay "ok". For "fix": rewrite so it refers to what the shot shows, keeping the line's
+true fact and its job in the story; word count -2 to +2; plain words; no hype; never invent facts or numbers.
+{listing}
+Return ONLY JSON: {{"lines": [{{"i": 0, "verdict": "ok", "why": "", "rewrite": ""}}]}}"""
+    try:
+        v = _robust_json_loads(client.generate_text(p, use_grounding=False, temperature=0.1)) or {}
+    except Exception as e:
+        print(f"[ShowTell] unavailable ({e}); skipped (the judge still checks every segment)")
+        return script
+    fixed = 0
+    for it in (v.get("lines") or []) if isinstance(v, dict) else []:
+        try:
+            i = int(it.get("i"))
+        except (TypeError, ValueError, AttributeError):
+            continue
+        rw = str(it.get("rewrite") or "").strip()
+        if it.get("verdict") == "fix" and rw and 0 <= i < n:
+            old = str(segs[i].get("narration") or "")
+            if abs(len(rw.split()) - len(old.split())) > 4:
+                continue
+            print(f"[ShowTell] line {i + 1}: {str(it.get('why', ''))[:100]} -> \"{rw}\"")
+            segs[i]["narration"] = rw
+            segs[i].pop("tts_text", None)
+            fixed += 1
+    print(f"[ShowTell] {fixed} line(s) re-anchored to their shots; {n - fixed} already matched")
+    return script
 
 
 def _number_callouts(script: dict) -> dict:
