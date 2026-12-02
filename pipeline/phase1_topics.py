@@ -228,6 +228,9 @@ Each object must have exactly these fields:
   machine or building, a kitchen/household thing, the sky). A named lab effect, instability or specialty material
   ("Kaye effect", "Saffman-Taylor instability", "magnetorheological fluid") is NOT a subject - almost nobody has filmed
   it. Put the surprising fact on an everyday subject instead ("shampoo poured on a plate can jump back up").
+- V9.34: the subject must be something that HAPPENS AGAIN and is filmed today. Never ONE past event, disaster or
+  record ("the 1958 Lituya Bay mega-tsunami", "the Tunguska blast"): only movie re-creations exist. Never an effect no
+  camera sees (a supersonic shockwave inside an avalanche); tell the fact through what cameras DO show.
 - NEVER a topic that harms or endangers an animal or a person for show (no freezing/burning/shocking live animals).
 - "common_knowledge": integer 0-100, honest % of adults who ALREADY know the core fact (school-textbook facts like "ice floats because it is less dense", "the moon illusion", "fireworks colors come from metals" score >= 60). Aim for <= 25: a surprising twist on a familiar, filmable thing.
 - "subject": the 1-3 word physical subject the whole video is about (e.g. "mantis shrimp", "ferrofluid", "Bagger 293").

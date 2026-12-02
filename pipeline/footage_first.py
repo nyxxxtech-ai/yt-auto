@@ -557,6 +557,13 @@ def scout(topic: dict, n_shots: int = int(os.environ.get("FOOTAGE_TARGET_SHOTS",
     # fine pass or cut touches their frames. A source whose hi-res fetch fails loses its tiles.
     _picked = {index[_norm_tile(x.get("tile"), index)]["id"] for x in (sb.get("shots") or []) + (sb.get("spares") or [])
                if isinstance(x, dict) and _norm_tile(x.get("tile"), index) in index}
+    try:
+        _tm = int(sb.get("topic_match") if sb.get("topic_match") is not None else 100)
+    except (TypeError, ValueError):
+        _tm = 100
+    if sb.get("feasible") is False and _tm < 40:  # V9.34: dead topic, don't spend ~1 min on hi-res downloads
+        print(f"[Footage] storyboard says infeasible (topic_match={_tm}); skipping hi-res fetch")
+        _picked = set()
     for _vid in sorted(_picked):
         _m = metas.get(_vid)
         if _m and _m.get("lazy"):
