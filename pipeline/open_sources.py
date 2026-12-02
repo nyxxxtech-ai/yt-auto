@@ -352,7 +352,12 @@ def commons_videos(subject: str, queries: list[str] | None = None, n: int = 8, l
                 for fr in (0.12, 0.3, 0.5, 0.7, 0.88):
                     t = int(dur * fr)
                     frames.append((t, f"{base_t}/thumb/{path}/{fname}/330px-seek%3D{t}-{fname}.jpg"))
-            out.append(_cand(id=f"wm_{pg.get('pageid')}", source="Wikimedia Commons", title=title, author=_clean(em.get("Artist"), 60)
+            # V9.31: a 360-480p transcode for ANALYSIS (a 1080p Theora/VP9 file cost 275 s to index on 1/8 OCPU)
+            _lo = sorted([d for d in vi.get("derivatives") or [] if str(d.get("type", "")).startswith("video/webm")
+                          and 300 <= int(d.get("height") or 0) <= 480], key=lambda d: -int(d.get("height") or 0))
+            out.append(_cand(id=f"wm_{pg.get('pageid')}", source="Wikimedia Commons", title=title,
+                             url_ana=str(_lo[0]["src"]).split("?")[0] if _lo else "",
+                             author=_clean(em.get("Artist"), 60)
                              or _clean(em.get("Credit"), 60), license=lic, license_url=_clean(em.get("LicenseUrl"), 120) or lic_url,
                              page_url=str(vi.get("descriptionurl") or ""), url=url, url_hi=o, duration=dur,
                              width=int(ders[0].get("width") if ders else vi.get("width") or 0),

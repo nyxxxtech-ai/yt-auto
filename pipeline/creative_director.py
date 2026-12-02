@@ -384,7 +384,11 @@ Return ONLY JSON: [{{"archetype": "...", "line": "...", "onscreen": "..."}}]"""
         cands = _gen_json(client, gen_prompt, 0.9, list) or []
         cands = [c for c in cands if isinstance(c, dict) and c.get("line")]
         cands = [c for c in cands if not BANNED_OPENERS.search(c["line"]) and not HYPE_RE.search(c["line"])
-                 and 5 <= len(c["line"].split()) <= 12]
+                 and 5 <= len(c["line"].split()) <= 12
+                 # V9.31: absolutes get the winner rewritten into a bland line by the fact gate ("during EVERY
+                 # twilight launch" -> "often form during twilight launches"): drop them before the vote
+                 and not re.search(r"\b(every|always|never|all|everyone|nobody|forever|impossible|any time)\b",
+                                   c["line"], re.I)]
         if not cands:
             return script
         cands.append({"archetype": "original", "line": current, "onscreen": str(script.get("thumbnail_text") or "")})

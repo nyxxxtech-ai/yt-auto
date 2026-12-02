@@ -172,7 +172,9 @@ calling a cornstarch slurry "soup"), a promise or a number, no full sentence.
 Return ONLY JSON: {{"title": {{"verdict": "ok", "rewrite": ""}}, "hook_text": {{"verdict": "ok", "rewrite": ""}},
 "lines": [{{"i": 0, "verdict": "ok", "why": "", "rewrite": ""}}]}}"""
         try:
-            v = _robust_json_loads(client.generate_text(p, use_grounding=True, temperature=0.1)) or {}
+            v = _gen_json_retry(client, p, grounding=True, temperature=0.1)
+            if not v:
+                raise RuntimeError("no usable fact-gate reply after retry")
         except Exception as e:
             print(f"[FactGate] unavailable ({e}); marked unchecked.")
             script["fact_gate"] = "fixed" if fixed_any else "unchecked"
@@ -1156,6 +1158,30 @@ _UNIT_SHORT = {"degree": "°", "degrees": "°", "percent": "%", "meter": "M", "m
                "year": "YR", "feet": "FT", "miles": "MI", "mile": "MI", "tons": "T", "tonnes": "T", "times": "X"}
 
 
+def _gen_json_retry(client, prompt: str, grounding: bool = False, temperature: float = 0.1):
+    """V9.31: one malformed reply ('Expecting , delimiter') used to silently disable a whole gate (show-tell was
+    skipped in the space-jellyfish run). Retry once with a strict-JSON nudge, then salvage the per-line objects."""
+    raw = ""
+    for attempt in range(2):
+        try:
+            raw = client.generate_text(prompt if not attempt else prompt + "\n\nReturn strictly valid JSON only.",
+                                       use_grounding=grounding, temperature=temperature)
+            v = _robust_json_loads(raw)
+            if isinstance(v, dict):
+                return v
+        except Exception as e:
+            print(f"[Gate] JSON attempt {attempt + 1} failed: {str(e)[:80]}")
+    lines = []
+    for mm in re.finditer(r"\{[^{}]*\}", raw or ""):
+        try:
+            o_ = json.loads(mm.group(0), strict=False)
+            if isinstance(o_, dict) and "i" in o_:
+                lines.append(o_)
+        except Exception:
+            pass
+    return {"lines": lines} if lines else {}
+
+
 def _length_pass(script: dict, client) -> dict:
     """Lengthen middle lines that are far under their shot's word budget: ONE call, each line gains one TRUE
     concrete detail about what its shot shows. Hook (line 1) and button (last line) stay short by design.
@@ -1192,10 +1218,9 @@ FULL SCRIPT FOR CONTEXT:
 LINES TO LENGTHEN:
 {listing}
 Return ONLY JSON: {{"lines": [{{"i": 1, "rewrite": "..."}}]}}"""
-    try:
-        v = _robust_json_loads(client.generate_text(p, use_grounding=False, temperature=0.4)) or {}
-    except Exception as e:
-        print(f"[Length] pass unavailable ({e})")
+    v = _gen_json_retry(client, p, grounding=False, temperature=0.4)
+    if not v:
+        print("[Length] pass unavailable (no usable reply)")
         return script
     grown = 0
     for it in (v.get("lines") or []) if isinstance(v, dict) else []:
@@ -1237,10 +1262,9 @@ is visible. Lines that match stay "ok". For "fix": rewrite so it refers to what 
 true fact and its job in the story; word count -2 to +2; plain words; no hype; never invent facts or numbers.
 {listing}
 Return ONLY JSON: {{"lines": [{{"i": 0, "verdict": "ok", "why": "", "rewrite": ""}}]}}"""
-    try:
-        v = _robust_json_loads(client.generate_text(p, use_grounding=False, temperature=0.1)) or {}
-    except Exception as e:
-        print(f"[ShowTell] unavailable ({e}); skipped (the judge still checks every segment)")
+    v = _gen_json_retry(client, p, grounding=False, temperature=0.1)
+    if not v:
+        print("[ShowTell] unavailable (no usable reply); skipped (the judge still checks every segment)")
         return script
     fixed = 0
     for it in (v.get("lines") or []) if isinstance(v, dict) else []:

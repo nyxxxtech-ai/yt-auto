@@ -179,7 +179,9 @@ def _storyboard(sheets: list[bytes], topic: dict, subject: str, n: int, titles: 
         "the steam) over loosely related ones (metal near a vegetable, a pot boiling).\n"
         "story = one sentence: what this footage, in this order, actually shows (the TRUE phenomenon on screen).\n"
         "topic_match = 0-100: how literally the chosen shots show the TOPIC's specific event as stated (100 = the exact "
-        "event is clearly visible in at least 2 shots; 40 = related subject but a different event).\n"
+        "event is clearly visible in at least 2 shots; 40 = related subject but a different event). Generic footage "
+        "of the subject is NOT the phenomenon: ordinary rocket launches for a 'glowing twilight jellyfish plume' topic "
+        "score <= 40 (then fill angle with what the launches DO show).\n"
         "feasible = false ONLY if fewer than "
         f"{MIN_SHOTS} strong, clean, real shots of the SUBJECT exist at all (junk, text overlays, CGI, presenters). "
         "If the subject's footage is strong but does not show the topic's exact event, DO NOT return zero shots: "
@@ -242,7 +244,42 @@ def _too_similar(a, others) -> bool:
         return False
 
 
-def _shot_ok(m: dict, t: float, win: tuple | None = None) -> bool:
+SOFT_KEPT = float(os.environ.get("SOFT_DETAIL_KEPT", "0.55"))
+SOFT_LAP = float(os.environ.get("SOFT_LAP_MAX", "2.2"))
+
+
+def _viewer_softness(m: dict, tt: float, cb: str, sx: float = 0.5):
+    """(native edge strength, detail kept after a 2x down/up round trip) of what the VIEWER sees: the 9:16 crop
+    around the subject (or the full width for sub-1000p sources shown in a band). Calibrated 2026-12-02: an old
+    upscaled shuttle film kept 0.59-0.67 (judge: 'abysmal, blurry, pixelated'); real HD stock/CC kept 0.32-0.43.
+    The old check scaled the whole 1920-px frame to 540 px first, which HIDES softness."""
+    try:
+        import io as _io
+        import numpy as np
+        from PIL import Image
+        W, H = int(m.get("width") or 0), int(m.get("height") or 0)
+        crop = ""
+        if W > H and H >= int(os.environ.get("FOOTAGE_FIT_BELOW_H", "1000")):
+            crop = f"crop=ih*9/16:ih:(iw-ow)*{max(0.0, min(1.0, sx)):.3f}:0"
+        vf = ",".join(x for x in (cb, crop) if x) or "null"
+        b = subprocess.run(["ffmpeg", "-v", "error", "-ss", f"{max(0.0, tt):.2f}", "-i", m["path"], "-frames:v", "1",
+                            "-vf", vf, "-f", "image2pipe", "-vcodec", "png", "-"], capture_output=True, timeout=40).stdout
+        im = Image.open(_io.BytesIO(b)).convert("L")
+
+        def lap(x):
+            a = np.asarray(x, dtype=np.float32)
+            h, w = a.shape
+            c = a[int(h * .15):int(h * .85), int(w * .15):int(w * .85)]
+            return float(np.abs(4 * c[1:-1, 1:-1] - c[:-2, 1:-1] - c[2:, 1:-1] - c[1:-1, :-2] - c[1:-1, 2:]).mean())
+        w, h = im.size
+        n = lap(im)
+        rt = im.resize((w // 2, h // 2), Image.BILINEAR).resize((w, h), Image.BILINEAR)
+        return n, (lap(rt) / n if n > 0 else 1.0)
+    except Exception:
+        return None
+
+
+def _shot_ok(m: dict, t: float, win: tuple | None = None, sx: float = 0.5) -> bool:
     """Local check on the real frames of the shot (t+0.6, t+2.4): blur/black/flat only. With a known scene-true
     window (V9 shot index) the frames come from inside it and the montage scan is unnecessary."""
     try:
@@ -262,6 +299,11 @@ def _shot_ok(m: dict, t: float, win: tuple | None = None) -> bool:
         ok, why = _heuristic_frame_check(frames, trusted=True)
         if not ok:
             print(f"[Footage] shot @{t:.1f}s dropped: {why}")
+            return False
+        _sv = _viewer_softness(m, pts[0], _cb, sx)
+        if _sv and _sv[1] >= SOFT_KEPT and _sv[0] < SOFT_LAP:
+            print(f"[Footage] shot @{t:.1f}s dropped: soft/upscaled in the viewer's crop "
+                  f"(edge {_sv[0]:.2f}, detail kept {_sv[1]:.2f}) - would read as blurry/pixelated")
             return False
         # V8.9: fast-cut montage/compilation around this moment -> the keyframe was a 1-second glimpse; the cut
         # (and every neighbouring spare) lands on unrelated material (rocket -> ISS -> lunar rover).
@@ -542,7 +584,8 @@ def scout(topic: dict, n_shots: int = int(os.environ.get("FOOTAGE_TARGET_SHOTS",
         if _too_similar(index[tile].get("thumb"), [index[x["tile"]].get("thumb") for x in shots]):
             print(f"[Footage] shot {tile} skipped: looks like a shot already chosen (judge would flag a duplicate)")
             continue
-        if not _shot_ok(metas[vid], index[tile]["t"], _win(index[tile])):
+        if not _shot_ok(metas[vid], index[tile]["t"], _win(index[tile]),
+                        float(sh.get("subject_x") if sh.get("subject_x") is not None else 0.5)):
             continue
         per[vid] = per.get(vid, 0) + 1
         shots.append({"id": vid, "t": index[tile]["t"], "tile": tile, "score": sc,
@@ -563,7 +606,8 @@ def scout(topic: dict, n_shots: int = int(os.environ.get("FOOTAGE_TARGET_SHOTS",
         vid = index[tile]["id"]
         if _too_similar(index[tile].get("thumb"), [index[x["tile"]].get("thumb") for x in shots + spares]):
             continue
-        if vid not in metas or not _shot_ok(metas[vid], index[tile]["t"], _win(index[tile])):
+        if vid not in metas or not _shot_ok(metas[vid], index[tile]["t"], _win(index[tile]),
+                                            float(sh.get("subject_x") if sh.get("subject_x") is not None else 0.5)):
             continue
         spares.append({"id": vid, "t": index[tile]["t"], "tile": tile, "score": sc,
                        "why": re.sub(r"\s+", " ", str(sh.get("shows") or "")).strip()[:160],

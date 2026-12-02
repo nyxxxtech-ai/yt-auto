@@ -286,6 +286,23 @@ def fetch_hires(m: dict) -> bool:
     """Swap a lazy analysis meta to the full-quality file in place. False -> the source must not be used."""
     if not m.get("lazy"):
         return True
+    if m.get("hires_url"):  # V9.31 direct open-licence file (Wikimedia transcode)
+        from pipeline import open_sources as osrc
+        out = m.get("hires_out") or (m["path"].replace(".ana.webm", ".webm"))
+        if not osrc.stream_download(m["hires_url"], out):
+            return False
+        try:
+            pj = json.loads(subprocess.check_output(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+                                                     "stream=width,height:format=duration", "-of", "json", out], timeout=60))
+            st = (pj.get("streams") or [{}])[0]
+            dur = float((pj.get("format") or {}).get("duration") or 0)
+        except Exception:
+            return False
+        if abs(dur - float(m.get("duration") or 0)) > 2.0 or int(st.get("height") or 0) < 480:
+            return False
+        m.update({"path": out, "width": int(st.get("width") or 0), "height": int(st.get("height") or 0),
+                  "duration": dur, "lazy": False})
+        return True
     hm = _download(m["id"])
     if not hm:
         return False
@@ -445,6 +462,28 @@ def _download_direct(c: dict) -> dict | None:
     from pipeline import open_sources as osrc
     os.makedirs(CACHE, exist_ok=True)
     out = os.path.join(CACHE, re.sub(r"[^\w.-]", "_", c["id"]) + (".webm" if re.search(r"\.webm($|\?)", c["url"]) else ".mp4"))
+    # V9.31 lazy hi-res for direct files: analyse the small transcode, fetch the full one only if a shot is picked
+    if c.get("url_ana") and os.environ.get("FOOTAGE_LAZY_HIRES", "1") == "1" and \
+            not (os.path.exists(out) and os.path.getsize(out) > 100_000):
+        ana = os.path.join(CACHE, re.sub(r"[^\w.-]", "_", c["id"]) + ".ana.webm")
+        if (os.path.exists(ana) and os.path.getsize(ana) > 50_000) or osrc.stream_download(c["url_ana"], ana):
+            try:
+                pj = json.loads(subprocess.check_output(["ffprobe", "-v", "error", "-select_streams", "v:0",
+                                                         "-show_entries", "stream=width,height:format=duration",
+                                                         "-of", "json", ana], timeout=60))
+                st = (pj.get("streams") or [{}])[0]
+                dur = float((pj.get("format") or {}).get("duration") or 0)
+                if dur >= 6 and int(st.get("height") or 0) >= 240:
+                    meta = {**c, "path": ana, "lazy": True, "hires_url": c["url"], "hires_out": out,
+                            "width": int(c.get("width") or 0) or int(st.get("width") or 0),
+                            "height": int(c.get("height") or 0) or int(st.get("height") or 0),
+                            "duration": dur, "channel_url": c.get("page_url", "")}
+                    meta.pop("preview_frames", None)
+                    print(f"[YTMoments] got {c.get('source')} for analysis {st.get('width')}x{st.get('height')} "
+                          f"(hi-res {meta['width']}x{meta['height']} on demand) {dur:.0f}s '{str(c.get('title', ''))[:50]}'")
+                    return meta
+            except Exception:
+                pass
     if not (os.path.exists(out) and os.path.getsize(out) > 100_000) and not osrc.stream_download(c["url"], out):
         return None
     try:
