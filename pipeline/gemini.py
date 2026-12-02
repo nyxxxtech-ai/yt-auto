@@ -612,7 +612,9 @@ class GeminiClient:
         if use_grounding:
             payload["tools"] = [{"google_search": {}}]
             # gemini-2.5-flash is closed to new projects (404 on the newer keys): cascade grounding too
-            models_to_try = ["gemini-2.5-flash", "gemini-3-flash-preview", "gemini-3.5-flash", "gemini-flash-latest"]
+            # V9.42: grounded calls (fact gate, spine, research) rotate over the WHOLE full ladder like every other
+            # call; the fixed 4-model list skipped 3.6/3.7/3.8-flash while 3-flash-preview was spent
+            models_to_try = ["gemini-2.5-flash"] + [m for m in rotate_models([GEMINI_FLASH]) if m in FULL_MODELS]
         else:
             models_to_try = rotate_models([model_name])  # V9.19: healthy full models before lite ones
 

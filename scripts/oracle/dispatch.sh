@@ -79,7 +79,9 @@ for stg in "$FLEET_DIR"/staging/*/; do
       log "applied staged deploy -> $c"
       # ANY code change must pass a fresh no-upload verification run + review before publishing again
       rm -f "$FLEET_DIR/.v6_verified" "$FLEET_DIR/.v6_test_done"
-      rm -rf "$FLEET_DIR/.v6_tests"   # V9.29: new code -> every channel is re-verified
+      # V9.29: new code -> every channel is re-verified. V9.42: keep the round-robin pointer ("last") so a deploy
+      # does not restart the round at ch1 forever (5 deploys in a day = ch2-ch5 never tested)
+      rm -f "$FLEET_DIR"/.v6_tests/*.ok "$FLEET_DIR/.v6_tests/all_done"
       rm -f "$FLEET_DIR/$c/output/.judge_pending"   # V9.39: a video made by old code is never judged as new
     else
       touch "$stg/.ready"   # copy failed (disk?) -> retry next tick instead of leaving a half deploy

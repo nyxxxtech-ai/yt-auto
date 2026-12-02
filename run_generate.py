@@ -100,7 +100,37 @@ Return ONLY a JSON list of strings."""
             queries.append(item)
     return queries
 
+class _PhaseTimer:
+    """V9.42: after every '[Phase N]' / storyboard / judge marker, also print '[Timing] +<s>s' (a separate line, so
+    the log patterns run_slot.sh greps keep working) - the logs then show where the 1/8-OCPU box spends its time."""
+    _MARK = ("[Phase ", "[Footage] storyboard ", "[Judge AI] Score", "[TableRead] round", "[Spine]")
+
+    def __init__(self, stream):
+        self._s, self._t0, self._last = stream, time.time(), time.time()
+
+    _pending = False
+
+    def write(self, data):
+        n = self._s.write(data)
+        try:
+            d = str(data)
+            if any(d.startswith(m) for m in self._MARK):
+                self._pending = True
+            if self._pending and "\n" in d:  # print() sends the newline as its own write
+                now = time.time()
+                self._s.write(f"[Timing] +{now - self._t0:.0f}s total, {now - self._last:.0f}s since last mark\n")
+                self._last, self._pending = now, False
+        except Exception:
+            pass
+        return n
+
+    def __getattr__(self, k):
+        return getattr(self._s, k)
+
+
 def main():
+    if os.environ.get("PHASE_TIMING", "1") == "1" and not isinstance(sys.stdout, _PhaseTimer):
+        sys.stdout = _PhaseTimer(sys.stdout)
     parser = argparse.ArgumentParser(description="yt-auto Video Generator")
     parser.add_argument("--format", choices=["short", "long"], required=True, help="Video format to generate")
     parser.add_argument("--resume", action="store_true", help="Resume generation from existing files in output/")

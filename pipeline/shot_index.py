@@ -53,7 +53,10 @@ def all_keyframes(path: str, duration: float, cap: int = 400) -> list[tuple[floa
         out.sort(key=lambda x: x[0])
         # V9.35: VP9/WebM sources (Wikimedia) can carry 4 keyframes per second; 400 CLIP passes on this CPU took
         # 99 s for ONE source. ~1.3 keyframes/s is ample for shot boundaries (sub-0.75 s shots are montage anyway).
-        cap = min(cap, max(40, int(duration / 0.75)))
+        # V9.42: one keyframe per ~1.5 s, at most 150 per source. A Wikimedia source still sent 400 keyframes through
+        # CLIP (356 s of an 882 s storyboard). Shots < MIN_WIN_S (3 s) are discarded anyway and the exact in/out come
+        # from the native-video fine pass + ffmpeg scene bounds, so this finds the same usable shots.
+        cap = min(cap, int(os.environ.get("KF_CAP", "150")), max(40, int(duration / 1.5)))
         if len(out) > cap:
             step = len(out) / cap
             out = [out[int(i * step)] for i in range(cap)]

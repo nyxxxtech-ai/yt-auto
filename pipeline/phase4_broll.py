@@ -2308,6 +2308,13 @@ def _image_to_ken_burns_video(
 
 # ── Fallback: Pollinations.ai (AI-generated, 4K resolution) ────────────────
 
+def rotate_models_safe(rm, first: str) -> list:
+    try:
+        return list(rm([first]))
+    except Exception:
+        return [first]
+
+
 def _pollinations_image(query: str, img_path: str, w: int = 1080, h: int = 1920) -> bool:
     """Returns True if 4K cinematic stock image was downloaded successfully via Pollinations AI."""
     # V9.37: AI-generated images are AI slop on a real-footage documentary channel (the judge's own rule 6 bans
@@ -2513,7 +2520,6 @@ def _expand_query(query: str, channel: str, n: int = 5, narration: str = "", top
             f"3. Focus on real-world visual proof and authentic documentary footage.\n"
             f"Return ONLY a JSON array of strings."
         )
-        url = f"{GEMINI_API_BASE}/models/{GEMINI_FLASH}:generateContent?key={{key}}"
         payload = {
             "contents": [{"role": "user", "parts": [{"text": prompt_text}]}],
             "generationConfig": {
@@ -2521,7 +2527,18 @@ def _expand_query(query: str, channel: str, n: int = 5, narration: str = "", top
                 "responseMimeType": "application/json",
             },
         }
-        resp = _post_with_rotation(url, payload, timeout=30)
+        resp = None
+        from pipeline.gemini import rotate_models as _rmq
+        for _qm in rotate_models_safe(_rmq, GEMINI_FLASH):  # V9.42: rotate on quota/overload like every call
+            try:
+                resp = _post_with_rotation(f"{GEMINI_API_BASE}/models/{_qm}:generateContent?key={{key}}", payload, timeout=30)
+                if resp is not None and resp.status_code == 200:
+                    break
+            except Exception:
+                resp = None
+                continue
+        if resp is None:
+            raise RuntimeError("query expansion: no model answered")
         raw = resp.json()["candidates"][0]["content"]["parts"][0]["text"]
         items = json.loads(raw)
         if isinstance(items, list):
