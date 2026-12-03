@@ -512,6 +512,56 @@ def main():
                 break
             
             if review_result.get("story_rejected"):  # V9.37: new footage cannot fix a script
+                # V10.19 SURGICAL story fix: the judge names the failing lines (script_flags). Rewrite only those,
+                # re-test the story BEFORE spending a render, re-voice (one take), re-cut only lines that changed or
+                # grew, reuse all other footage + music, re-render, re-judge. Once per video.
+                if not getattr(main, "_story_fix_done", False) and attempt < max_attempts and \
+                        os.environ.get("JUDGE_STORY_FIX", "1") == "1":
+                    main._story_fix_done = True
+                    try:
+                        _chg = phase2.repair_story_lines(script, topic, review_result.get("script_flags") or [], reason)
+                    except Exception as _sfe:
+                        print(f"[StoryFix] failed: {_sfe}")
+                        _chg = []
+                    if _chg:
+                        try:
+                            with open(script_json_path, "w") as f:
+                                json.dump(script, f, indent=2)
+                            _old_d = list(tts_durations or [])
+                            print(f"[StoryFix] re-voicing the narration (one take); re-cutting changed lines {[i + 1 for i in _chg]}")
+                            audio_files = phase3.generate_audio(script)
+                            tts_durations = [get_wav_duration(f) for f in audio_files] if audio_files else []
+                            _recut = sorted(set(_chg) | {i for i, d in enumerate(tts_durations)
+                                                          if i < len(_old_d) and d > _old_d[i] + 0.35})
+                            try:  # the cutting plan serves each planned shot once: release the lines to re-cut
+                                from pipeline import yt_moments as _ymx
+                                _pl = _ymx.build_plan()
+                                _pl["served"] = [x for x in (_pl.get("served") or []) if str(x).split("_")[0] not in {str(i) for i in _recut}]
+                                _ymx._save_plan(_pl)
+                            except Exception as _ue:
+                                print(f"[StoryFix] plan release skipped: {_ue}")
+                            for idx in _recut:
+                                for f_old in [f"output/broll_{idx}.mp4", f"output/broll_{idx}_b.mp4", f"output/broll_{idx}_a_norm.mp4",
+                                              f"output/broll_{idx}_b_norm.mp4", f"output/broll_{idx}_normalized.mp4"]:
+                                    if os.path.exists(f_old):
+                                        os.remove(f_old)
+                                os.environ["BROLL_REPAIR_MODE"] = "0"
+                                seg = script["segments"][idx]
+                                broll_files[idx] = phase4.fetch_broll(
+                                    seg.get("broll_query", ""), args.format, idx,
+                                    duration=tts_durations[idx] if idx < len(tts_durations) else 6.0,
+                                    narration=seg.get("narration", ""), alt_queries=seg.get("broll_queries"),
+                                    used_urls=used_urls, channel=channel_niche, topic=topic.get("topic", ""))
+                            os.environ.pop("BROLL_REPAIR_MODE", None)
+                            captions_ass = phase5.generate_captions(audio_files, script, args.format)
+                            final_video = phase7.assemble_video(broll_files, audio_files, captions_ass, music_path, script, args.format)
+                            for _k, _sg in enumerate(review_metadata.get("segments") or []):
+                                if _k < len(script["segments"]):
+                                    _sg["narration"] = script["segments"][_k].get("narration", "")
+                            attempt += 1
+                            continue
+                        except Exception as _sfe2:
+                            print(f"[StoryFix] rebuild failed: {_sfe2}")
                 print("[Judge AI] narration does not tell the topic's story; footage repair cannot fix it. Not approved.")
                 break
             if not failed_segs:

@@ -1849,6 +1849,87 @@ def _story_gate(script: dict, topic: dict, client) -> dict:
     return script
 
 
+def repair_story_lines(script: dict, topic: dict, flags: list, judge_why: str) -> list:
+    """V10.19 SURGICAL story repair after the final judge's verdict: rewrite ONLY the lines it flagged (0-based
+    `script_flags`), same word budget and rules as the pre-render gate, fact-checked, then re-tested with the
+    judge's own story test BEFORE any re-render is spent. Returns the changed 0-based indices ([] = nothing
+    usable; the caller then stops as before). 12-03: three rendered videos were thrown away on story 45-55 although
+    the judge named exactly which lines failed (trench run: lines 3-4 'wander off into trench art')."""
+    import copy as _cp
+    segs = script.get("segments") or []
+    bad = sorted({int(x) for x in flags if str(x).lstrip("-").isdigit() and 0 <= int(x) < len(segs)})
+    if not bad:
+        return []
+    try:
+        from pipeline.judge import story_audit
+        from pipeline import footage_first as _ff
+        plan = _ff.load() or {}
+        shots = plan.get("shots") or []
+    except Exception as e:
+        print(f"[StoryFix] unavailable: {e}")
+        return []
+    client = GeminiClient()
+    rows = []
+    for i, sg in enumerate(segs):
+        wb = _ff.word_budget(shots[i]) if i < len(shots) else None
+        n = len(str(sg.get("narration", "")).split())
+        rng = f"{max(6, wb - 4)}-{wb} words" if wb else f"{max(6, n - 3)}-{n + 3} words"
+        show = f" | on screen: {shots[i].get('shows', '')}" if i < len(shots) else ""
+        rows.append(f"{i}. {'REWRITE' if i in bad else 'keep   '} ({rng}{show}) {sg.get('narration', '')}")
+    p = (f"{_spine_block(script)}TOPIC: {topic.get('topic', '')}\nNARRATION (one line per shot, already voiced and cut):\n"
+         + "\n".join(rows)
+         + f"\nThe final reviewer rejected the video: \"{judge_why[:300]}\". Rewrite ONLY the lines marked REWRITE "
+         "so the whole narration tells the CORE IDEA as one connected story (cause -> effect), each rewritten line "
+         "leading from the line before into the line after, in its word range, describing what its shot shows; "
+         "keep every other line word for word. Plain spoken words, real mechanism names, true facts only; line 0 "
+         "is never a yes/no question. " + _PLAIN_RULE
+         + ' Return ONLY JSON: {"lines": {"<index>": "<new line>"}}')
+    out = _gen_json_retry(client, p, grounding=False, temperature=0.4)
+    new = out.get("lines") if isinstance(out, dict) else None
+    if not isinstance(new, dict):
+        print("[StoryFix] rewrite reply unusable")
+        return []
+    trial = _cp.deepcopy(script)
+    tsegs = trial["segments"]
+    try:
+        from pipeline.creative_director import YESNO_RE as _yn
+    except Exception:
+        _yn = None
+    changed = []
+    for k, rw in new.items():
+        try:
+            i = int(k)
+        except (TypeError, ValueError):
+            continue
+        if i not in bad:
+            continue
+        rw, old = str(rw or "").strip(), str(tsegs[i].get("narration") or "")
+        if not rw or rw == old or not _plain_ok(rw) or not _on_story(rw, old, topic) or (i == 0 and _yn and _yn.search(rw)):
+            continue
+        tsegs[i]["narration"] = rw
+        tsegs[i].pop("tts_text", None)
+        changed.append(i)
+    if not changed:
+        print("[StoryFix] no usable rewrite of the flagged lines")
+        return []
+    trial = _final_fact_gate(trial, topic, client, max_rounds=2)
+    trial = _repeat_guarantee(trial, topic, client)
+    spine = " -> ".join(str(x) for x in (trial.get("spine") or [])[:5])
+    v = story_audit(str(trial.get("title") or ""), str(topic.get("topic") or ""), str(plan.get("subject") or ""),
+                    str(trial.get("idea") or ""), spine, [str(sg.get("narration") or "") for sg in trial["segments"]],
+                    allow_lite=True)
+    sc = int((v or {}).get("story_score") or 0)
+    need = int(os.environ.get("STORY_FIX_MIN", "70"))
+    print(f"[StoryFix] lines {[i + 1 for i in changed]} rewritten; re-test story {sc}/100 (need {need})"
+          + (f" - {str((v or {}).get('why', ''))[:140]}" if v else " (audit unavailable)"))
+    if not v or sc < need:
+        return []
+    script["segments"] = trial["segments"]
+    for i in changed:
+        print(f"[StoryFix] line {i + 1}: \"{script['segments'][i].get('narration', '')}\"")
+    return changed
+
+
 def _snapshot_story(segs: list) -> tuple:
     """(deep copy of the lines, footage-plan text) - the repair may drop lines WITH their shots."""
     import copy as _cp
