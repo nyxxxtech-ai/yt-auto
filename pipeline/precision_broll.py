@@ -155,11 +155,45 @@ def _keep_len(src: str, duration: float) -> float:
     return round(max(duration, min(L - 0.05, 2 * duration + 1.0)), 3)
 
 
+def _clean_span(src: str, duration: float):
+    """V9.47 (offset, length) of the source that contains NO hard cut or baked-in graphic, at least `duration` long.
+    A Pexels tanker clip ended in a promo slash-wipe that landed on screen in the business demo (only frames near the
+    start were inspected). None = no clean span long enough -> try the next candidate."""
+    keep = _keep_len(src, duration)
+    try:
+        import subprocess
+        L = float(subprocess.check_output(["ffprobe", "-v", "error", "-show_entries", "format=duration",
+                                           "-of", "csv=p=0", src], timeout=30).strip())
+        from pipeline.yt_moments import _scene_cuts
+        cuts = _scene_cuts(src, 0.0, min(L, keep + 0.4))
+    except Exception:
+        return (0.0, keep)
+    if not cuts:
+        return (0.0, keep)
+    if cuts[0] >= duration + 0.25:
+        return (0.0, round(cuts[0] - 0.15, 3))
+    bounds = [0.0] + cuts + [L]
+    a, b = max(zip(bounds, bounds[1:]), key=lambda ab: ab[1] - ab[0])
+    if b - a - 0.3 >= duration:
+        off = round(a + 0.15, 3)
+        return (off, round(min(b - 0.15 - off, 2 * duration + 1.0), 3))
+    return None
+
+
 def _finalize(pb, cand: dict, segment_index, out_path, w, h, duration, channel, used_urls, label: str,
               query: str, narration: str, topic: str) -> bool:
     tmp = f"output/temp_precision_{segment_index}.mp4"
     if not pb._download_video_robust(cand["video_url"], tmp, segment_index, candidate_info=cand,
                                      query=query, narration=narration, topic=topic):
+        return False
+    _span = _clean_span(tmp, duration)
+    if _span is None:
+        print(f"[Precision] Segment {segment_index}: '{str(cand.get('title', ''))[:50]}' has a cut/graphic inside every "
+              f"usable span; next candidate")
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
         return False
     pb._mark_used_url(cand["video_url"], used_urls)
     pb._mark_used_url(pb._candidate_fingerprint(cand), used_urls)
@@ -174,7 +208,7 @@ def _finalize(pb, cand: dict, segment_index, out_path, w, h, duration, channel, 
                            "title": cand.get("title", ""), "uploader_name": cand.get("source", "")}, cf)
     except Exception:
         pass
-    pb._image_to_ken_burns_video(tmp, out_path, w, h, _keep_len(tmp, duration), niche=channel, caption="")
+    pb._image_to_ken_burns_video(tmp, out_path, w, h, _span[1], niche=channel, caption="", start_offset=_span[0])
     try:
         os.remove(tmp)
     except OSError:
