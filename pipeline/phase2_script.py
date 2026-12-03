@@ -1429,7 +1429,8 @@ ON-SCREEN TEXT: "{script.get('hook_text', '')}"
 {listing}
 Read it aloud as ONE story. FIRST check the CORE IDEA: after hearing it once, would a viewer be able to explain the
 idea in their own words? Every spine step must be clearly SAID, in order, in plain words; a missing or garbled step =
-"fix" on the line that should carry it, rewritten to say that step (keep its shot fit). A TITLE that contradicts or
+"fix" on the line that should carry it, rewritten to say that step (keep its shot fit). Line 0 is the HOOK won in a
+tournament: it never carries a spine step - spine steps go on lines 1..n - and is only fixed if it is unsayable. A TITLE that contradicts or
 does not point at the idea = "fix". Mark a line "fix" ONLY if a real narrator could not say it as written:
 - not natural spoken English (word salad, garbled grammar, a wrong word such as "shoots" for "chute");
 - it makes no sense on its own, or does not follow from the line before (the story breaks);
@@ -1463,6 +1464,11 @@ or flow better."""
             old = str(segs[i].get("narration") or "")
             rw = str(it.get("rewrite") or "").strip()
             if rw and rw == old.strip():
+                continue
+            if i == 0 and str(it.get("severity") or "").lower() != "unsayable" and _plain_ok(old):
+                # V9.47: the spine check replaced the tournament hook "Twenty million barrels squeeze through one tiny
+                # water path." with the flat spine step "A massive oil tanker carries crude oil across the open sea."
+                print(f"[TableRead] line 1 is the hook; kept (spine steps belong to lines 2..n): \"{old}\"")
                 continue
             others = [str(segs[k].get("narration") or "") for k in range(len(segs)) if k != i]
 
@@ -1689,10 +1695,13 @@ def _story_gate(script: dict, topic: dict, client) -> dict:
             print("[StoryGate] repair reply unusable; retesting as is")
             continue
         changed = 0
+        _bad1 = {int(x) for x in bad if str(x).strip().lstrip("-").isdigit()}
         for i, rw in enumerate(new):
             rw, old = str(rw or "").strip(), str(segs[i].get("narration") or "")
             if not rw or rw == old or not _plain_ok(rw) or not _on_story(rw, old, topic):
                 continue
+            if i == 0 and 1 not in _bad1 and 0 not in _bad1:
+                continue  # V9.47: keep the tournament hook unless the reviewer named it
             if i == 0 and _yn is not None and _yn.search(rw):
                 continue
             segs[i]["narration"] = rw
