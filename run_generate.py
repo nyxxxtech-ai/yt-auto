@@ -209,6 +209,13 @@ def main():
                     print(f"[Footage] scout error: {_fe}")
                     _fp = None
                 if _fp:
+                    try:  # V10.11: remember subjects whose real footage carried a storyboard (footage-led topics)
+                        from pipeline import topic_ledger as _tlp
+                        _tlp.note(topic.get("topic", ""), "feasible",
+                                  f"{len(_fp.get('shots') or [])} shots from {len({x.get('id') for x in _fp.get('shots') or []})} sources",
+                                  subject=str(_fp.get("subject") or topic.get("subject") or ""))
+                    except Exception:
+                        pass
                     if _fp.get("retarget") and (_fp.get("angle") or _fp.get("story")):
                         # V9.23 reframe-not-reject: the topic follows the most surprising TRUE angle the real
                         # footage shows (storyboard 'angle'), instead of a 10-min scout being thrown away
@@ -495,6 +502,11 @@ def main():
             # Genuine quality gate: status == PASSED, score >= 85, zero failed segments
             if status == "PASSED" and score >= 85 and not failed_segs:
                 print(f"[Judge AI] Video PASSED the quality review with authentic score {score}/100.")
+                try:
+                    from pipeline import topic_ledger as _tlm
+                    _tlm.note(topic.get("topic", ""), "made", f"judge {score}", subject=str(topic.get("subject") or ""))
+                except Exception:
+                    pass
                 with open("output/judge_report.json", "w") as rf:
                     json.dump(review_result, rf, indent=2)
                 break

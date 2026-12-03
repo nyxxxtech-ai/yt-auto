@@ -68,12 +68,51 @@ def _seed() -> dict:
     return d
 
 
+def _seed_proven(d: dict) -> dict:
+    """V10.11 one-time: topics whose storyboard was FEASIBLE in this channel's recent logs = subjects with proven
+    real footage (the topic generator is steered to NEW angles on them)."""
+    import glob
+    n = 0
+    try:
+        chan = os.path.basename(os.getcwd())
+        logs = os.environ.get("FLEET_LOG_DIR", "/opt/yt-auto-fleet/logs")
+        cutoff = time.time() - float(os.environ.get("LEDGER_PROVEN_SEED_DAYS", "30")) * 86400
+        for f in sorted(glob.glob(os.path.join(logs, f"*_{chan}_short.log"))):
+            if os.path.getmtime(f) < cutoff:
+                continue
+            cur = ""
+            for ln in open(f, errors="ignore"):
+                m = re.search(r"Final Selected Topic: (.+)", ln) or re.search(r"-> trying '(.+)'\s*$", ln)
+                if m:
+                    cur = m.group(1).strip()
+                elif cur and re.search(r"\[Footage\] storyboard \d+ shots from \d+ source\(s\) in \d+s -> FEASIBLE", ln):
+                    if not any(e.get("outcome") == "feasible" and e.get("topic") == cur[:200] for e in d["topics"]):
+                        d["topics"].append({"topic": cur[:200], "subject": "", "outcome": "feasible", "why": "seeded",
+                                            "t": os.path.getmtime(f), "stems": sorted(_stems(cur))})
+                        n += 1
+    except Exception as e:
+        print(f"[Ledger] proven seed skipped: {e}")
+    d["seeded_proven"] = time.time()
+    if n:
+        print(f"[Ledger] seeded {n} proven-footage topic(s) from this channel's recent logs")
+    try:
+        with open(PATH + ".tmp", "w") as f:
+            json.dump(d, f, indent=1)
+        os.replace(PATH + ".tmp", PATH)
+    except Exception:
+        pass
+    return d
+
+
 def _load() -> dict:
     if not os.path.exists(PATH):
-        return _seed()
+        return _seed_proven(_seed())
     try:
         d = json.load(open(PATH))
-        return d if isinstance(d, dict) and isinstance(d.get("topics"), list) else {"topics": []}
+        d = d if isinstance(d, dict) and isinstance(d.get("topics"), list) else {"topics": []}
+        if "seeded_proven" not in d:
+            d = _seed_proven(d)
+        return d
     except Exception:
         return {"topics": []}
 
@@ -151,5 +190,26 @@ def avoid_hint(n: int = 10) -> str:
             if len(subs) >= n:
                 break
         return ", ".join(subs)
+    except Exception:
+        return ""
+
+
+def proven_hint(n: int = 12) -> str:
+    """Subjects whose real footage carried a storyboard (or a passed video) in the last 180 days, newest first."""
+    try:
+        now, seen, out = time.time(), set(), []
+        for e in reversed(_load()["topics"]):
+            if e.get("outcome") not in ("feasible", "made") or now - float(e.get("t") or 0) > 180 * 86400:
+                continue
+            if blocked(str(e.get("topic") or "")):  # a later footage failure on the same topic wins
+                continue
+            lab = (e.get("subject") or e.get("topic") or "").strip()
+            key = lab.lower()[:40]
+            if lab and key not in seen:
+                seen.add(key)
+                out.append(lab[:70] if not e.get("subject") else f"{e['subject']} (e.g. '{str(e.get('topic', ''))[:60]}')")
+            if len(out) >= n:
+                break
+        return "; ".join(out)
     except Exception:
         return ""

@@ -372,12 +372,78 @@ def _extract_model_name(url_template: str) -> str:
 
 
 # V9.19 model rotation: ONE best-first quality ladder for every call site (full flash models before lite ones).
+def _discover_models(base: list[str]) -> list[str]:
+    """V10.12 self-healing model list (the pipeline must survive a year of Google renaming/retiring models).
+    Once a day (cache shared by the fleet) list the models this key can call: NEW gemini-X(.Y)-flash[-lite] models
+    join the ladder (full before lite, newest first); listed-ladder models keep their order; ladder models the API
+    no longer lists are DEMOTED to the end (not removed: listings can differ per key, and 404s already block a
+    dead (key, model) pair). Any failure -> the static ladder, unchanged."""
+    if os.environ.get("GEMINI_DISCOVER", "1") != "1" or not base:
+        return base
+    import json as _j
+    import re as _re
+    cache = os.path.join(os.path.dirname(os.path.abspath(os.environ.get("GEMINI_STATE_FILE", "gemini_state.json"))),
+                         "gemini_models.json")
+    found = None
+    try:
+        c = _j.load(open(cache))
+        if time.time() - float(c.get("t", 0)) < (86400 if c.get("models") else 3600):
+            found = c.get("models") or []
+    except Exception:
+        pass
+    if found is None:
+        found = []
+        try:
+            import requests as _rq
+            tok = ""
+            for _ in range(5):
+                prm = {"key": (GEMINI_API_KEYS or [""])[0], "pageSize": 1000}
+                if tok:
+                    prm["pageToken"] = tok
+                r = _rq.get(f"{GEMINI_API_BASE}/models", params=prm, timeout=10)
+                if r.status_code != 200:
+                    break
+                js = r.json()
+                found += [str(m.get("name", "")).replace("models/", "") for m in js.get("models") or []
+                          if "generateContent" in (m.get("supportedGenerationMethods") or [])]
+                tok = js.get("nextPageToken") or ""
+                if not tok:
+                    break
+        except Exception:
+            found = []
+        try:
+            with open(cache + ".tmp", "w") as f:
+                _j.dump({"t": time.time(), "models": found}, f)
+            os.replace(cache + ".tmp", cache)
+        except Exception:
+            pass
+    if not found:
+        return base
+    pat = _re.compile(r"^gemini-(\d+(?:\.\d+)?)-flash(-lite)?(-latest|-preview|-preview-\d\d-\d{4}|-\d{3})?$")
+    avail = set(found)
+
+    def _ver(n):
+        m = pat.match(n)
+        return float(m.group(1)) if m else 0.0
+    new = sorted([n for n in avail if pat.match(n) and n not in base], key=lambda n: (-_ver(n), n))
+    alias_ok = lambda m: m in avail or m.endswith("-latest")  # aliases may not be listed
+    kept = [m for m in base if alias_ok(m)]
+    gone = [m for m in base if not alias_ok(m)]
+    full_new, lite_new = [n for n in new if "lite" not in n], [n for n in new if "lite" in n]
+    i = next((k for k, m in enumerate(kept) if "lite" in m), len(kept))
+    lad = kept[:i] + full_new + kept[i:] + lite_new + gone
+    if new or gone:
+        print(f"[GeminiClient] model discovery: +{new or '-'}; not listed (moved last): {gone or '-'}")
+    return lad
+
+
 MODEL_LADDER = [m.strip() for m in os.environ.get(
     "GEMINI_MODEL_LADDER",
     "gemini-3-flash-preview,gemini-3.5-flash,gemini-3.6-flash,gemini-3.8-flash,gemini-3.7-flash,gemini-flash-latest,"
     "gemini-2.5-flash,"  # V9.40: 3.6-flash/2.5-flash exist on our keys with their OWN quota (probed 12-02 17:15: they
     # answered while 3-flash-preview was spent and 3.7/3.8/latest returned 503); a 404 on a key blocks only that pair
     "gemini-3.5-flash-lite,gemini-3.1-flash-lite,gemini-flash-lite-latest").split(",") if m.strip()]
+MODEL_LADDER = _discover_models(MODEL_LADDER)
 FULL_MODELS = [m for m in MODEL_LADDER if "lite" not in m]
 OVERLOAD_COOLDOWN_S = float(os.environ.get("GEMINI_OVERLOAD_COOLDOWN_S", "600"))
 

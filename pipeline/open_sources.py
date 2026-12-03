@@ -860,7 +860,7 @@ def footage_census(subject: str, shot_list: list[str], confusers: list[str] | No
         for j, sh in enumerate(shots):
             extra = _words4(sh) - subj_w
             shot_hit[j] = any(not extra or extra & _words4(f"{c['title']} {' '.join(map(str, c['tags']))}") for c in on)
-    yt, yt_titles = 0, []
+    yt, yt_titles, yt_full = 0, [], 0
     if os.environ.get("FEAS_YT", "1") == "1":
         try:
             from pipeline import yt_moments as ym
@@ -871,6 +871,11 @@ def footage_census(subject: str, shot_list: list[str], confusers: list[str] | No
                         if subj_w & ym._stems(r["title"]) and not ym._BAN.search(r["title"]) and not ym._STOCK.search(r["title"]) \
                                 and 12 <= r["duration"] <= 1500 and r["title"] not in yt_titles:
                             yt_titles.append(r["title"])
+                            try:  # V10.11: titles that name the WHOLE subject (not just one of its words)
+                                from pipeline.footage_first import subject_hit as _sh
+                                yt_full += 1 if any(_sh(n, r["title"]) for n in names[:3]) else 0
+                            except Exception:
+                                pass
                             for j, sh in enumerate(shots):  # title evidence for the specific angle
                                 if (_words4(sh) - subj_w) and (_words4(sh) - subj_w) <= ym._stems(r["title"]) | _words4(r["title"]):
                                     shot_hit[j] = True
@@ -878,11 +883,13 @@ def footage_census(subject: str, shot_list: list[str], confusers: list[str] | No
         except Exception:
             pass
     origins = {on[k]["source"] for k in good} | ({"YouTube CC"} if yt else set())
-    clips = len(good) + 2 * min(yt, 4)
+    # V10.11: a YouTube title sharing ONE subject word ('Suzuki sx4 on snow' for 'snow rollers', 'Iron Lung Status
+    # Effect' for 'plastron effect') is weak evidence: 2 points only for whole-subject titles, 1 for partial ones
+    clips = len(good) + 2 * min(yt_full, 4) + min(yt - yt_full, 2)
     n_shots = sum(shot_hit)
     ok = clips >= need_clips and n_shots >= min(need_shots, len(shots)) and len(origins) >= 2
-    print(f"[Census] '{subject}': open={len(good)}/{len(on)} yt_cc={yt} shots={n_shots}/{len(shots)} "
+    print(f"[Census] '{subject}': open={len(good)}/{len(on)} yt_cc={yt} (whole-subject {yt_full}) shots={n_shots}/{len(shots)} "
           f"origins={sorted(origins)} -> {'OK' if ok else 'THIN'}")
-    return {"ok": ok, "clips": clips, "shots_covered": n_shots, "sources": sorted(origins), "yt_cc": yt,
+    return {"ok": ok, "clips": clips, "shots_covered": n_shots, "sources": sorted(origins), "yt_cc": yt, "yt_full": yt_full,
             "shot_hits": dict(zip(shots, shot_hit)),
             "detail": [{"source": on[k]["source"], "title": on[k]["title"][:60], "page": on[k]["page_url"]} for k in sorted(good)][:8]}

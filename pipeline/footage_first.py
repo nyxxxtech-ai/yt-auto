@@ -101,7 +101,7 @@ def _gather(topic: dict, subject: str, t0: float) -> list[dict]:
         # V10.10: a title that names the WHOLE subject outranks any visual score. MobileCLIP does not know rare
         # concepts: on 12-03 the 3 real 'Snow Roller' videos scored vis 0.00-0.33 while cars driving on snow scored
         # 1.00 -> the cars were downloaded and the real footage was never looked at.
-        _full = {r["id"] for r in _top if subj_st and subj_st <= ym._stems(r["title"])}
+        _full = {r["id"] for r in _top if subject_hit(subject, r["title"])}
         _seen = [r for r in _top if r.get("_vis") is not None and r["id"] not in _full]
         if len([r for r in _seen if r["_vis"] > 0]) >= 3:  # enough real candidates: skip all-junk PARTIAL matches
             _top = [r for r in _top if r["id"] in _full or r.get("_vis") is None or r["_vis"] > 0]
@@ -472,6 +472,22 @@ _GENERIC_HEADS = {"tunnel", "dock", "wall", "tanker", "ship", "boat", "tower", "
                   "glass", "metal", "steel", "magnet", "light", "laser", "motor", "turbine", "generator", "battery",
                   "screen", "camera", "satellite", "telescope", "drill", "hammer", "press", "conveyor", "excavator"}
 _CONFUSERS: list = []
+
+
+def subject_hit(subject: str, title: str) -> bool:
+    """V10.11 does this title name the WHOLE subject? 1-2 word subjects: every (stemmed) word; 3+ words: the head
+    (last word) plus one more. 'snow rollers' -> 'Snow Roller in the Dark' yes, 'Suzuki sx4 on snow' no;
+    'wind tunnel' -> 'NASA Uses Wind Tunnel' yes, 'futuristic tunnel skyward view' no."""
+    try:
+        from pipeline.precision_broll import _stem, _words
+        sw = [_stem(w) for w in re.findall(r"[a-z]{3,}", str(subject or "").lower()) if _words(w)]
+        if not sw:
+            return False
+        from pipeline.precision_broll import _stems as _st
+        ts = _st(title)
+        return set(sw) <= ts if len(sw) <= 2 else (sw[-1] in ts and len(set(sw) & ts) >= 2)
+    except Exception:
+        return False
 
 
 def head_confusers(subject: str) -> list[str]:

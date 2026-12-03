@@ -240,6 +240,16 @@ def select_topic(format_type: str) -> dict:
         _nf = ""
     _nf_line = (f"\nThese subjects were recently tried and had NO usable real footage; do not propose them or close "
                 f"variants: {_nf}\n") if _nf else ""
+    try:  # V10.11 footage-led topics: subjects whose real footage is PROVEN in our libraries
+        _pv = _tl.proven_hint()
+    except Exception:
+        _pv = ""
+    if _pv:
+        _nf_line += (f"\nPROVEN-FOOTAGE SUBJECTS (real licensed footage of these already carried a full storyboard): {_pv}\n"
+                     "At least 3 of your 6 topics must be a NEW, surprising, non-school angle on one of these subjects "
+                     "(a different fact from the recently published topics above). Rare phenomena almost nobody filmed "
+                     "(e.g. snow rollers, a one-off lab effect) produce no video: put the surprise in the ANGLE, on a "
+                     "subject cameras love.\n")
     prompt = f"""You are the Lead Curiosity & Topic Discovery Specialist for YouTube Channel: '{niche_name}'.
 Your absolute mandate is to discover INCREDIBLY COOL, UNKNOWN, HIGH-INTRIGUE secrets that ordinary people DEEPLY want to know about.
 
