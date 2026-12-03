@@ -34,8 +34,69 @@ SEEK_BUDGET = int(os.environ.get("SHOT_STRIP_SEEKS", "6"))              # extra 
 FINE_BUDGET_S = float(os.environ.get("SHOT_FINE_BUDGET_S", "150"))      # proxy encodes, per scout
 
 
+def _codec(path: str) -> str:
+    try:
+        return subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=codec_name",
+                               "-of", "csv=p=0", path], capture_output=True, text=True, timeout=20).stdout.strip().lower()
+    except Exception:
+        return ""
+
+
+def _keyframes_av(path: str, lo: float, hi: float, cap: int) -> list[tuple[float, bytes]] | None:
+    """V10: keyframe-only decode for VP9/VP8/AV1 (Wikimedia WebM). ffmpeg ignores '-skip_frame nokey' for these
+    decoders (measured: a 60 s VP9 clip wrote all 1500 frames), so a long Commons source cost a FULL decode on the
+    1/8 OCPU: 302 s for nothing, 467 s for one source (12-02). Demux packets, decode only the keyframe packets we
+    keep (evenly spaced, at most cap): ~9x faster, constant memory. None -> caller uses the ffmpeg path."""
+    try:
+        import av
+    except Exception:
+        return None
+    out: list = []
+    t_end = time.monotonic() + float(os.environ.get("KF_AV_BUDGET_S", "150"))
+    spacing = max(0.0, (hi - lo) / max(1, cap))
+    last = -1e9
+    try:
+        with av.open(path) as c:
+            st = c.streams.video[0]
+            st.thread_type = "NONE"
+            tb = st.time_base
+            for pk in c.demux(st):
+                if pk.pts is None or not pk.is_keyframe:
+                    continue
+                t = float(pk.pts * tb)
+                if t < lo or t > hi or t - last < spacing:
+                    continue
+                if time.monotonic() > t_end:
+                    print(f"[ShotIndex] keyframe budget spent at {t:.0f}s of {hi:.0f}s ({len(out)} kept)")
+                    break
+                try:
+                    frs = st.codec_context.decode(pk)
+                except Exception:
+                    continue
+                if not frs:
+                    continue
+                im = frs[0].to_image()
+                w, h = im.size
+                im = im.resize((320, max(2, int(round(320 * h / w / 2)) * 2)))
+                b = io.BytesIO()
+                im.save(b, "JPEG", quality=85)
+                out.append((t, b.getvalue()))
+                last = t
+    except Exception as e:
+        print(f"[ShotIndex] keyframe decode (av) failed: {str(e)[:100]}")
+        return out or None
+    return out
+
+
 def all_keyframes(path: str, duration: float, cap: int = 400) -> list[tuple[float, bytes]]:
     """Every codec keyframe (time, 320 px JPEG), intro/outro trimmed. Same decode cost as the old sampler."""
+    if _codec(path) in ("vp9", "vp8", "av1"):
+        _cap = min(cap, int(os.environ.get("KF_CAP", "150")), max(40, int(duration / 1.5)))
+        _t = time.monotonic()
+        r = _keyframes_av(path, duration * 0.03, duration * 0.95, _cap)
+        if r:
+            print(f"[ShotIndex] {len(r)} keyframes (keyframe-only decode) in {time.monotonic() - _t:.0f}s")
+            return r
     tmpd = path + "_kfall"
     os.makedirs(tmpd, exist_ok=True)
     try:
@@ -292,6 +353,34 @@ def _proxy(path: str, a: float, b: float) -> bytes | None:
             pass
 
 
+def _overlay_box(v):
+    try:
+        x0, y0, x1, y1 = (max(0.0, min(1.0, float(z))) for z in list(v)[:4])
+    except (TypeError, ValueError):
+        return None
+    if x1 - x0 < 0.005 or y1 - y0 < 0.005:
+        return None
+    return x0, y0, x1, y1
+
+
+def _overlay_visible(ov: tuple, sh: dict, m: dict) -> str:
+    """V10: '' if the burned-in mark stays outside what the viewer sees, else why it is visible. Mirrors the cut in
+    yt_moments (scale to 1.12x the 1920 canvas height, crop 1080 wide at x = (iw-1080)*sx, panned sx0 -> sx1).
+    12-02/03: 'watermark top right' rejections cost whole topics although a 9:16 crop never showed the corner."""
+    W, H = int(m.get("width") or 0), int(m.get("height") or 0)
+    if not sh.get("_crop_view") or not (W > H > 0):
+        return "in a full-frame shot"
+    frac = min(1.0, 1080.0 * H / (W * 1920.0 * 1.12))
+    lo, hi = sorted((float(sh.get("sx0", 0.5)), float(sh.get("sx1", sh.get("sx0", 0.5)))))
+    wx0, wx1 = (1 - frac) * lo, (1 - frac) * hi + frac
+    yk = (1 - 1 / 1.12) / 2
+    mg = float(os.environ.get("OVERLAY_MARGIN", "0.03"))
+    x0, y0, x1, y1 = ov
+    if x0 < wx1 + mg and x1 > wx0 - mg and y0 < 1 - yk + mg and y1 > yk - mg:
+        return f"inside the vertical crop (mark x {x0:.2f}-{x1:.2f}, view x {wx0:.2f}-{wx1:.2f})"
+    return ""
+
+
 def refine(shots: list[dict], metas: dict, subject: str, hook_first: bool = False) -> int:
     """Native-video fine pass on the chosen shots: exact in/out + subject x at in/out. Mutates shots in place
     (adds in/out/sx0/sx1, or bad=True). Returns how many shots were refined. Never raises."""
@@ -313,10 +402,13 @@ def refine(shots: list[dict], metas: dict, subject: str, hook_first: bool = Fals
         if not px:
             continue
         clips.append((f"C{k}", sh, a, b))
+        _W, _H = int(m.get("width") or 0), int(m.get("height") or 0)
+        sh["_crop_view"] = _W > _H > 0 and _H >= int(os.environ.get("FOOTAGE_FIT_BELOW_H", "1000"))
         _hk = (" THIS IS THE OPENING HOOK SHOT: the window must START inside the action, at most 0.3 s before its "
                "most striking moment (impact, burst, strike, peak motion), never on a calm lead-in; viewers swipe "
                "away in under 2 s.") if (hook_first and k == 1) else ""
-        parts.append({"text": f"CLIP C{k} ({b - a:.1f} s). Planned to show: {sh.get('shows', '')}.{_hk}"})
+        parts.append({"text": f"CLIP C{k} ({b - a:.1f} s, VIEW: {'vertical crop' if sh['_crop_view'] else 'full frame'})."
+                              f" Planned to show: {sh.get('shows', '')}.{_hk}"})
         parts.append({"inlineData": {"mimeType": "video/mp4", "data": base64.b64encode(px).decode()}})
     if not clips:
         return 0
@@ -327,11 +419,17 @@ def refine(shots: list[dict], metas: dict, subject: str, hook_first: bool = Fals
         "talking to camera, no black/white flash frames. Prefer the longest such window up to the full clip.\n"
         "Times are seconds from the START of that clip (decimals allowed). subject_x_in / subject_x_out = horizontal "
         "centre (0..1) of the main subject at the window's first and last moment (for a vertical 9:16 crop).\n"
+        "VIEW = what the viewer will see. 'vertical crop': the vertical video shows ONLY a strip about 28% of the frame "
+        "width that follows the subject, so a logo/watermark/text that stays in the outer left or right part of the "
+        "frame is cropped away: do NOT reject the clip for it, report it in overlay. 'full frame': the whole frame is "
+        "visible, so any burned-in logo/watermark/text inside the window -> ok=false.\n"
+        "overlay = [x0, y0, x1, y1] (0..1) box around any burned-in logo/watermark/text visible inside the chosen "
+        "window, else null.\n"
         "ok=false if no usable window of at least 2.5 s exists, or the clip does not show what was planned.\n"
         "shows = what the chosen window LITERALLY shows, as you watched it (<= 16 words: colours, objects, action; "
         "e.g. 'colourful swirling bubble film under a dark sky', never a guess).\n"
         'Return ONLY JSON: {"clips": [{"clip": "C1", "ok": true, "in": 0.6, "out": 6.2, "subject_x_in": 0.45, '
-        '"subject_x_out": 0.55, "shows": "", "issue": ""}]}')
+        '"subject_x_out": 0.55, "shows": "", "overlay": null, "issue": ""}]}')
     payload = {"contents": [{"parts": [{"text": prompt}] + parts}],
                "generationConfig": {"temperature": 0.1, "maxOutputTokens": 4096, "responseMimeType": "application/json",
                                     "thinkingConfig": {"thinkingBudget": 512}}}
@@ -376,6 +474,15 @@ def refine(shots: list[dict], metas: dict, subject: str, hook_first: bool = Fals
                 sh[k_] = max(0.0, min(1.0, float(c.get(src))))
             except (TypeError, ValueError):
                 sh[k_] = sh.get("subject_x", 0.5)
+        _ov = _overlay_box(c.get("overlay"))
+        if _ov:
+            _why = _overlay_visible(_ov, sh, metas.get(sh["id"]) or {})
+            if _why:
+                sh["bad"], sh["overlay_in_crop"] = f"burned-in logo/text {_why}", True
+                print(f"[ShotIndex] {sh.get('tile')} rejected on watch: {sh['bad']}")
+                sh.pop("in", None), sh.pop("out", None)
+                continue
+            print(f"[ShotIndex] {sh.get('tile')}: overlay at x {_ov[0]:.2f}-{_ov[2]:.2f} stays outside the vertical crop (kept)")
         done += 1
         print(f"[ShotIndex] {sh.get('tile')} watched: use {sh['in']:.1f}-{sh['out']:.1f}s "
               f"(x {sh['sx0']:.2f}->{sh['sx1']:.2f})")

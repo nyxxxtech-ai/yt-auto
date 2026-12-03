@@ -138,6 +138,25 @@ def _note_bot_block(text: str) -> None:
             pass
 
 
+def _reconnect_warp() -> bool:
+    """Bring the SAME WARP registration back (no new identity, no rotation quota): disconnect/connect, then wait
+    until the SOCKS port answers."""
+    import shutil
+    if not shutil.which("warp-cli"):
+        return False
+    try:
+        for args in (["disconnect"], ["connect"]):
+            subprocess.run(["warp-cli", "--accept-tos"] + args, capture_output=True, timeout=30)
+        for _ in range(10):
+            time.sleep(3)
+            if _proxy_alive():
+                print("[YTMoments] WARP proxy reconnected")
+                return True
+    except Exception as e:
+        print(f"[YTMoments] WARP reconnect failed: {e}")
+    return False
+
+
 def _rotate_warp() -> bool:
     """V7.4: YouTube flags an exit IP, not a client. A NEW Cloudflare WARP registration gets a new exit IPv6
     and clears the bot wall (verified 2026-11-30). Max YT_MAX_ROTATIONS per UTC day; state in the block file."""
@@ -309,6 +328,14 @@ def fetch_hires(m: dict) -> bool:
         return True
     hm = _download(m["id"])
     if not hm:
+        # V10: one retry. 12-03 audit: 14 storyboard shots lost to hi-res fetch failures that were transient (the same
+        # video fetched fine an hour later; one was the WARP proxy refusing for a moment) -> whole topics rejected.
+        if not _proxy_alive():
+            _reconnect_warp()
+        time.sleep(4)
+        print(f"[YTMoments] {m['id']} hi-res retry")
+        hm = _download(m["id"])
+    if not hm:
         return False
     if abs(float(hm.get("duration") or 0) - float(m.get("duration") or 0)) > 2.0:
         print(f"[YTMoments] {m['id']} hi-res duration {hm.get('duration')} != analysis {m.get('duration')}: not used")
@@ -333,7 +360,7 @@ def _download(vid: str, _retry: bool = True) -> dict | None:
         "-S", "vcodec:h264,res:1080,ext:mp4",
         "-f", "bv*[height>=1080][protocol^=http][filesize<300M]/bv*[height>=720][protocol^=http][filesize<150M]/"
               "bv*[height>=720][protocol^=http][filesize_approx<150M]/b[height>=720][protocol^=http][filesize<150M]",
-        "--max-filesize", "300M", "-o", out,
+        "--max-filesize", "300M", "-o", out, "--no-quiet", "--no-progress",
         "--print", "after_move:%(license)s\t%(uploader)s\t%(channel_url)s\t%(width)s\t%(height)s\t%(duration)s\t%(title)s",
         "--print-to-file", "after_move:%(heatmap)j", os.path.join(CACHE, f"{vid}.heat.json"),
         f"https://www.youtube.com/watch?v={vid}",
@@ -352,7 +379,11 @@ def _download(vid: str, _retry: bool = True) -> dict | None:
     line = next((l for l in r.stdout.splitlines() if "\t" in l), "")
     p = line.split("\t")
     if len(p) < 7 or "creative commons" not in p[0].lower() or not os.path.exists(out):
-        print(f"[YTMoments] {vid} skipped (licence/format): {(r.stderr or r.stdout)[-160:].strip()}")
+        _why = [l for l in (r.stderr + "\n" + r.stdout).splitlines()
+                if re.search(r"ERROR|larger than|does not pass filter|not available|Aborting|HTTP Error|refused|timed? ?out",
+                             l, re.I)]
+        print(f"[YTMoments] {vid} skipped (licence/format): rc={r.returncode} "
+              f"{(' | '.join(_why[-2:]) or (r.stderr or r.stdout)[-160:]).strip()[:240]}")
         try:
             os.remove(out)
         except OSError:

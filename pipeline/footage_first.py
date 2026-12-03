@@ -152,8 +152,27 @@ def _norm_tile(tile, index: dict) -> str:
     return t
 
 
+def _replan_block(fixed: list[dict], need: int) -> str:
+    """V10 closed-loop storyboard: the shots that already survived every check are fixed; the model only fills the
+    missing beats from the tiles that are still eligible (failed picks and tainted sources were removed)."""
+    per: dict = {}
+    for x in fixed:
+        per[x.get("vlab", "?")] = per.get(x.get("vlab", "?"), 0) + 1
+    lines = "\n".join(f"  {i + 1}. [{x.get('vlab', '?')} @ {float(x.get('t', 0)):.0f}s] {x.get('shows', '')[:110]}"
+                      for i, x in enumerate(fixed))
+    return ("RE-PLAN (second pass): these shots are ALREADY CHOSEN and verified on the real video, in story order. "
+            "They are not on the sheets; never return them:\n" + lines + "\n"
+            "Earlier picks failed real checks (watermark/text in the viewer's frame, too soft once seen at full "
+            "resolution, too close to another shot, or the source could not be fetched) and were removed. Choose "
+            f"exactly {need} MORE shot(s) from the tiles shown that complete THIS story: fill the missing beats "
+            "(setup / the phenomenon happening / payoff / callback), never a look-alike of a chosen shot. Counting the "
+            f"chosen shots ({', '.join(f'{k}: {v}' for k, v in sorted(per.items()))}), still at most {MAX_PER_SOURCE} "
+            "per video, and at least 7 s away from a chosen shot of the same video. The hook is already chosen: "
+            "your shots go into the middle of the story, so the 'shot 1 = hook' rule below does not apply.\n")
+
+
 def _storyboard(sheets: list[bytes], topic: dict, subject: str, n: int, titles: list[str] | None = None,
-                shot_mode: bool = False) -> dict:
+                shot_mode: bool = False, fixed: list[dict] | None = None) -> dict:
     from pipeline.config import GEMINI_API_BASE, GEMINI_FLASH
     from pipeline.gemini import _post_with_rotation, VISION_MODELS
     tiles_desc = (
@@ -176,7 +195,10 @@ def _storyboard(sheets: list[bytes], topic: dict, subject: str, n: int, titles: 
         "when no sharp source shows that moment (it looks blurry in a vertical Short).\n"
         "Every shot must be footage of the SAME named subject/place as the topic. If a source video is of a different "
         "named place or thing (e.g. Iceland geysers for a Yellowstone topic), do not use it, however similar it looks.\n"
-        f"Build the VISUAL STORY first: choose an ordered sequence of {n} shots (exactly {n} whenever the tiles allow; minimum {MIN_SHOTS}) that SHOWS the topic "
+        + (_replan_block(fixed, n) if fixed else "")
+        + f"Build the VISUAL STORY first: choose an ordered sequence of {n} shots "
+        + (f"(exactly {n}: they join the chosen shots above) " if fixed else
+           f"(exactly {n} whenever the tiles allow; minimum {MIN_SHOTS}) ") + "that SHOWS the topic "
         "happening, so a narrator can describe what is on screen line by line:\n"
         "  shot 1 = the single most striking real moment (the hook: impact, motion, reaction, close-up of the subject)\n"
         "  then setup/context -> the process happening -> the result/payoff -> a final striking callback shot.\n"
@@ -323,12 +345,7 @@ def _enforce_process(sb: dict) -> dict:
     shots = [x for x in (sb.get("shots") or []) if isinstance(x, dict)]
     if not shots or not any("process" in x for x in shots):
         return sb  # model ignored the field: old behaviour
-    try:  # V9.46: a 1453 siege cannot be filmed happening; the walls that still stand ARE the history footage
-        from pipeline.config import CHANNEL_NICHE as _cn
-        _niche = (os.environ.get("CHANNEL_NICHE") or _cn or "").lower()
-    except Exception:
-        _niche = (os.environ.get("CHANNEL_NICHE") or "").lower()
-    if _niche in ("history", "business"):
+    if _process_exempt():  # V9.46: history / business footage is the subject itself
         return sb
     isp = lambda x: x.get("process") is not False and str(x.get("process")).lower() != "false"
     proc = [x for x in shots if isp(x)]
@@ -351,9 +368,13 @@ def _soft_subject(shows: str) -> bool:
     return bool(shows) and bool(_SOFT_SUBJ.search(shows)) and not _HARD_SUBJ.search(shows)
 
 
+_DROP: dict = {}  # V10: why the last _shot_ok said no ("soft" / "frame" / "montage") -> source taint
+
+
 def _shot_ok(m: dict, t: float, win: tuple | None = None, sx: float = 0.5, shows: str = "") -> bool:
     """Local check on the real frames of the shot (t+0.6, t+2.4): blur/black/flat only. With a known scene-true
     window (V9 shot index) the frames come from inside it and the montage scan is unnecessary."""
+    _DROP["why"] = ""
     try:
         from pipeline.vision_match import _heuristic_frame_check
         frames = []
@@ -371,12 +392,14 @@ def _shot_ok(m: dict, t: float, win: tuple | None = None, sx: float = 0.5, shows
         ok, why = _heuristic_frame_check(frames, trusted=True)
         if not ok:
             print(f"[Footage] shot @{t:.1f}s dropped: {why}")
+            _DROP["why"] = "frame"
             return False
         _sv = _viewer_softness(m, pts[0], _cb, sx)
         _kept_max = SOFT_KEPT_SOFT_SUBJ if _soft_subject(shows) else SOFT_KEPT
         if _sv and _sv[1] >= _kept_max and _sv[0] < SOFT_LAP:
             print(f"[Footage] shot @{t:.1f}s dropped: soft/upscaled in the viewer's crop "
                   f"(edge {_sv[0]:.2f}, detail kept {_sv[1]:.2f}) - would read as blurry/pixelated")
+            _DROP["why"] = "soft"
             return False
         # V8.9: fast-cut montage/compilation around this moment -> the keyframe was a 1-second glimpse; the cut
         # (and every neighbouring spare) lands on unrelated material (rocket -> ISS -> lunar rover).
@@ -386,6 +409,7 @@ def _shot_ok(m: dict, t: float, win: tuple | None = None, sx: float = 0.5, shows
         cuts = _ym._scene_cuts(m["path"], max(0.0, t - 4.0), 12.0)
         if len(cuts) >= MONTAGE_CUTS:
             print(f"[Footage] shot @{t:.1f}s dropped: fast-cut montage ({len(cuts)} cuts in 12 s)")
+            _DROP["why"] = "montage"
             return False
         return ok
     except Exception:
@@ -542,15 +566,57 @@ def _shot_tiles(vi: int, m: dict, texts: list[str], index: dict, keep: int = 8,
     return tiles or None
 
 
+def _process_exempt() -> bool:
+    try:  # V9.46: a 1453 siege cannot be filmed happening; the walls that still stand ARE the history footage
+        from pipeline.config import CHANNEL_NICHE as _cn
+        _niche = (os.environ.get("CHANNEL_NICHE") or _cn or "").lower()
+    except Exception:
+        _niche = (os.environ.get("CHANNEL_NICHE") or "").lower()
+    return _niche in ("history", "business")
+
+
+def _isp(x: dict) -> bool:
+    return x.get("process") is not False and str(x.get("process")).lower() != "false"
+
+
+def _score(x) -> int:
+    try:
+        return int(x.get("score") or 0)
+    except (TypeError, ValueError, AttributeError):
+        return 0
+
+
+_OVERLAY_RE = re.compile(r"watermark|logo|burned-in|burnt-in|text overlay|overlay|caption|subtitle", re.I)
+
+
 def scout(topic: dict, n_shots: int = int(os.environ.get("FOOTAGE_TARGET_SHOTS", "7"))) -> dict | None:
-    """Return a feasible footage plan (also saved to PATH) or None."""
+    """Return a feasible footage plan (also saved to PATH) or None.
+
+    V10 closed loop: a storyboard whose picks fail the real checks (soft at full resolution, watermark in the viewer's
+    crop, hi-res fetch failed, too close to another shot) is RE-PLANNED from the still-eligible tiles with the
+    verified shots fixed, instead of the whole ~11-min topic attempt being thrown away (12-03 audit: 28 of 37 rejected
+    topics had a storyboard of >= 4 shots; 5.7 h of 38 runs lost to post-hoc attrition)."""
     if os.environ.get("FOOTAGE_FIRST", "1") != "1":
         return None
+    from collections import Counter
     from pipeline import yt_moments as ym
     t0 = time.monotonic()
+    tsplit: dict = {}
+    _tl = [t0]
+
+    def _lap(k):
+        now = time.monotonic()
+        tsplit[k] = tsplit.get(k, 0.0) + now - _tl[0]
+        _tl[0] = now
+
+    def _split() -> str:
+        return " | ".join(f"{k} {v:.0f}s" for k, v in tsplit.items())
+
     subject = _subject(topic)
     if not subject:
         return None
+    topic.pop("_infeasible_why", None)
+    topic.pop("_infra", None)
     try:
         ym.prune_cache()
     except Exception as e:
@@ -560,11 +626,14 @@ def scout(topic: dict, n_shots: int = int(os.environ.get("FOOTAGE_TARGET_SHOTS",
     except Exception as e:
         print(f"[Footage] gather failed: {e}")
         vids = []
+    _lap("gather")
     if not vids:
         print(f"[Footage] NOT FEASIBLE: no open-licence footage of '{subject}'.")
+        topic["_infeasible_why"] = "thin footage" if any(v.get("_thin") for v in vids) else "no footage"
         return None
     texts = [subject, f"{subject} close up", str(topic.get("plain_title") or topic.get("topic") or "")[:120]]
     sheets, index, metas = [], {}, {}
+    tilesets: list = []  # V10: (kind, tiles) per source, so a re-plan can rebuild sheets without the failed tiles
     shot_mode = os.environ.get("SHOT_INDEX", "1") == "1"
     used_shot_mode = False
     t_shots = time.monotonic() + float(os.environ.get("SHOT_INDEX_BUDGET_S", "540"))
@@ -573,6 +642,7 @@ def scout(topic: dict, n_shots: int = int(os.environ.get("FOOTAGE_TARGET_SHOTS",
         vids = _junk_gate(vids, texts, pre)
         if not vids:
             print(f"[Footage] NOT FEASIBLE (fail-fast): no on-subject footage of '{subject}'.")
+            topic["_infeasible_why"] = "no on-subject footage"
             return None
     for vi, m in enumerate(vids, 1):
         if shot_mode and time.monotonic() > t_shots:
@@ -587,6 +657,7 @@ def scout(topic: dict, n_shots: int = int(os.environ.get("FOOTAGE_TARGET_SHOTS",
             if tv:
                 from pipeline import shot_index as _si
                 sheets.append(_si.strip_sheet(tv))
+                tilesets.append(("strip", tv))
                 metas[m["id"]] = m
                 used_shot_mode = True
                 continue
@@ -604,54 +675,123 @@ def scout(topic: dict, n_shots: int = int(os.environ.get("FOOTAGE_TARGET_SHOTS",
             tiles.append((lab, b))
         if tiles:
             sheets.append(ym._sheet(tiles))
+            tilesets.append(("grid", tiles))
             metas[m["id"]] = m
     try:
         from pipeline import clip_rank
         clip_rank.release()
     except Exception:
         pass
+    _lap("index")
     if not sheets:
+        topic["_infeasible_why"] = "no usable tiles"
         return None
-    sb = _storyboard(sheets, topic, subject, n_shots,
-                     titles=[f"{v.get('title', '')} [{v.get('width', '?')}x{v.get('height', '?')}]" for v in vids],
-                     shot_mode=used_shot_mode)
+    titles = [f"{v.get('title', '')} [{v.get('width', '?')}x{v.get('height', '?')}]" for v in vids]
+    sb = _storyboard(sheets, topic, subject, n_shots, titles=titles, shot_mode=used_shot_mode)
     sb = _enforce_process(sb)
-    # V9.6 lazy hi-res: fetch full quality ONLY for sources the storyboard picked, before any blur/quality check,
-    # fine pass or cut touches their frames. A source whose hi-res fetch fails loses its tiles.
-    _picked = {index[_norm_tile(x.get("tile"), index)]["id"] for x in (sb.get("shots") or []) + (sb.get("spares") or [])
-               if isinstance(x, dict) and _norm_tile(x.get("tile"), index) in index}
+    _lap("storyboard")
     try:
         _tm = int(sb.get("topic_match") if sb.get("topic_match") is not None else 100)
     except (TypeError, ValueError):
         _tm = 100
-    if sb.get("feasible") is False and _tm < 40:  # V9.34: dead topic, don't spend ~1 min on hi-res downloads
-        print(f"[Footage] storyboard says infeasible (topic_match={_tm}); skipping hi-res fetch")
-        _picked = set()
-    for _vid in sorted(_picked):
-        _m = metas.get(_vid)
-        if _m and _m.get("lazy"):
-            _t = time.monotonic()
-            if ym.fetch_hires(_m):
-                print(f"[Footage] hi-res fetched for {_vid}: {_m['width']}x{_m['height']} in {time.monotonic() - _t:.0f}s")
-            else:
-                print(f"[Footage] hi-res fetch failed for {_vid}: its tiles are dropped")
-                for _k in [k for k, v in index.items() if v.get("id") == _vid]:
-                    index.pop(_k, None)
-                metas.pop(_vid, None)
-    shots, per = [], {}
     print(f"[Footage] storyboard returned {len(sb.get('shots') or [])} shots, {len(sb.get('spares') or [])} spares, "
           f"feasible={sb.get('feasible')}, topic_match={sb.get('topic_match')}")
+    # V10 early exits: these outcomes were final anyway; the hi-res downloads, local checks and the Gemini watch call
+    # that used to follow them were pure waste (~1-4 min and 1-2 vision calls per dead topic)
+    if sb.get("feasible") is False:
+        print(f"[Footage] storyboard says infeasible (topic_match={_tm}) -> NOT FEASIBLE (no hi-res fetch / watch spent)"
+              f" | {_split()}")
+        topic["_infeasible_why"] = "storyboard: footage cannot show it"
+        return None
+    _strong = {_norm_tile(x.get("tile"), index) for x in sb.get("shots") or [] if isinstance(x, dict)
+               and _score(x) >= MIN_SCORE} | {_norm_tile(x.get("tile"), index) for x in sb.get("spares") or []
+                                              if isinstance(x, dict) and _score(x) >= MIN_SCORE - 5}
+    _strong &= set(index)
+    if len(_strong) < MIN_SHOTS - 1:
+        print(f"[Footage] storyboard rated only {len(_strong)} shot(s) >= {MIN_SCORE} -> NOT FEASIBLE "
+              f"(no hi-res fetch / watch spent) | {_split()}")
+        topic["_infeasible_why"] = f"weak footage ({len(_strong)} strong shots)"
+        return None
+
+    drops: Counter = Counter()
+    taint: dict = {}      # source id -> why it must not supply more shots (re-plan / spares)
+    soft_n: Counter = Counter()
+    tried: set = set()    # tile labels already offered by a storyboard pass
+
+    def _hires(vids_needed) -> None:
+        """V9.6 lazy hi-res: fetch full quality ONLY for sources a storyboard picked, before any blur/quality check,
+        fine pass or cut touches their frames. A source whose hi-res fetch fails loses its tiles."""
+        for _vid in sorted(vids_needed):
+            _m = metas.get(_vid)
+            if _m and _m.get("lazy"):
+                _t = time.monotonic()
+                if ym.fetch_hires(_m):
+                    print(f"[Footage] hi-res fetched for {_vid}: {_m['width']}x{_m['height']} in {time.monotonic() - _t:.0f}s")
+                else:
+                    print(f"[Footage] hi-res fetch failed for {_vid}: its tiles are dropped")
+                    for _k in [k for k, v in index.items() if v.get("id") == _vid]:
+                        index.pop(_k, None)
+                    metas.pop(_vid, None)
+                    taint[_vid] = "hi-res fetch failed"
+                    drops["hires_fail"] += 1
+                    topic["_infra"] = True
+
+    def _mk(sh: dict, tile: str, sc: int) -> dict:
+        return {"id": index[tile]["id"], "t": index[tile]["t"], "tile": tile, "score": sc,
+                "shows": re.sub(r"\s+", " ", str(sh.get("shows") or "")).strip()[:160],
+                "process": _isp(sh),
+                "subject_x": max(0.0, min(1.0, float(sh.get("subject_x") if sh.get("subject_x") is not None else 0.5))),
+                "subject_y": max(0.0, min(1.0, float(sh.get("subject_y") if sh.get("subject_y") is not None else 0.5))),
+                **_win_keys(index[tile])}
+
+    def _check(sh: dict, tile: str) -> bool:
+        vid = index[tile]["id"]
+        if vid not in metas:
+            return False
+        ok = _shot_ok(metas[vid], index[tile]["t"], _win(index[tile]),
+                      float(sh.get("subject_x") if sh.get("subject_x") is not None else 0.5),
+                      shows=str(sh.get("shows") or ""))
+        if not ok:
+            why = _DROP.get("why") or "frame"
+            drops[why] += 1
+            if why == "soft":
+                soft_n[vid] += 1
+                if soft_n[vid] >= 2:  # an upscaled / soft SOURCE: every other window of it is soft too
+                    taint[vid] = "soft at full resolution"
+        return ok
+
+    def _taint_from_watch(x: dict) -> None:
+        bad = str(x.get("bad") or "")
+        if x.get("overlay_in_crop") or re.search(r"watermark|logo", bad, re.I) or \
+                (_OVERLAY_RE.search(bad) and re.search(r"throughout|entire|persist|every frame|all frames", bad, re.I)):
+            # a channel logo / watermark sits on EVERY frame of that source (subtitles come and go)
+            taint[x["id"]] = "persistent overlay"
+            drops["overlay"] += 1
+        else:
+            drops["watch"] += 1
+
+    _picked = {index[_norm_tile(x.get("tile"), index)]["id"] for x in (sb.get("shots") or []) + (sb.get("spares") or [])
+               if isinstance(x, dict) and _norm_tile(x.get("tile"), index) in index}
+    _hires(_picked)
+    _lap("hi-res")
+    shots, per = [], {}
     _overflow: list = []
     for sh in sb.get("shots") or []:
         try:
             tile, sc = _norm_tile(sh.get("tile"), index), int(sh.get("score") or 0)
         except (TypeError, ValueError, AttributeError):
             continue
+        tried.add(tile)
         if tile not in index or sc < MIN_SCORE or any(s["tile"] == tile for s in shots):
             print(f"[Footage] shot {tile} skipped: " + ("unknown tile label" if tile not in index else
                   f"score {sc} < {MIN_SCORE}" if sc < MIN_SCORE else "repeated"))
+            drops["unknown_tile" if tile not in index else "low_score" if sc < MIN_SCORE else "repeated"] += 1
             continue
         vid = index[tile]["id"]
+        if vid in taint:
+            print(f"[Footage] shot {tile} skipped: source {taint[vid]}")
+            drops["tainted_source"] += 1
+            continue
         if per.get(vid, 0) >= MAX_PER_SOURCE:
             # V9.44: not thrown away - offered to spare promotion first, which allows ONE more shot per source only
             # if it is far apart and looks clearly different (leaf insect: 7 story shots, 4 dropped here -> 3 shots,
@@ -666,20 +806,16 @@ def scout(topic: dict, n_shots: int = int(os.environ.get("FOOTAGE_TARGET_SHOTS",
         if any(x["id"] == vid and abs(x["t"] - index[tile]["t"]) < _gap
                and index[x["tile"]].get("seg") == index[tile].get("seg") for x in shots):
             print(f"[Footage] shot {tile} skipped: within {_gap:.0f}s of another window of the same shot/video")
+            drops["gap"] += 1
             continue
         if _too_similar(index[tile].get("thumb"), [index[x["tile"]].get("thumb") for x in shots]):
             print(f"[Footage] shot {tile} skipped: looks like a shot already chosen (judge would flag a duplicate)")
+            drops["look_alike"] += 1
             continue
-        if not _shot_ok(metas[vid], index[tile]["t"], _win(index[tile]),
-                        float(sh.get("subject_x") if sh.get("subject_x") is not None else 0.5),
-                        shows=str(sh.get("shows") or "")):
+        if not _check(sh, tile):
             continue
         per[vid] = per.get(vid, 0) + 1
-        shots.append({"id": vid, "t": index[tile]["t"], "tile": tile, "score": sc,
-                      "shows": re.sub(r"\s+", " ", str(sh.get("shows") or "")).strip()[:160],
-                      "subject_x": max(0.0, min(1.0, float(sh.get("subject_x") if sh.get("subject_x") is not None else 0.5))),
-                      "subject_y": max(0.0, min(1.0, float(sh.get("subject_y") if sh.get("subject_y") is not None else 0.5))),
-                      **_win_keys(index[tile])})
+        shots.append(_mk(sh, tile, sc))
         if len(shots) >= max(6, int(n_shots)):
             break
     spares = []
@@ -688,22 +824,22 @@ def scout(topic: dict, n_shots: int = int(os.environ.get("FOOTAGE_TARGET_SHOTS",
             tile, sc = _norm_tile(sh.get("tile"), index), int(sh.get("score") or 0)
         except (TypeError, ValueError, AttributeError):
             continue
+        tried.add(tile)
         if tile not in index or sc < MIN_SCORE - 5 or any(x["tile"] == tile for x in shots + spares):
             continue
         vid = index[tile]["id"]
+        if vid in taint:
+            continue
         if _too_similar(index[tile].get("thumb"), [index[x["tile"]].get("thumb") for x in shots + spares]):
             continue
-        if vid not in metas or not _shot_ok(metas[vid], index[tile]["t"], _win(index[tile]),
-                                            float(sh.get("subject_x") if sh.get("subject_x") is not None else 0.5),
-                                            shows=str(sh.get("shows") or "")):
+        if not _check(sh, tile):
             continue
-        spares.append({"id": vid, "t": index[tile]["t"], "tile": tile, "score": sc,
-                       "why": re.sub(r"\s+", " ", str(sh.get("shows") or "")).strip()[:160],
-                       "subject_x": max(0.0, min(1.0, float(sh.get("subject_x") if sh.get("subject_x") is not None else 0.5))),
-                       "subject_y": max(0.0, min(1.0, float(sh.get("subject_y") if sh.get("subject_y") is not None else 0.5))),
-                       **_win_keys(index[tile])})
+        sp = _mk(sh, tile, sc)
+        sp["why"] = sp.pop("shows")
+        spares.append(sp)
         if len(spares) >= 6:
             break
+    _lap("checks")
     # V9 fine pass: the model WATCHES each chosen shot (small proxy) -> exact in/out + subject x at in/out.
     # A shot it rejects on watching is replaced in place by the best-matching spare from the same storyboard.
     if shots and any("start" in x for x in shots):
@@ -715,8 +851,9 @@ def scout(topic: dict, n_shots: int = int(os.environ.get("FOOTAGE_TARGET_SHOTS",
         for k_, x in enumerate(list(shots)):
             if not x.get("bad"):
                 continue
+            _taint_from_watch(x)
             want = set(re.findall(r"[a-z]{4,}", x.get("shows", "").lower()))
-            pool = [sp_ for sp_ in spares if not any(o["tile"] == sp_["tile"] for o in shots)]
+            pool = [sp_ for sp_ in spares if not any(o["tile"] == sp_["tile"] for o in shots) and sp_["id"] not in taint]
             pool.sort(key=lambda sp_: -len(want & set(re.findall(r"[a-z]{4,}", sp_.get("why", "").lower()))))
             if pool:
                 rep = pool[0]
@@ -726,25 +863,32 @@ def scout(topic: dict, n_shots: int = int(os.environ.get("FOOTAGE_TARGET_SHOTS",
             else:
                 shots[k_] = None
         shots = [x for x in shots if x]
+        per = {}
+        for x in shots:
+            per[x["id"]] = per.get(x["id"], 0) + 1
     # V9.2: shots dropped by validation (gap / duplicate / per-source) or the fine pass were never refilled, so
     # 3 good shots + 2 good spares was thrown away as NOT FEASIBLE (moon, Leidenfrost 2026-12-01). Promote spares
     # that pass the SAME rules; each is watched by the fine pass too, inserted before the closing shot.
     # V9.18: fill to the TARGET (n_shots), not just the minimum: 46 real shots were found but the plan had 4 (20 s)
     _target = max(MIN_SHOTS, int(n_shots))
+
+    def _fits(vid, tile, t_, chosen) -> bool:
+        _gap = SAME_SHOT_GAP_S if index[tile].get("seg") else MIN_GAP_S
+        return not (vid in taint or
+                    sum(1 for x in chosen if x["id"] == vid) >= MAX_PER_SOURCE + 1 or
+                    any(x["id"] == vid and abs(x["t"] - t_) < _gap and
+                        index.get(x["tile"], {}).get("seg") == index[tile].get("seg") for x in chosen) or
+                    _too_similar(index[tile].get("thumb"), [index[x["tile"]].get("thumb") for x in chosen
+                                                            if x["tile"] in index]))
+
+    spares = [sp_ for sp_ in spares if sp_["id"] not in taint]
     if len(shots) < _target and spares:
-        def _fits(sp_, chosen):
-            vid, tile = sp_["id"], sp_["tile"]
-            _gap = SAME_SHOT_GAP_S if index[tile].get("seg") else MIN_GAP_S
-            return not (sum(1 for x in chosen if x["id"] == vid) >= MAX_PER_SOURCE + 1 or
-                        any(x["id"] == vid and abs(x["t"] - sp_["t"]) < _gap and
-                            index[x["tile"]].get("seg") == index[tile].get("seg") for x in chosen) or
-                        _too_similar(index[tile].get("thumb"), [index[x["tile"]].get("thumb") for x in chosen]))
         need = _target - len(shots)
         cands, trial = [], list(shots)
         for sp_ in list(spares):  # pick up to need+1 candidates that pass the rules against each other too
             if len(cands) >= need + 1:
                 break
-            if _fits(sp_, trial):
+            if _fits(sp_["id"], sp_["tile"], sp_["t"], trial):
                 c = {**{kk: vv for kk, vv in sp_.items() if kk != "why"}, "shows": sp_.get("why", ""), "_sp": sp_}
                 cands.append(c)
                 trial.append(c)
@@ -758,11 +902,93 @@ def scout(topic: dict, n_shots: int = int(os.environ.get("FOOTAGE_TARGET_SHOTS",
         for c in cands:
             sp_ = c.pop("_sp")
             spares.remove(sp_)
-            if c.get("bad") or len(shots) >= _target or not _fits(sp_, shots):
+            if c.get("bad"):
+                _taint_from_watch(c)
+                continue
+            if len(shots) >= _target or not _fits(sp_["id"], sp_["tile"], sp_["t"], shots):
                 continue
             per[c["id"]] = per.get(c["id"], 0) + 1
             shots.insert(max(len(shots) - 1, 1), c)
             print(f"[Footage] spare {c['tile']} promoted ({len(shots)}/{_target} shots)")
+    _lap("watch")
+
+    # V10 closed loop: still short of a feasible plan -> re-plan from the tiles that are still eligible, with the
+    # verified shots fixed. One storyboard + one watch call per round instead of a whole new ~11-min topic attempt.
+    _rounds = int(os.environ.get("FOOTAGE_REPLAN_ROUNDS", "2"))
+    _max_el = float(os.environ.get("FOOTAGE_REPLAN_MAX_ELAPSED_S", "1500"))
+    rnd = 0
+    while len(shots) < MIN_SHOTS and rnd < _rounds and shots and time.monotonic() - t0 < _max_el:
+        rnd += 1
+        need = MIN_SHOTS - len(shots)
+        elig_sets = []
+        for kind, tl in tilesets:
+            keep = [tt for tt in tl if tt[0] in index and tt[0] not in tried and index[tt[0]]["id"] in metas
+                    and _fits(index[tt[0]]["id"], tt[0], index[tt[0]]["t"], shots)
+                    and sum(1 for x in shots if x["id"] == index[tt[0]]["id"]) < MAX_PER_SOURCE]
+            if keep:
+                elig_sets.append((kind, keep))
+        n_elig = sum(len(k) for _, k in elig_sets)
+        if n_elig < need:
+            print(f"[Footage] re-plan {rnd}: only {n_elig} eligible tile(s) left for {need} missing shot(s); stop")
+            break
+        try:
+            from pipeline import shot_index as _si
+            rs = [(_si.strip_sheet(k) if kind == "strip" else ym._sheet(k)) for kind, k in elig_sets]
+        except Exception as e:
+            print(f"[Footage] re-plan {rnd}: sheets failed: {e}")
+            break
+        ask = min(n_elig, need + 1)
+        fixed = [{"vlab": str(x["tile"]).split("-")[0], "t": x["t"], "shows": x.get("shows", "")} for x in shots]
+        print(f"[Footage] re-plan {rnd}: {len(shots)} verified shot(s) fixed, asking {ask} more from {n_elig} eligible "
+              f"tile(s) (excluded: {len(tried)} tried, {len(taint)} tainted source(s): "
+              f"{', '.join(sorted(set(taint.values())))})")
+        sb2 = _storyboard(rs, topic, subject, ask, titles=titles, shot_mode=used_shot_mode, fixed=fixed)
+        picks = [x for x in (sb2.get("shots") or []) + (sb2.get("spares") or []) if isinstance(x, dict)]
+        for x in picks:
+            tried.add(_norm_tile(x.get("tile"), index))
+        if not _process_exempt() and any("process" in x for x in picks):
+            _np = [x for x in picks if not _isp(x)]
+            if _np and (any(not x.get("process", True) for x in shots) or len(_np) > 1):
+                picks = [x for x in picks if _isp(x)]
+        _hires({index[_norm_tile(x.get("tile"), index)]["id"] for x in picks if _norm_tile(x.get("tile"), index) in index})
+        cands = []
+        for k_, x in enumerate(picks):
+            if len(cands) >= ask:
+                break
+            tile = _norm_tile(x.get("tile"), index)
+            is_spare = k_ >= len(sb2.get("shots") or [])
+            if tile not in index or _score(x) < MIN_SCORE - (5 if is_spare else 0):
+                continue
+            vid = index[tile]["id"]
+            if not _fits(vid, tile, index[tile]["t"], shots + cands) or \
+                    sum(1 for o in shots + cands if o["id"] == vid) >= MAX_PER_SOURCE:
+                continue
+            if not _check(x, tile):
+                continue
+            cands.append(_mk(x, tile, _score(x)))
+        watch = [c for c in cands if "start" in c]
+        if watch:
+            try:
+                from pipeline import shot_index as _si
+                _si.refine(watch, metas, subject)
+            except Exception as e:
+                print(f"[Footage] fine pass (re-plan) skipped: {e}")
+        added, pos = 0, max(len(shots) - 1, 1)  # new beats go in, in story order, before the closing shot
+        for c in cands:
+            if c.get("bad"):
+                _taint_from_watch(c)
+                continue
+            if not _fits(c["id"], c["tile"], c["t"], shots):
+                continue
+            per[c["id"]] = per.get(c["id"], 0) + 1
+            shots.insert(pos + added, c)
+            added += 1
+        print(f"[Footage] re-plan {rnd}: {len(picks)} picked, {len(cands)} passed the checks, {added} kept -> "
+              f"{len(shots)} shot(s)")
+        _lap("re-plan")
+        if not added and not cands:
+            break
+
     feasible = len(shots) >= MIN_SHOTS and sb.get("feasible", True) is not False
     if not feasible and len(shots) == MIN_SHOTS - 1 >= 3:
         # V9.3 long-take plan: 3 clean, long, on-topic shots from >= 2 sources carry a 25 s documentary short
@@ -777,10 +1003,14 @@ def scout(topic: dict, n_shots: int = int(os.environ.get("FOOTAGE_TARGET_SHOTS",
             print(f"[Footage] long-take plan accepted: {len(shots)} shots, {sum(us):.0f}s clean, topic_match {tm}")
     print(f"[Footage] storyboard {len(shots)} shots from {len(per)} source(s) in {time.monotonic() - t0:.0f}s "
           f"-> {'FEASIBLE' if feasible else 'NOT FEASIBLE'} | {str(sb.get('story', ''))[:140]}")
+    print(f"[Footage] time split: {_split()} | drops: {dict(drops) or '-'}"
+          + (f" | re-plan rounds: {rnd}" if rnd else ""))
     for i, s in enumerate(shots):
         print(f"[Footage]   shot {i + 1}: {s['tile']} @{s['t']:.1f}s ({s['score']}) {s['shows'][:90]}")
     print(f"[Footage] {len(spares)} spare shot(s): " + " | ".join(f"{x['tile']} {x['why'][:40]}" for x in spares))
     if not feasible:
+        topic["_infeasible_why"] = (f"attrition: {len(shots)}/{MIN_SHOTS} shots after checks ("
+                                    + ", ".join(f"{k} {v}" for k, v in drops.most_common(4)) + ")")
         return None
     try:
         tm = int(sb.get("topic_match") if sb.get("topic_match") is not None else 100)
@@ -956,6 +1186,11 @@ def pick_alternative_topic(exclude: list[str]) -> dict | None:
             published = []
         fresh = [t for t in pool if t["topic"] not in exclude and t["topic"] not in published] or \
                 [t for t in pool if t["topic"] not in exclude]
+        try:  # V10: pool topics whose footage already failed stay out for weeks (topic ledger)
+            from pipeline import topic_ledger as _tl
+            fresh = _tl.keep(fresh)
+        except Exception:
+            pass
         global _POOL_NOVEL
         try:  # V9.51: the static pool is graded by the same independent novelty check (once per run)
             if _POOL_NOVEL is None:

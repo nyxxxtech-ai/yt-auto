@@ -233,6 +233,13 @@ def select_topic(format_type: str) -> dict:
             "  fact through what cameras DO show.")
 
     # ── 3. Build Gemini prompt with airtight channel boundaries ──────────────
+    try:  # V10: subjects whose real footage recently could not carry a Short (topic ledger)
+        from pipeline import topic_ledger as _tl
+        _nf = _tl.avoid_hint()
+    except Exception:
+        _nf = ""
+    _nf_line = (f"\nThese subjects were recently tried and had NO usable real footage; do not propose them or close "
+                f"variants: {_nf}\n") if _nf else ""
     prompt = f"""You are the Lead Curiosity & Topic Discovery Specialist for YouTube Channel: '{niche_name}'.
 Your absolute mandate is to discover INCREDIBLY COOL, UNKNOWN, HIGH-INTRIGUE secrets that ordinary people DEEPLY want to know about.
 
@@ -262,7 +269,7 @@ THE "MIND-BLOWN" TOPIC MANDATE (ZERO GENERIC SLOP):
 
 Do NOT suggest any topic similar to these recently published topics:
 {json.dumps(recent_topics, indent=2)}
-
+{_nf_line}
 BROAD APPEAL (MANDATORY): The audience is ordinary people scrolling at 1 AM, not specialists. Prefer stories with a visible ACTION or RESULT on camera over abstract properties of materials. Reject topics that only matter inside a lab.
 
 Return ONLY a raw JSON array of 6 objects. No markdown, no preamble.
@@ -348,6 +355,11 @@ Each object must have exactly these fields:
                   and it.get("for_format", "both") in (format_type, "both")
                   and validate_topic_boundary(it.get("topic", "").strip(), boundary)[0]
                   and not is_duplicate(it.get("topic", "").strip(), published)]
+        try:  # V10: never re-scout a topic whose footage already failed (topic ledger)
+            from pipeline import topic_ledger as _tl
+            _valid = _tl.keep(_valid)
+        except Exception:
+            pass
         if _valid:
             topics_list = rank_candidates(_valid)
     except Exception as _vf_err:

@@ -103,7 +103,8 @@ Return ONLY a JSON list of strings."""
 class _PhaseTimer:
     """V9.42: after every '[Phase N]' / storyboard / judge marker, also print '[Timing] +<s>s' (a separate line, so
     the log patterns run_slot.sh greps keep working) - the logs then show where the 1/8-OCPU box spends its time."""
-    _MARK = ("[Phase ", "[Footage] storyboard ", "[Judge AI] Score", "[TableRead] round", "[Spine]")
+    _MARK = ("[Phase ", "[Footage] storyboard ", "[Judge AI] Score", "[TableRead] round", "[Spine]",
+             "[Phase1] Final Selected", "[Footage] re-plan ")
 
     def __init__(self, stream):
         self._s, self._t0, self._last = stream, time.time(), time.time()
@@ -184,6 +185,21 @@ def main():
                     topic = _alt
                     with open(topic_json_path, "w") as f:
                         json.dump(topic, f, indent=2)
+            try:  # V10: the phase-1 pick (or its static-pool fallback) already failed for footage recently
+                from pipeline import topic_ledger as _tl0
+                _why0 = _tl0.blocked(topic.get("topic", ""))
+                if _why0:
+                    _ok0 = _tl0.keep([a for a in (topic.get("_alternates") or [])])
+                    _alt0 = (dict(_ok0[0], _alternates=_ok0[1:]) if _ok0 else None) or \
+                        footage_first.pick_alternative_topic([topic.get("topic", "")])
+                    if _alt0:
+                        print(f"[Ledger] '{topic.get('topic', '')[:60]}' {_why0} -> '{_alt0['topic'][:70]}'")
+                        _tried.append(topic.get("topic", ""))
+                        topic = _alt0
+                        with open(topic_json_path, "w") as f:
+                            json.dump(topic, f, indent=2)
+            except Exception as _le:
+                print(f"[Ledger] check skipped: {_le}")
             _fp = None
             for _att in range(int(os.environ.get("FOOTAGE_TOPIC_TRIES", "5"))):
                 try:
@@ -203,8 +219,16 @@ def main():
                             json.dump(topic, f, indent=2)
                     break
                 _tried.append(topic.get("topic", ""))
+                try:  # V10 topic ledger: remember WHY (the same dead topics came back run after run)
+                    from pipeline import topic_ledger as _tl
+                    _tl.note(topic.get("topic", ""), "infeasible", topic.get("_infeasible_why", ""),
+                             infra=bool(topic.get("_infra")), subject=str(topic.get("subject") or ""))
+                except Exception:
+                    _tl = None
                 _alts = [a for a in (topic.get("_alternates") or []) if a.get("topic") not in _tried
                          and (a.get("census") or {}).get("ok", True)]
+                if _tl:
+                    _alts = _tl.keep(_alts)
                 _alt = dict(_alts[0], _alternates=_alts[1:]) if _alts else None
                 if not _alt and not locals().get("_regen_done"):
                     # V9.51: a FRESH, novelty-checked AI batch before the static pool (the pool held the school-level
@@ -212,7 +236,7 @@ def main():
                     _regen_done = True
                     try:
                         _t2 = phase1.select_topic(args.format)
-                        if _t2 and _t2.get("topic") and _t2["topic"] not in _tried:
+                        if _t2 and _t2.get("topic") and _t2["topic"] not in _tried and not (_tl and _tl.blocked(_t2["topic"])):
                             _alt = _t2
                             print(f"[Phase 1] alternates used up -> fresh topic batch: '{_t2['topic'][:70]}'")
                     except Exception as _re:
@@ -240,6 +264,12 @@ def main():
             with open(script_json_path, "w") as f:
                 json.dump(script, f, indent=2)
             if script.get("story_gate") == "fail":  # V9.45: minutes lost, not a full render
+                try:
+                    from pipeline import topic_ledger as _tl
+                    _tl.note(topic.get("topic", ""), "story_fail", "pre-render story gate",
+                             subject=str(topic.get("subject") or ""))
+                except Exception:
+                    pass
                 print("[Judge AI] Quality gate FAILED (script cannot tell the topic's story; stopped before render). "
                       "Refusing low-quality publish.")
                 sys.exit(1)
