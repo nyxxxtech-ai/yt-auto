@@ -854,7 +854,24 @@ def word_budget(sh: dict) -> int | None:
     u = usable_s(sh)
     # V9.36 pacing: a line (= one shot on screen) holds at most PACE_MAX_WORDS (~5.5 s). Documentary Shorts cut
     # every 3-5 s; 22-word lines held one shot ~8 s and the aurora/ferrofluid demos ran 5.6-7 s per shot.
-    return None if u is None else max(6, min(int(os.environ.get("PACE_MAX_WORDS", "15")), int(u * 2.6 * 1.25)))
+    # V9.48: the cap scales with the plan so the short still reaches ~22 s: a 3-shot long-take plan (each >= 5 s of
+    # footage) under a flat 15-word cap made a 13.5 s candle short; 5-7 shot plans keep the fast 15-word pacing.
+    cap = max(int(os.environ.get("PACE_MAX_WORDS", "15")), -(-int(os.environ.get("TARGET_WORDS", "60")) // _plan_n()))
+    return None if u is None else max(6, min(cap, int(u * 2.6 * 1.25)))
+
+
+_PLAN_N_CACHE: dict = {}
+
+
+def _plan_n() -> int:
+    """Shots in the current plan (cached by file mtime); 6 if unknown."""
+    try:
+        mt = os.path.getmtime(PATH)
+        if _PLAN_N_CACHE.get("mt") != mt:
+            _PLAN_N_CACHE.update(mt=mt, n=max(1, len((load() or {}).get("shots") or []) or 6))
+        return int(_PLAN_N_CACHE["n"])
+    except Exception:
+        return 6
 
 
 def prompt_block(plan: dict) -> str:

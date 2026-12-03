@@ -203,6 +203,7 @@ def stat_card_events(text: str, kicker: str, t0: float, t1: float, look: dict,
     W = res[0]
     cx = W // 2
     text = re.sub(r"[{}\\]", "", str(text or "")).strip().upper()[:28]
+    text = re.sub(r"(\d)\s*(?:DEG(?:REES?)?\s*)?([CF])\b", r"\1°\2", text)  # V9.48: "1,000 C" -> "1,000°C"
     kicker = re.sub(r"[{}\\]", "", str(kicker or "")).strip().upper()[:22]
     if not text or t1 - t0 < 0.9:
         return []
