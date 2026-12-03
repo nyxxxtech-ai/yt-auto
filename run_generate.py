@@ -573,7 +573,20 @@ def main():
                 
                 seg = script["segments"][idx]
                 dur = tts_durations[idx] if tts_durations else 6.0
-                
+                try:  # V10.7: never re-pick the clip the judge just rejected (Mach 7 run: the repair chose the same
+                    # 'futuristic tunnel' Pexels stand-in again, vscore 95 - plan cuts are marked used under a
+                    # footage-plan id, not the stock fingerprint the repair search checks)
+                    with open(f"output/broll_{idx}_credit.json") as _cf:
+                        _cr = json.load(_cf)
+                    _vu = str(_cr.get("video_url") or "")
+                    if _vu:
+                        used_urls.add(_vu)
+                        used_urls.add(phase4._candidate_fingerprint({"video_url": _vu, "title": _cr.get("title", "")}))
+                        print(f"[Judge AI] Segment {idx}: rejected source excluded from its repair: "
+                              f"'{str(_cr.get('title', ''))[:50]}' ({phase4._candidate_fingerprint({'video_url': _vu})})")
+                except Exception:
+                    pass
+
                 # Delete existing failed broll files to ensure a fresh clip is sourced
                 for f_old in [
                     f"output/broll_{idx}.mp4", f"output/broll_{idx}_b.mp4",
