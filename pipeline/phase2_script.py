@@ -1694,6 +1694,7 @@ def _story_gate(script: dict, topic: dict, client) -> dict:
     except Exception:
         _yn = None
     _best = None
+    _forced = None  # V10.15: a version that truly PASSED but was sent to one weak-line repair
     for att in range(3):
         segs = script.get("segments") or []
         spine = " -> ".join(str(x) for x in (script.get("spine") or [])[:5])
@@ -1705,6 +1706,42 @@ def _story_gate(script: dict, topic: dict, client) -> dict:
             return script
         sc, why, bad = int(v.get("story_score") or 0), str(v.get("why") or "")[:200], v.get("bad_lines") or []
         print(f"[StoryGate] test {att + 1}: story {sc}/100 (need {need}) - {why} (weak lines {bad})")
+        _sj = str(plan.get("subject") or topic.get("subject") or "")
+        if sc >= need and _sj and _ff and not _subject_named(_sj, " ".join(str(sg.get("narration") or "") for sg in segs)):
+            # V10.15 (Pele run 12-03: gate 85, judge 55 'fails to mention the name'): the idea has no name a viewer
+            # could repeat or search
+            sc, why = need - 1, f"the narration never says '{_sj}' (the viewer cannot name the idea); " + why
+            bad = sorted(set(list(bad) + [1]))
+            print(f"[StoryGate] subject never named in the narration: '{_sj}' -> repair")
+        if sc >= need and os.environ.get("PRE_STORY_CONFIRM", "1") == "1":
+            # V10.15: the judge re-runs the story test on the final cut, often on ANOTHER model (Pele run: gate passed
+            # 85, judge 55 after a ~40 min render). Confirm with the judge's exact test on a different model first.
+            cv = story_audit(str(script.get("title") or ""), str(topic.get("topic") or ""), str(plan.get("subject") or ""),
+                             str(script.get("idea") or ""), spine, [str(sg.get("narration") or "") for sg in segs],
+                             avoid=[v.get("_model")])
+            if isinstance(cv, dict):
+                csc = int(cv.get("story_score") or 0)
+                _jmin = int(os.environ.get("PRE_STORY_CONFIRM_MIN", "70"))
+                print(f"[StoryGate] confirm ({cv.get('_model')}): story {csc}/100 (need {_jmin}) - "
+                      f"{str(cv.get('why') or '')[:160]}")
+                _cbad = [int(x) for x in (cv.get("bad_lines") or []) if str(x).strip().isdigit()]
+                if csc < _jmin:
+                    sc = min(sc, csc, need - 1)
+                    why = f"a second reviewer scored it {csc}: {str(cv.get('why') or '')[:180]}"
+                    bad = sorted(set(list(bad) + _cbad))
+                elif _cbad and att == 0:
+                    _forced = _snapshot_story(segs)
+                    # V10.15: story scores swing ~30 points between calls (Pele script: 50/80 gate, 55/88 judge-test)
+                    # but the NAMED weak lines are stable (both judge-tests: lines 2 and 6, the ones the final judge
+                    # rejected). Weak lines named on the first pass are repaired once before render.
+                    sc = need - 1
+                    why = f"reviewers named weak lines {_cbad}: {str(cv.get('why') or '')[:180]}"
+                    bad = sorted(set(list(bad) + _cbad))
+                    print(f"[StoryGate] weak lines {_cbad} named -> one targeted repair before render")
+        if sc >= need and bad and att == 0:
+            _forced = _snapshot_story(segs)
+            sc, why = need - 1, f"weak lines {bad} named: {why}"
+            print(f"[StoryGate] weak lines {bad} named -> one targeted repair before render")
         if sc >= need:
             script["story_gate"] = "pass"
             return script
@@ -1782,12 +1819,49 @@ def _story_gate(script: dict, topic: dict, client) -> dict:
         if changed:
             script = _final_fact_gate(script, topic, client, max_rounds=2)
             script = _repeat_guarantee(script, topic, client)
+    if _forced is not None:  # the weak-line repair did not beat a version that had passed: keep that one
+        script["segments"] = _forced[0]
+        if "segment_count" in script:
+            script["segment_count"] = len(_forced[0])
+        if _forced[1] is not None:  # undo shot drops made by the repair (lines and shots stay aligned)
+            try:
+                from pipeline import footage_first as _fr
+                with open(_fr.PATH, "w") as _pf:
+                    _pf.write(_forced[1])
+            except Exception as _re:
+                print(f"[StoryGate] footage plan restore failed: {_re}")
+        script["story_gate"] = "pass"
+        print("[StoryGate] weak-line repair did not pass a re-test; keeping the version that passed")
+        return script
     if _best is not None:
         import copy as _copy
         script["segments"] = _copy.deepcopy(_best[1])
     script["story_gate"] = "fail"
     print("[StoryGate] FAILED: the script still cannot tell the topic's story; stopping before TTS/footage/render")
     return script
+
+
+def _snapshot_story(segs: list) -> tuple:
+    """(deep copy of the lines, footage-plan text) - the repair may drop lines WITH their shots."""
+    import copy as _cp
+    try:
+        from pipeline import footage_first as _fr
+        plan_txt = open(_fr.PATH).read()
+    except Exception:
+        plan_txt = None
+    return _cp.deepcopy(segs), plan_txt
+
+
+def _subject_named(subject: str, narration: str) -> bool:
+    """V10.15 at least one DISTINCTIVE word of the subject is spoken ('Pele's hair' -> pele/hair; 'SPMT heavy hauler'
+    -> spmt/hauler). Subjects made only of generic words pass (nothing to check)."""
+    try:
+        from pipeline.footage_first import _GENERIC_STEMS
+        from pipeline.precision_broll import _stem, _stems
+        ws = {_stem(w) for w in re.findall(r"[a-z]{4,}", str(subject or "").lower()) if w not in _GENERIC_STEMS}
+        return not ws or bool(ws & _stems(narration))
+    except Exception:
+        return True
 
 
 def _number_callouts(script: dict) -> dict:

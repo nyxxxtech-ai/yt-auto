@@ -224,7 +224,7 @@ generic restatement ending ("keeps global energy moving") scores <= 55; trivia w
 
 
 def story_audit(title: str, topic_txt: str, subj: str, idea: str, spine: str, lines: list,
-                value: bool = False) -> dict | None:
+                value: bool = False, avoid: list | None = None) -> dict | None:
     """value=True (V10.3, phase-2 gate only, same single call): also hook_score / value_score. Calibrated 12-03 on the
     7 latest passed demos: 6 scored hook 35-65 / value 35-52 (shot description as hook, restatement as ending); only
     the SPMT short scored 75/85. story_score becomes min(story, value, hook + 20); a weak hook / ending is added to
@@ -250,13 +250,16 @@ Return JSON only: {{"story_score": 0, {'"hook_score": 0, "value_score": 0, ' if 
     payload = {"contents": [{"parts": [{"text": _sp}]}],
                "generationConfig": {"temperature": 0.1, "responseMimeType": "application/json"}}
     from pipeline.gemini import rotate_models as _rm2, FULL_MODELS as _FM2
-    for _m in [m for m in _rm2([GEMINI_FLASH]) if m in _FM2 or os.environ.get("JUDGE_FULL_ONLY", "1") != "1"]:
+    _ms = [m for m in _rm2([GEMINI_FLASH]) if m in _FM2 or os.environ.get("JUDGE_FULL_ONLY", "1") != "1"]
+    _ms = [m for m in _ms if m not in (avoid or [])] + [m for m in _ms if m in (avoid or [])]  # V10.15: another scorer
+    for _m in _ms:
         try:
             _r = _post_with_rotation(f"{GEMINI_API_BASE}/models/{_m}:generateContent?key={{key}}", payload, timeout=60)
             if _r is not None and _r.status_code == 200:
                 _raw = _r.json().get("candidates", [{}])[0].get("content", {}).get("parts", [{}])[0].get("text", "")
                 v = json.loads(_clean_json_output(_raw))
                 if isinstance(v, dict):
+                    v["_model"] = _m
                     if value:
                         try:
                             st, hk, vl = (int(v.get(k) or 0) for k in ("story_score", "hook_score", "value_score"))
