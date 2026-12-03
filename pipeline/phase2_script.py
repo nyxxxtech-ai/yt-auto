@@ -1728,7 +1728,9 @@ def _story_gate(script: dict, topic: dict, client) -> dict:
              "words (name the real mechanism, e.g. the actual organ, force or material); each line leads into the next by "
              "cause, contrast or consequence; the last line pays off line 1; line 0 stays a surprising true statement "
              "(never a yes/no question). Keep the true facts and numbers; invent nothing. " + _PLAIN_RULE
-             + ' Return ONLY JSON: {"lines": ["...", "..."]}')
+             + f" A line whose shot only shows scenery/props and cannot carry a story step may be DROPPED: put null in its"
+             f" place (a tight story beats a long list; keep at least 4 lines, never drop line 0)."
+             + ' Return ONLY JSON: {"lines": ["...", null, "..."]}')
         out = _gen_json_retry(client, p, grounding=False, temperature=0.4)
         new = out.get("lines") if isinstance(out, dict) else None
         if not (isinstance(new, list) and len(new) == len(segs)):
@@ -1736,9 +1738,16 @@ def _story_gate(script: dict, topic: dict, client) -> dict:
             continue
         changed = 0
         _bad1 = {int(x) for x in bad if str(x).strip().lstrip("-").isdigit()}
+        _why_rej: dict = {}
+        _drops = [i for i, rw in enumerate(new) if rw is None and i > 0]
         for i, rw in enumerate(new):
+            if rw is None:
+                continue
             rw, old = str(rw or "").strip(), str(segs[i].get("narration") or "")
-            if not rw or rw == old or not _plain_ok(rw) or not _on_story(rw, old, topic):
+            _r = ("same" if (not rw or rw == old) else "not plain" if not _plain_ok(rw)
+                  else "off story" if not _on_story(rw, old, topic) else "")
+            if _r:
+                _why_rej[_r] = _why_rej.get(_r, 0) + 1
                 continue
             if i == 0 and 1 not in _bad1 and 0 not in _bad1:
                 continue  # V9.47: keep the tournament hook unless the reviewer named it
@@ -1747,7 +1756,23 @@ def _story_gate(script: dict, topic: dict, client) -> dict:
             segs[i]["narration"] = rw
             segs[i].pop("tts_text", None)
             changed += 1
-        print(f"[StoryGate] repair {att + 1}: {changed}/{len(segs)} line(s) rewritten")
+        # V9.53 cut scenery lines the reviewer dropped (with their shots) - pilot-boat run: 7 lines over harbour
+        # walls / safety gear read as a list (story 50/52/48) and no line-by-line rewrite could join them
+        for i in sorted(_drops, reverse=True):
+            if len(segs) <= 4:
+                break
+            try:
+                if _ff and _ff.load() and not _ff.drop_shot(i):
+                    continue
+            except Exception:
+                pass
+            print(f"[StoryGate] line {i + 1} dropped (scenery, no story step): \"{segs[i].get('narration', '')}\"")
+            segs.pop(i)
+            changed += 1
+        if "segment_count" in script:
+            script["segment_count"] = len(segs)
+        print(f"[StoryGate] repair {att + 1}: {changed} change(s) to {len(segs)} line(s)"
+              + (f"; rewrites rejected: {_why_rej}" if _why_rej else ""))
         if changed:
             script = _final_fact_gate(script, topic, client, max_rounds=2)
             script = _repeat_guarantee(script, topic, client)
