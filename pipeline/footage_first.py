@@ -95,7 +95,8 @@ def _gather(topic: dict, subject: str, t0: float) -> list[dict]:
     _top = [r for _, r in ranked[:12]]
     if _top and os.environ.get("YT_THUMB_PROBE", "1") == "1":
         _tt = time.monotonic()
-        ym.thumb_probe(_top, [subject, f"{subject} close up", str(topic.get("plain_title") or topic_txt)[:70]])
+        ym.thumb_probe(_top, [subject, f"{subject} close up", str(topic.get("plain_title") or topic_txt)[:70]],
+                       confusers=head_confusers(subject))
         _tsc = {r["id"]: sc for sc, r in ranked}
         _seen = [r for r in _top if r.get("_vis") is not None]
         if len([r for r in _seen if r["_vis"] > 0]) >= 3:  # enough real candidates: skip all-junk ones
@@ -141,7 +142,7 @@ def _gather(topic: dict, subject: str, t0: float) -> list[dict]:
                 for v in vids:
                     v["_thin"] = True
                 return []
-            for c in osrc.prescreen(alt, [subject, f"{subject} close up"], [], keep=8):
+            for c in osrc.prescreen(alt, [subject, f"{subject} close up"], head_confusers(subject), keep=8):
                 # short single-shot stock clips (Pexels/Pixabay) are cheap to index: up to 2 beyond the usual 4
                 _stock = c.get("source") in ("Pexels", "Pixabay")
                 if time.monotonic() - t0 > 540 or len(vids) >= 6:
@@ -450,6 +451,32 @@ def _win_keys(ix: dict) -> dict:
 
 # V9.1 junk-source gate: generic "not footage" classes. Zero-shot (softmax x100) against the subject texts
 # separated real footage (p>=0.72 in 11/12) from gameplay/lecture/podcast thumbnails (p<=0.08 in 11/12).
+# V10.5: generic head nouns. For a compound subject ("wind tunnel", "dry dock", "oil tanker", "Great Wall") the bare head
+# is a CLIP confuser: Mach 7 run 12-03 used 'futuristic tunnel skyward view' / 'riding a train through a tunnel' stock
+# as "wind tunnel" (judge 36: mismatch). Tested on its frames: with "a tunnel" as confuser all 4 stand-ins went
+# negative, the real shock tunnel (+0.03) and NASA wind tunnel (+0.01) stayed positive. Species names are excluded on
+# purpose (CLIP cannot tell a giant Pacific octopus from an octopus).
+_GENERIC_HEADS = {"tunnel", "dock", "wall", "tanker", "ship", "boat", "tower", "bridge", "building", "machine", "engine",
+                  "sphere", "floor", "plant", "station", "dam", "pipe", "pipeline", "ring", "crane", "truck", "car",
+                  "train", "road", "gate", "door", "room", "chamber", "tank", "valve", "wheel", "lock", "canal", "mine",
+                  "field", "house", "vehicle", "rocket", "aircraft", "plane", "jet", "reactor", "furnace", "oven",
+                  "factory", "port", "harbor", "harbour", "vault", "fortress", "castle", "temple", "pyramid", "statue",
+                  "lake", "river", "mountain", "cave", "island", "desert", "forest", "volcano", "storm", "cloud",
+                  "glass", "metal", "steel", "magnet", "light", "laser", "motor", "turbine", "generator", "battery",
+                  "screen", "camera", "satellite", "telescope", "drill", "hammer", "press", "conveyor", "excavator"}
+_CONFUSERS: list = []
+
+
+def head_confusers(subject: str) -> list[str]:
+    ws = re.findall(r"[A-Za-z][A-Za-z'-]*", str(subject or "").lower())
+    ws = [w for w in ws if w not in ("the", "a", "an", "of", "and")]
+    if len(ws) < 2:
+        return []
+    head = ws[-1]
+    head = head[:-1] if head.endswith("s") and head[:-1] in _GENERIC_HEADS else head
+    return [f"a {head}", f"an ordinary {head}"] if head in _GENERIC_HEADS else []
+
+
 _NEG_TEXTS = ["a video game screenshot", "a person talking to the camera", "a slide with text", "a cartoon",
               "a computer screen", "a crowd of people"]
 
@@ -474,7 +501,7 @@ def _clip_prio(kfs: list, texts: list[str], cap: int = 200):
             return [0.0] * len(kfs), None, None
         ps = (E @ T.T).max(axis=1)
         stats = None
-        N = clip_rank.embed_texts(_NEG_TEXTS)
+        N = clip_rank.embed_texts(_NEG_TEXTS + list(_CONFUSERS))
         if N is not None:
             lg = np.concatenate([ps[:, None], E @ N.T], axis=1) * 100.0
             lg = np.exp(lg - lg.max(axis=1, keepdims=True))
@@ -656,6 +683,9 @@ def scout(topic: dict, n_shots: int = int(os.environ.get("FOOTAGE_TARGET_SHOTS",
         topic.setdefault("_infeasible_why", "no footage")
         return None
     texts = [subject, f"{subject} close up", str(topic.get("plain_title") or topic.get("topic") or "")[:120]]
+    _CONFUSERS[:] = head_confusers(subject)  # the on-subject gate also contrasts against the bare head noun
+    if _CONFUSERS:
+        print(f"[Footage] CLIP confusers for '{subject}': {_CONFUSERS}")
     sheets, index, metas = [], {}, {}
     tilesets: list = []  # V10: (kind, tiles) per source, so a re-plan can rebuild sheets without the failed tiles
     shot_mode = os.environ.get("SHOT_INDEX", "1") == "1"

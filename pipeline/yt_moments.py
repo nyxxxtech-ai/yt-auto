@@ -233,7 +233,7 @@ def _search(q: str, n: int = 12) -> list[dict]:
     return res
 
 
-def thumb_probe(cands: list[dict], positives: list[str]) -> None:
+def thumb_probe(cands: list[dict], positives: list[str], confusers: list[str] | None = None) -> None:
     """V10.1 zero-API visual pre-screen BEFORE any YouTube download. i.ytimg.com serves 3 auto frames per video
     (hq1/hq2/hq3, 480x360, ~10 KB, reachable without the proxy) + maxresdefault (404 for 25/26 of our sub-720p
     rejects, 3/40 HD false negatives -> soft signal only). Validated on 148 gated sources: thumb on-frac vs full
@@ -285,7 +285,7 @@ def thumb_probe(cands: list[dict], positives: list[str]) -> None:
         from pipeline import clip_rank
         from pipeline.open_sources import JUNK
         from pipeline.footage_first import _NEG_TEXTS
-        neg = list(dict.fromkeys(list(_NEG_TEXTS) + list(JUNK)))
+        neg = list(dict.fromkeys(list(confusers or []) + list(_NEG_TEXTS) + list(JUNK)))
         iv, tv = clip_rank.embed_images(ims), clip_rank.embed_texts(list(positives) + neg)
         if iv is None or tv is None:
             return
