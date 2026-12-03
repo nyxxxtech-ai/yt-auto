@@ -294,6 +294,8 @@ Env switches: `V6_LOOK` (default `1`), `SINGLE_TAKE_TTS`, `HOOK_TOURNAMENT`, `TT
 4. The dispatcher applies staging only while the fleet is idle. Every deploy resets verification.
 5. `dispatch.sh` itself is deployed atomically: write `.new`, run `bash -n`, then `mv`. The repo copy is `scripts/oracle/dispatch.sh`.
 
+**PUBLISHING APPROVED (owner, 2026-12-03 ~17:20 UTC): automatic YouTube publishing ON for all 5 channels.** `.v6_verified` is created by `/opt/yt-auto-fleet/enable_publish_after_deploy.sh` (one-shot) as soon as the pending staged deploys (V10.20–V10.23) are applied. Every later staged deploy deletes `.v6_verified` by design (`dispatch.sh` line ~89). The owner's approval stands, so after any future deploy, re-create `.v6_verified` once the new code has passed a verification run (or run the same one-shot pattern). Every upload still requires judge PASSED ≥ 85 with no failed segments, plus the black-screen QC.
+
 **Verification / publishing gate.** Every deploy forces no-upload verification runs (round-robin over channels). A PASSED video is archived to `/opt/yt-auto-fleet/demos/` (newest 15 kept). **Publishing stays OFF until the owner explicitly approves** (creating `/opt/yt-auto-fleet/.v6_verified`); never create it without their OK. Never bypass QC (black-screen detector, Judge AI). Do not hand-start or kill runs unless the owner asks.
 
 **Owner preferences (memory).** Natural, conversational narration with ONE connected idea (cause → effect). No school-level topics. No AI slop / generic colours / stand-in footage. Demos must be the pipeline's own passed output. Each demo gets an honest virality/value critique. Fix things surgically, not by rewriting.
