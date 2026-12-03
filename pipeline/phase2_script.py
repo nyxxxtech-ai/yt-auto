@@ -1715,6 +1715,17 @@ def _story_gate(script: dict, topic: dict, client) -> dict:
         sc, why, bad = int(v.get("story_score") or 0), str(v.get("why") or "")[:200], v.get("bad_lines") or []
         print(f"[StoryGate] test {att + 1}: story {sc}/100 (need {need}) - {why} (weak lines {bad})")
         _sj = str(plan.get("subject") or topic.get("subject") or "")
+        try:
+            _hk = int(v.get("hook_score")) if v.get("hook_score") is not None else 100
+        except (TypeError, ValueError):
+            _hk = 100
+        if _hk < int(os.environ.get("HOOK_MIN", "60")) and att < 2 and segs:
+            _nh = _hook_rewrite(script, topic, client, _sj, why)
+            if _nh:
+                print(f"[StoryGate] hook {_hk} -> rewritten without the payoff: \"{_nh}\" (was \"{segs[0].get('narration', '')}\")")
+                segs[0]["narration"] = _nh
+                segs[0].pop("tts_text", None)
+                continue  # re-test with the new hook before any other repair
         if sc >= need and _sj and _ff and not _subject_named(_sj, " ".join(str(sg.get("narration") or "") for sg in segs)):
             # V10.15 (Pele run 12-03: gate 85, judge 55 'fails to mention the name'): the idea has no name a viewer
             # could repeat or search
@@ -1928,6 +1939,57 @@ def repair_story_lines(script: dict, topic: dict, flags: list, judge_why: str) -
     for i in changed:
         print(f"[StoryFix] line {i + 1}: \"{script['segments'][i].get('narration', '')}\"")
     return changed
+
+
+def _spoiler_words(script: dict, subject: str) -> set:
+    """Distinctive words of the PAYOFF (idea, last spine step, last line) that a hook must not say yet."""
+    from pipeline.precision_broll import _stems
+    try:
+        from pipeline.footage_first import _GENERIC_STEMS
+    except Exception:
+        _GENERIC_STEMS = set()
+    sp = script.get("spine") or [""]
+    # the MECHANISM lives in the idea; numbers, the first beat and the subject are hook material, never spoilers
+    keep = _stems(subject) | _stems(str(sp[0])) | {"fifty", "hundred", "thousand", "million", "billion", "times",
+                                                  "length", "without", "twice", "faster", "slower", "bigger"}
+    return {w for w in _stems(str(script.get("idea") or "")) if len(w) >= 5 and w not in _GENERIC_STEMS
+            and not w.isdigit()} - keep
+
+
+def _hook_rewrite(script: dict, topic: dict, client, subject: str, why: str) -> str:
+    """V10.24: hooks kept giving the answer away (jumping spider: hook 45-48 after 2 generic repairs; candle; Pele).
+    One call for 3 hook options that open the question WITHOUT the payoff; a LOCAL spoiler check drops any option
+    that says a distinctive payoff word (e.g. 'hydraulic'); the first clean one replaces line 0."""
+    segs = script.get("segments") or []
+    if not segs:
+        return ""
+    n0 = len(str(segs[0].get("narration") or "").split())
+    spoil = _spoiler_words(script, subject)
+    p = (f"{_spine_block(script)}TOPIC: {topic.get('topic', '')}\nCURRENT HOOK (line 0, spoken in the first 2 s): "
+         f"\"{segs[0].get('narration', '')}\"\nNEXT LINE: \"{segs[1].get('narration', '') if len(segs) > 1 else ''}\"\n"
+         f"A reviewer said: \"{why[:200]}\".\nWrite 3 alternative hooks, each {max(6, n0 - 2)}-{n0 + 3} words: a "
+         "surprising TRUE claim or impossible-looking fact about what the first shot shows, that makes the viewer "
+         "NEED the answer the rest of the video gives - a contrast, a stake, a number. It must NOT give the answer or "
+         f"name the mechanism{(' (do not say: ' + ', '.join(sorted(spoil)[:8]) + ')') if spoil else ''}. Never a "
+         "yes/no question, no hype words. It must still lead naturally into the next line. " + _PLAIN_RULE
+         + ' Return ONLY JSON: {"hooks": ["...", "...", "..."]}')
+    out = _gen_json_retry(client, p, grounding=False, temperature=0.7)
+    hooks = out.get("hooks") if isinstance(out, dict) else None
+    try:
+        from pipeline.creative_director import YESNO_RE as _yn
+    except Exception:
+        _yn = None
+    from pipeline.precision_broll import _stems
+    for h in hooks if isinstance(hooks, list) else []:
+        h = str(h or "").strip()
+        if not h or (_yn and _yn.search(h)) or not _plain_ok(h):
+            continue
+        hit = _stems(h) & spoil
+        if hit and (len(hit) >= 2 or max(spoil, key=len) in hit):
+            print(f"[StoryGate] hook option rejected (says the payoff: {sorted(hit)}): \"{h}\"")
+            continue
+        return h
+    return ""
 
 
 def _snapshot_story(segs: list) -> tuple:
