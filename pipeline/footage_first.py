@@ -189,7 +189,9 @@ def _replan_block(fixed: list[dict], need: int) -> str:
             "(setup / the phenomenon happening / payoff / callback), never a look-alike of a chosen shot. Counting the "
             f"chosen shots ({', '.join(f'{k}: {v}' for k, v in sorted(per.items()))}), still at most {MAX_PER_SOURCE} "
             "per video, and at least 7 s away from a chosen shot of the same video. The hook is already chosen: "
-            "your shots go into the middle of the story, so the 'shot 1 = hook' rule below does not apply.\n")
+            "your shots go into the middle of the story, so the 'shot 1 = hook' rule below does not apply. ALWAYS "
+            "return your best shots from these tiles (never an empty list, ignore the 'feasible' rule below): give "
+            "honest scores - weak tiles are filtered by their score, and an empty answer throws the whole topic away.\n")
 
 
 def _storyboard(sheets: list[bytes], topic: dict, subject: str, n: int, titles: list[str] | None = None,
@@ -1003,6 +1005,9 @@ def scout(topic: dict, n_shots: int = int(os.environ.get("FOOTAGE_TARGET_SHOTS",
               f"{', '.join(sorted(set(taint.values())))})")
         sb2 = _storyboard(rs, topic, subject, ask, titles=titles, shot_mode=used_shot_mode, fixed=fixed)
         picks = [x for x in (sb2.get("shots") or []) + (sb2.get("spares") or []) if isinstance(x, dict)]
+        if not picks:
+            print(f"[Footage] re-plan {rnd}: " + ("storyboard call failed (API)" if not sb2 else
+                  f"model returned no shots (feasible={sb2.get('feasible')}, story: {str(sb2.get('story', ''))[:80]})"))
         for x in picks:
             tried.add(_norm_tile(x.get("tile"), index))
         if not _process_exempt() and any("process" in x for x in picks):
