@@ -1723,7 +1723,8 @@ def _story_gate(script: dict, topic: dict, client) -> dict:
             show = f" | on screen: {shots[i].get('shows', '')}" if i < len(shots) else ""
             rows.append(f"{i}. ({rng}{show}) {sg.get('narration', '')}")
         p = (f"{_spine_block(script)}TOPIC: {topic.get('topic', '')}\nCURRENT NARRATION (one line per shot):\n" + "\n".join(rows)
-             + f"\nA strict reviewer scored it {sc}/100: \"{why}\" (weakest lines: {bad}).\n"
+             + f"\nA strict reviewer scored it {sc}/100: \"{why}\" (weakest lines, numbered as above: "
+             f"{sorted({int(b) - 1 for b in bad if str(b).strip().isdigit() and int(b) >= 1})}).\n"
              f"Rewrite the narration so a viewer who hears it ONCE can explain the CORE IDEA. Keep EXACTLY {len(segs)} lines; "
              "line i is still spoken over its shot and stays in its word range; say every spine step in order, in plain "
              "words (name the real mechanism, e.g. the actual organ, force or material); each line leads into the next by "

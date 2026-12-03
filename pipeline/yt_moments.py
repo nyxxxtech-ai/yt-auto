@@ -250,28 +250,60 @@ def thumb_probe(cands: list[dict], positives: list[str]) -> None:
             except Exception:
                 continue
         return 0, b""
+    def _head(u):  # status only (maxresdefault is 30-100 KB)
+        for prox in (None, {"http": _proxy(), "https": _proxy()}):
+            try:
+                return _rq.head(u, timeout=8, proxies=prox).status_code, b""
+            except Exception:
+                continue
+        return 0, b""
     jobs = [(c["id"], n) for c in cands for n in ("hq1", "hq2", "hq3", "maxresdefault")]
     try:
         with cf.ThreadPoolExecutor(6) as ex:
-            got = dict(zip(jobs, ex.map(lambda j: _get(f"https://i.ytimg.com/vi/{j[0]}/{j[1]}.jpg"), jobs)))
+            got = dict(zip(jobs, ex.map(lambda j: (_head if j[1] == "maxresdefault" else _get)(
+                f"https://i.ytimg.com/vi/{j[0]}/{j[1]}.jpg"), jobs)))
     except Exception as e:
         print(f"[YTMoments] thumbnail probe skipped: {e}")
         return
-    try:
-        from pipeline.open_sources import clip_contrast
-        from pipeline.footage_first import _NEG_TEXTS
-    except Exception:
-        return
     for c in cands:
-        ims = [got.get((c["id"], n), (0, b""))[1] for n in ("hq1", "hq2", "hq3")]
-        ims = [b for b in ims if len(b) > 1500]
         st = got.get((c["id"], "maxresdefault"), (0, b""))[0]
         c["_hd"] = True if st == 200 else (False if st == 404 else None)
-        r = clip_contrast(ims, positives, _NEG_TEXTS) if ims else None
-        if r is None:
-            c["_vis"], c["_vmargin"] = None, 0.0
-        else:
-            c["_vis"], c["_vmargin"] = float((r[1] > 0).mean()), float(r[1].mean())
+        c["_vis"], c["_vmargin"] = None, 0.0
+    # ONE batched CLIP pass (texts embedded once, not per candidate), then the model is released: it must not stay
+    # resident through the yt-dlp/deno downloads that follow (650 MB run cap; rc=137 kills in the history)
+    owner, ims = [], []
+    for k, c in enumerate(cands):
+        for n in ("hq1", "hq2", "hq3"):
+            b = got.get((c["id"], n), (0, b""))[1]
+            if len(b) > 1500:
+                owner.append(k)
+                ims.append(b)
+    if not ims:
+        return
+    try:
+        import numpy as _np
+        from pipeline import clip_rank
+        from pipeline.open_sources import JUNK
+        from pipeline.footage_first import _NEG_TEXTS
+        neg = list(dict.fromkeys(list(_NEG_TEXTS) + list(JUNK)))
+        iv, tv = clip_rank.embed_images(ims), clip_rank.embed_texts(list(positives) + neg)
+        if iv is None or tv is None:
+            return
+        S = iv @ tv.T
+        mg = S[:, :len(positives)].max(axis=1) - S[:, len(positives):].max(axis=1)
+        own = _np.array(owner)
+        for k, c in enumerate(cands):
+            m_ = mg[own == k]
+            if len(m_):
+                c["_vis"], c["_vmargin"] = float((m_ > 0).mean()), float(m_.mean())
+    except Exception as e:
+        print(f"[YTMoments] thumbnail CLIP skipped: {e}")
+    finally:
+        try:
+            from pipeline import clip_rank
+            clip_rank.release()
+        except Exception:
+            pass
 
 
 def _download_analysis(vid: str, _retry: bool = True) -> dict | None:
@@ -368,7 +400,7 @@ def fetch_hires(m: dict) -> bool:
                   "duration": dur, "lazy": False})
         return True
     hm = _download(m["id"])
-    if not hm:
+    if not hm and _LAST_DL.get("transient", True):
         # V10: one retry. 12-03 audit: 14 storyboard shots lost to hi-res fetch failures that were transient (the same
         # video fetched fine an hour later; one was the WARP proxy refusing for a moment) -> whole topics rejected.
         if not _proxy_alive():
@@ -385,6 +417,9 @@ def fetch_hires(m: dict) -> bool:
               if k in hm})
     m["lazy"] = False
     return True
+
+
+_LAST_DL: dict = {}  # V10.4: was the last _download failure transient (network) or final (size / licence / format)?
 
 
 def _download(vid: str, _retry: bool = True) -> dict | None:
@@ -423,6 +458,8 @@ def _download(vid: str, _retry: bool = True) -> dict | None:
         _why = [l for l in (r.stderr + "\n" + r.stdout).splitlines()
                 if re.search(r"ERROR|larger than|does not pass filter|not available|Aborting|HTTP Error|refused|timed? ?out",
                              l, re.I)]
+        _LAST_DL["transient"] = not re.search(r"larger than|does not pass filter|not available|Private video|removed|"
+                                              r"copyright|members-only|age", " ".join(_why), re.I)
         print(f"[YTMoments] {vid} skipped (licence/format): rc={r.returncode} "
               f"{(' | '.join(_why[-2:]) or (r.stderr or r.stdout)[-160:]).strip()[:240]}")
         try:

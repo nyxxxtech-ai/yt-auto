@@ -104,7 +104,8 @@ class _PhaseTimer:
     """V9.42: after every '[Phase N]' / storyboard / judge marker, also print '[Timing] +<s>s' (a separate line, so
     the log patterns run_slot.sh greps keep working) - the logs then show where the 1/8-OCPU box spends its time."""
     _MARK = ("[Phase ", "[Footage] storyboard ", "[Judge AI] Score", "[TableRead] round", "[Spine]",
-             "[Phase1] Final Selected", "[Footage] re-plan ", "Assembly completed", "[Judge AI] Review Attempt")
+             "[Phase1] Final Selected", "[Footage] re-plan 1:", "[Footage] re-plan 2:", "Assembly completed",
+             "[Judge AI] Review Attempt")
 
     def __init__(self, stream):
         self._s, self._t0, self._last = stream, time.time(), time.time()
@@ -217,6 +218,9 @@ def main():
                         print(f"[Footage] topic retargeted to the real footage: '{topic['topic'][:110]}'")
                         with open(topic_json_path, "w") as f:
                             json.dump(topic, f, indent=2)
+                    break
+                if topic.get("_api_down"):  # V10.4: the next topic would hit the same dead vision API (~8 min each)
+                    print("[Footage] vision API unavailable on every model/key; no more topic attempts this slot")
                     break
                 _tried.append(topic.get("topic", ""))
                 try:  # V10 topic ledger: remember WHY (the same dead topics came back run after run)

@@ -87,6 +87,8 @@ def _gather(topic: dict, subject: str, t0: float) -> list[dict]:
     ranked.sort(key=lambda x: -x[0])
     print(f"[Footage] {len(found)} CC results, {len(ranked)} on-subject: " + "; ".join(r["title"][:40] for _, r in ranked[:4]))
     topic["_yt_on_subject"] = len(ranked) if yt_ok else None
+    if not yt_ok:  # V10.4: a verdict without the YouTube tier says nothing about the topic (ledger: 6 h, not 30 days)
+        topic["_infra"] = True
     # V10.1: look before downloading. Title-only picks downloaded 'Aurora Linux' and a music video for an aurora
     # topic, and 27 sub-720p videos (wasted 480p copies). Probe the top 12 by title on their free thumbnails, then
     # download the 3 that LOOK most like the subject (HD first). Zero Gemini calls.
@@ -135,6 +137,7 @@ def _gather(topic: dict, subject: str, t0: float) -> list[dict]:
                     len(alt) < int(os.environ.get("THIN_OPEN_MIN", "8")):
                 print(f"[Footage] NOT FEASIBLE (thin footage): {_yon} on-subject CC videos, {len(alt)} open-licence "
                       f"candidates for '{subject}'. Rejecting before any download.")
+                topic["_infeasible_why"] = f"thin footage ({_yon} CC videos, {len(alt)} open)"
                 for v in vids:
                     v["_thin"] = True
                 return []
@@ -636,8 +639,8 @@ def scout(topic: dict, n_shots: int = int(os.environ.get("FOOTAGE_TARGET_SHOTS",
     subject = _subject(topic)
     if not subject:
         return None
-    topic.pop("_infeasible_why", None)
-    topic.pop("_infra", None)
+    for _k in ("_infeasible_why", "_infra", "_api_down"):
+        topic.pop(_k, None)
     try:
         ym.prune_cache()
     except Exception as e:
@@ -650,7 +653,7 @@ def scout(topic: dict, n_shots: int = int(os.environ.get("FOOTAGE_TARGET_SHOTS",
     _lap("gather")
     if not vids:
         print(f"[Footage] NOT FEASIBLE: no open-licence footage of '{subject}'.")
-        topic["_infeasible_why"] = "thin footage" if any(v.get("_thin") for v in vids) else "no footage"
+        topic.setdefault("_infeasible_why", "no footage")
         return None
     texts = [subject, f"{subject} close up", str(topic.get("plain_title") or topic.get("topic") or "")[:120]]
     sheets, index, metas = [], {}, {}
@@ -709,8 +712,13 @@ def scout(topic: dict, n_shots: int = int(os.environ.get("FOOTAGE_TARGET_SHOTS",
         return None
     titles = [f"{v.get('title', '')} [{v.get('width', '?')}x{v.get('height', '?')}]" for v in vids]
     sb = _storyboard(sheets, topic, subject, n_shots, titles=titles, shot_mode=used_shot_mode)
-    sb = _enforce_process(sb)
     _lap("storyboard")
+    if not sb:  # V10.4: every vision model/key failed (quota/outage) - NOT a verdict on the topic's footage
+        print(f"[Footage] storyboard call failed on every model/key -> stopping (API unavailable, topic not judged) "
+              f"| {_split()}")
+        topic.update(_infeasible_why="storyboard API unavailable", _infra=True, _api_down=True)
+        return None
+    sb = _enforce_process(sb)
     try:
         _tm = int(sb.get("topic_match") if sb.get("topic_match") is not None else 100)
     except (TypeError, ValueError):
@@ -993,7 +1001,7 @@ def scout(topic: dict, n_shots: int = int(os.environ.get("FOOTAGE_TARGET_SHOTS",
                 continue
             cands.append(_mk(x, tile, _score(x)))
         if _rej:
-            print(f"[Footage] re-plan {rnd} rejections: {dict(_rej)}")
+            print(f"[Footage] re-plan rejections (round {rnd}): {dict(_rej)}")
         watch = [c for c in cands if "start" in c]
         if watch:
             try:
@@ -1017,6 +1025,7 @@ def scout(topic: dict, n_shots: int = int(os.environ.get("FOOTAGE_TARGET_SHOTS",
         if not added and not cands:
             break
 
+    spares = [sp_ for sp_ in spares if sp_["id"] not in taint]
     feasible = len(shots) >= MIN_SHOTS and sb.get("feasible", True) is not False
     if not feasible and len(shots) == MIN_SHOTS - 1 >= 3:
         # V9.3 long-take plan: 3 clean, long, on-topic shots from >= 2 sources carry a 25 s documentary short
