@@ -233,6 +233,47 @@ def _search(q: str, n: int = 12) -> list[dict]:
     return res
 
 
+def thumb_probe(cands: list[dict], positives: list[str]) -> None:
+    """V10.1 zero-API visual pre-screen BEFORE any YouTube download. i.ytimg.com serves 3 auto frames per video
+    (hq1/hq2/hq3, 480x360, ~10 KB, reachable without the proxy) + maxresdefault (404 for 25/26 of our sub-720p
+    rejects, 3/40 HD false negatives -> soft signal only). Validated on 148 gated sources: thumb on-frac vs full
+    keyframe scan r=0.77. Sets c['_vis'] (share of frames that look like the subject, not junk), c['_vmargin'],
+    c['_hd'] (True/False/None). Never raises."""
+    import concurrent.futures as cf
+    import requests as _rq
+
+    def _get(u):
+        for prox in (None, {"http": _proxy(), "https": _proxy()}):
+            try:
+                r = _rq.get(u, timeout=8, proxies=prox)
+                return r.status_code, (r.content if r.status_code == 200 else b"")
+            except Exception:
+                continue
+        return 0, b""
+    jobs = [(c["id"], n) for c in cands for n in ("hq1", "hq2", "hq3", "maxresdefault")]
+    try:
+        with cf.ThreadPoolExecutor(6) as ex:
+            got = dict(zip(jobs, ex.map(lambda j: _get(f"https://i.ytimg.com/vi/{j[0]}/{j[1]}.jpg"), jobs)))
+    except Exception as e:
+        print(f"[YTMoments] thumbnail probe skipped: {e}")
+        return
+    try:
+        from pipeline.open_sources import clip_contrast
+        from pipeline.footage_first import _NEG_TEXTS
+    except Exception:
+        return
+    for c in cands:
+        ims = [got.get((c["id"], n), (0, b""))[1] for n in ("hq1", "hq2", "hq3")]
+        ims = [b for b in ims if len(b) > 1500]
+        st = got.get((c["id"], "maxresdefault"), (0, b""))[0]
+        c["_hd"] = True if st == 200 else (False if st == 404 else None)
+        r = clip_contrast(ims, positives, _NEG_TEXTS) if ims else None
+        if r is None:
+            c["_vis"], c["_vmargin"] = None, 0.0
+        else:
+            c["_vis"], c["_vmargin"] = float((r[1] > 0).mean()), float(r[1].mean())
+
+
 def _download_analysis(vid: str, _retry: bool = True) -> dict | None:
     """V9.6 lazy hi-res: <=480p copy for ANALYSIS only (keyframes, CLIP, scene scans, filmstrips ~4-5x cheaper to
     decode on 1/8 OCPU; 5-10x fewer bytes through WARP). Same video timeline as the hi-res rendition, so every

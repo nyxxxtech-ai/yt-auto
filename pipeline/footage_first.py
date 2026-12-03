@@ -87,6 +87,23 @@ def _gather(topic: dict, subject: str, t0: float) -> list[dict]:
     ranked.sort(key=lambda x: -x[0])
     print(f"[Footage] {len(found)} CC results, {len(ranked)} on-subject: " + "; ".join(r["title"][:40] for _, r in ranked[:4]))
     topic["_yt_on_subject"] = len(ranked) if yt_ok else None
+    # V10.1: look before downloading. Title-only picks downloaded 'Aurora Linux' and a music video for an aurora
+    # topic, and 27 sub-720p videos (wasted 480p copies). Probe the top 12 by title on their free thumbnails, then
+    # download the 3 that LOOK most like the subject (HD first). Zero Gemini calls.
+    _top = [r for _, r in ranked[:12]]
+    if _top and os.environ.get("YT_THUMB_PROBE", "1") == "1":
+        _tt = time.monotonic()
+        ym.thumb_probe(_top, [subject, f"{subject} close up", str(topic.get("plain_title") or topic_txt)[:70]])
+        _tsc = {r["id"]: sc for sc, r in ranked}
+        _seen = [r for r in _top if r.get("_vis") is not None]
+        if len([r for r in _seen if r["_vis"] > 0]) >= 3:  # enough real candidates: skip all-junk ones
+            _top = [r for r in _top if r.get("_vis") is None or r["_vis"] > 0]
+        _top.sort(key=lambda r: -((r["_vis"] if r.get("_vis") is not None else 0.4) + 0.5 * r.get("_vmargin", 0.0)
+                                  - (0.4 if r.get("_hd") is False else 0.0) + _tsc.get(r["id"], 0) / 400.0))
+        print(f"[Footage] thumbnail probe ({time.monotonic() - _tt:.0f}s): " + "; ".join(
+            f"{r['title'][:28]} vis={r.get('_vis') if r.get('_vis') is None else round(r['_vis'], 2)}"
+            f"{'' if r.get('_hd') is not False else ' sub-HD'}" for r in _top[:5]))
+        ranked = [(_tsc.get(r["id"], 0), r) for r in _top]
     vids: list[dict] = []
     for _, r in ranked[:6]:
         if len(vids) >= 3 or time.monotonic() - t0 > 420 or ym.yt_blocked():
