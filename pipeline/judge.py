@@ -211,7 +211,24 @@ _CGI_TITLE_RE = re.compile(r"\b(animation|animated|3d|render(ed|ing)?|cgi|abstra
                            r"motion graphics?|visuali[sz]er|particles?|hologram|screensaver|cartoon|generated|simulation|simulated)\b", re.I)
 
 
-def story_audit(title: str, topic_txt: str, subj: str, idea: str, spine: str, lines: list) -> dict | None:
+_VALUE_RULES = """
+Also score, as a viewer scrolling Shorts at 1 AM who hears it ONCE:
+hook_score 0-100 = line 1 (the first 2 seconds): does it open a question, tension or "wait, what?" contrast the viewer
+NEEDS answered (a surprising claim, an impossible-looking fact, a stake), WITHOUT already giving the answer? A plain
+description of what is on screen ("A massive oil tanker carries crude oil across the open sea") scores <= 40; a hook
+that states the whole answer scores <= 55.
+value_score 0-100 = after one watch, does the viewer walk away with ONE specific, non-obvious takeaway (a why/how most
+adults did not know, anchored by a concrete number, mechanism or consequence) worth sending to a friend, and does the
+LAST line pay it off (the reveal, the consequence, the "so that is why..."), not restate, list or describe scenery? A
+generic restatement ending ("keeps global energy moving") scores <= 55; trivia with no why scores <= 50."""
+
+
+def story_audit(title: str, topic_txt: str, subj: str, idea: str, spine: str, lines: list,
+                value: bool = False) -> dict | None:
+    """value=True (V10.3, phase-2 gate only, same single call): also hook_score / value_score. Calibrated 12-03 on the
+    7 latest passed demos: 6 scored hook 35-65 / value 35-52 (shot description as hook, restatement as ending); only
+    the SPMT short scored 75/85. story_score becomes min(story, value, hook + 20); a weak hook / ending is added to
+    bad_lines so the repair rewrites exactly those lines."""
     """V9.45 the ONE story test, shared by the judge (final cut) and phase 2 (before TTS/footage), so a script that
     will fail review is fixed in minutes instead of after a full render (octopus run: 78 min -> story 45 -> lost)."""
     _lines = "\n".join(f"{k + 1}. {ln}" for k, ln in enumerate(lines))
@@ -228,7 +245,8 @@ garbled idea step scores <= 55. story_score 0-100 = does the narration, read alo
 understands (what happens, and why/how), in natural spoken English, each line leading into the next (cause,
 contrast, consequence) and the ending paying off the opening? A list of disconnected facts scores <= 60. Score <= 50 if it mostly describes scenery or
 props instead of the topic, if any line is word salad / not sayable, or if the title is nonsense.
-Return JSON only: {{"story_score": 0, "bad_lines": [1], "why": "one sentence"}}"""
+{_VALUE_RULES if value else ""}
+Return JSON only: {{"story_score": 0, {'"hook_score": 0, "value_score": 0, ' if value else ''}"bad_lines": [1], "why": "one sentence"}}"""
     payload = {"contents": [{"parts": [{"text": _sp}]}],
                "generationConfig": {"temperature": 0.1, "responseMimeType": "application/json"}}
     from pipeline.gemini import rotate_models as _rm2, FULL_MODELS as _FM2
@@ -239,6 +257,18 @@ Return JSON only: {{"story_score": 0, "bad_lines": [1], "why": "one sentence"}}"
                 _raw = _r.json().get("candidates", [{}])[0].get("content", {}).get("parts", [{}])[0].get("text", "")
                 v = json.loads(_clean_json_output(_raw))
                 if isinstance(v, dict):
+                    if value:
+                        try:
+                            st, hk, vl = (int(v.get(k) or 0) for k in ("story_score", "hook_score", "value_score"))
+                            bl = [int(x) for x in (v.get("bad_lines") or []) if str(x).strip().lstrip("-").isdigit()]
+                            if hk < 60 and 1 not in bl:
+                                bl.append(1)
+                            if vl < 65 and len(lines) not in bl:
+                                bl.append(len(lines))
+                            v.update(story_raw=st, bad_lines=sorted(bl), story_score=min(st, vl, hk + 20),
+                                     why=f"hook {hk}, value {vl}, story {st}: {v.get('why', '')}")
+                        except (TypeError, ValueError):
+                            pass
                     return v
         except Exception:
             continue

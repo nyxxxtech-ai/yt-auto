@@ -1697,7 +1697,8 @@ def _story_gate(script: dict, topic: dict, client) -> dict:
         segs = script.get("segments") or []
         spine = " -> ".join(str(x) for x in (script.get("spine") or [])[:5])
         v = story_audit(str(script.get("title") or ""), str(topic.get("topic") or ""), str(plan.get("subject") or ""),
-                        str(script.get("idea") or ""), spine, [str(sg.get("narration") or "") for sg in segs])
+                        str(script.get("idea") or ""), spine, [str(sg.get("narration") or "") for sg in segs],
+                        value=os.environ.get("PRE_VALUE_GATE", "1") == "1")
         if not isinstance(v, dict):
             print("[StoryGate] audit unavailable; continuing (the judge still tests the final cut)")
             return script
@@ -1726,8 +1727,11 @@ def _story_gate(script: dict, topic: dict, client) -> dict:
              f"Rewrite the narration so a viewer who hears it ONCE can explain the CORE IDEA. Keep EXACTLY {len(segs)} lines; "
              "line i is still spoken over its shot and stays in its word range; say every spine step in order, in plain "
              "words (name the real mechanism, e.g. the actual organ, force or material); each line leads into the next by "
-             "cause, contrast or consequence; the last line pays off line 1; line 0 stays a surprising true statement "
-             "(never a yes/no question). Keep the true facts and numbers; invent nothing. " + _PLAIN_RULE
+             "cause, contrast or consequence; line 0 is the HOOK: a surprising true claim that makes the viewer NEED the "
+             "answer (a contrast, an impossible-looking fact, a stake), never a plain description of the shot, never the "
+             "whole answer, never a yes/no question; the LAST line is the PAYOFF: the non-obvious why or consequence the "
+             "viewer takes away (the 'so that is why...'), never a restatement or scenery. Keep the true facts and "
+             "numbers; invent nothing. " + _PLAIN_RULE
              + f" A line whose shot only shows scenery/props and cannot carry a story step may be DROPPED: put null in its"
              f" place (a tight story beats a long list; keep at least 4 lines, never drop line 0)."
              + ' Return ONLY JSON: {"lines": ["...", null, "..."]}')
