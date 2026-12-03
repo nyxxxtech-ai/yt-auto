@@ -98,13 +98,18 @@ def _gather(topic: dict, subject: str, t0: float) -> list[dict]:
         ym.thumb_probe(_top, [subject, f"{subject} close up", str(topic.get("plain_title") or topic_txt)[:70]],
                        confusers=head_confusers(subject))
         _tsc = {r["id"]: sc for sc, r in ranked}
-        _seen = [r for r in _top if r.get("_vis") is not None]
-        if len([r for r in _seen if r["_vis"] > 0]) >= 3:  # enough real candidates: skip all-junk ones
-            _top = [r for r in _top if r.get("_vis") is None or r["_vis"] > 0]
-        _top.sort(key=lambda r: -((r["_vis"] if r.get("_vis") is not None else 0.4) + 0.5 * r.get("_vmargin", 0.0)
-                                  - (0.4 if r.get("_hd") is False else 0.0) + _tsc.get(r["id"], 0) / 400.0))
+        # V10.10: a title that names the WHOLE subject outranks any visual score. MobileCLIP does not know rare
+        # concepts: on 12-03 the 3 real 'Snow Roller' videos scored vis 0.00-0.33 while cars driving on snow scored
+        # 1.00 -> the cars were downloaded and the real footage was never looked at.
+        _full = {r["id"] for r in _top if subj_st and subj_st <= ym._stems(r["title"])}
+        _seen = [r for r in _top if r.get("_vis") is not None and r["id"] not in _full]
+        if len([r for r in _seen if r["_vis"] > 0]) >= 3:  # enough real candidates: skip all-junk PARTIAL matches
+            _top = [r for r in _top if r["id"] in _full or r.get("_vis") is None or r["_vis"] > 0]
+        _top.sort(key=lambda r: (-(r["id"] in _full),
+                                 -((r["_vis"] if r.get("_vis") is not None else 0.4) + 0.5 * r.get("_vmargin", 0.0)
+                                   - (0.4 if r.get("_hd") is False else 0.0) + _tsc.get(r["id"], 0) / 400.0)))
         print(f"[Footage] thumbnail probe ({time.monotonic() - _tt:.0f}s): " + "; ".join(
-            f"{r['title'][:28]} vis={r.get('_vis') if r.get('_vis') is None else round(r['_vis'], 2)}"
+            f"{'*' if r['id'] in _full else ''}{r['title'][:28]} vis={r.get('_vis') if r.get('_vis') is None else round(r['_vis'], 2)}"
             f"{'' if r.get('_hd') is not False else ' sub-HD'}" for r in _top[:5]))
         ranked = [(_tsc.get(r["id"], 0), r) for r in _top]
     vids: list[dict] = []
