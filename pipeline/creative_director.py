@@ -414,11 +414,14 @@ H. Real and filmable — a staged/imaginary act = 0 total.
 I. Payload early — subject AND oddity inside the first 4 words, else 0 on this criterion.
 J. Matches the picture — the opening shot on screen is: "{_hook_shot or segs[0].get('broll_query', '')}". A line about
    something that shot does not show scores 0 here (viewers see it in second 0).
+K. Withholds the payoff — teases the surprise without SPENDING it: a line that already states the full answer/twist
+   ("Candle flames hide a blue ring that is hottest") scores <= 3; one that makes the viewer need the next line
+   ("The hottest part of a candle is the part you can barely see") scores high.
 
 Candidates:
 {listing}
 
-Return ONLY JSON: {{"scores": [{{"index": 0, "A": 0, "B": 0, "C": 0, "D": 0, "E": 0, "F": 0, "G": 0, "H": 0, "I": 0, "J": 0}}], "why": "<10 words>"}}"""
+Return ONLY JSON: {{"scores": [{{"index": 0, "A": 0, "B": 0, "C": 0, "D": 0, "E": 0, "F": 0, "G": 0, "H": 0, "I": 0, "J": 0, "K": 0}}], "why": "<10 words>"}}"""
         verdict = _gen_json(client, judge_prompt, 0.1, dict) or {}
         # totals computed in code (auditable); D/G/H are hard gates
         best_i, best_t = None, -1.0
@@ -427,14 +430,17 @@ Return ONLY JSON: {{"scores": [{{"index": 0, "A": 0, "B": 0, "C": 0, "D": 0, "E"
                 i = int(sc.get("index"))
                 if not (0 <= i < len(cands)):
                     continue
-                v = {k: float(sc.get(k) or 0) for k in "ABCDEFGHIJ"}
+                v = {k: float(sc.get(k) or 0) for k in "ABCDEFGHIJK"}
                 if sc.get("J") is None:
                     v["J"] = 10.0  # older reply without J: do not disqualify
+                if sc.get("K") is None:
+                    v["K"] = 5.0
             except (TypeError, ValueError, AttributeError):
                 continue
             if v["D"] < 6 or v["G"] < 5 or v["H"] < 5 or v["J"] < 6:
                 continue
-            t = 2 * v["B"] + 2 * v["I"] + v["A"] + v["C"] + v["D"] + v["E"] + v["F"]
+            # V9.50: K (withholds the payoff) weighs like B/I - a hook that spends the twist in second 1 lets viewers swipe
+            t = 2 * v["B"] + 2 * v["I"] + 2 * v["K"] + v["A"] + v["C"] + v["D"] + v["E"] + v["F"]
             if t > best_t:
                 best_i, best_t = i, t
         win = best_i
