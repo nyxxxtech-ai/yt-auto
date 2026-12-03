@@ -435,7 +435,13 @@ def refine(shots: list[dict], metas: dict, subject: str, hook_first: bool = Fals
                                     "thinkingConfig": {"thinkingBudget": 512}}}
     obj = {}
     from pipeline.gemini import rotate_models as _rmv
+    _call_end = time.monotonic() + float(os.environ.get("SHOT_FINE_CALL_BUDGET_S", "240"))
     for model in [m for m in _rmv([GEMINI_FLASH]) if m in VISION_MODELS or m == GEMINI_FLASH]:  # V9.44 health-ordered
+        if time.monotonic() > _call_end:
+            # V10.13: 12-03 Pele run - '503 high demand' on every model turned one watch into 653 s. The watch only
+            # REFINES (exact in/out, subject x); without it the shots stay as planned, never rejected.
+            print(f"[ShotIndex] fine pass budget spent (Gemini overloaded); {len(clips)} shot(s) keep their planned windows")
+            break
         try:
             r = _post_with_rotation(f"{GEMINI_API_BASE}/models/{model}:generateContent?key={{key}}", payload, timeout=150)
             if r is None or r.status_code != 200:
