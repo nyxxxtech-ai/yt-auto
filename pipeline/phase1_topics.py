@@ -144,7 +144,8 @@ def novelty_filter(items: list, niche: str, client=None) -> list:
              f"and send it to a friend.\n{listing}\n"
              'Return ONLY JSON: {"items": [{"i": 0, "school": false, "known_pct": 20, "wow": 7}]}')
         v = _robust_json_loads(client.generate_text(p, use_grounding=False, temperature=0.1)) or {}
-        verdict = {int(x.get("i")): x for x in (v.get("items") or []) if isinstance(x, dict) and str(x.get("i", "")).isdigit()}
+        _its = v if isinstance(v, list) else (v.get("items") or [])  # V10.19: models sometimes return the bare list
+        verdict = {int(x.get("i")): x for x in _its if isinstance(x, dict) and str(x.get("i", "")).isdigit()}
     except Exception as e:
         print(f"[Novelty] check unavailable: {e}")
         return items
