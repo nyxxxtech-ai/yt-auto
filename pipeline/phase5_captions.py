@@ -282,6 +282,34 @@ def generate_captions(audio_files: List[str], script: Dict[str, Any], format_typ
             whisper_model = False
         return whisper_model
 
+    # V9.52 Vox-style highlighter: a marker bar wipes in behind the ONE word that carries the idea (payoff lines),
+    # timed to the moment it is spoken. Max 2 per video, never on a line that already has a stat card.
+    _hl_plan = {}
+    try:
+        if look and os.environ.get("HIGHLIGHTER", "1") == "1":
+            from collections import Counter as _Ctr
+            _idea_cnt = _Ctr(w.lower() for w in re.findall(r"[A-Za-z]{4,}", f"{script.get('idea', '')} {' '.join(map(str, script.get('spine') or []))}"))
+            _idea_w = set(_idea_cnt)
+            _stop = {"which", "their", "there", "these", "those", "about", "while", "would", "could", "every", "other",
+                     "because", "through", "really", "where", "after", "before", "under", "above", "into", "that", "this",
+                     "than", "with", "from", "they", "them", "your", "have", "when", "what", "just", "only", "even",
+                     "more", "most", "very", "much", "some", "then", "also", "part", "parts"}
+            _segs = script.get("segments") or []
+            for _si in sorted(range(1, len(_segs)), key=lambda k: -k):  # payoff / closing lines first
+                if len(_hl_plan) >= 2:
+                    break
+                if str(_segs[_si].get("callout") or "").strip():
+                    continue
+                _ws = [w.strip(".,!?\"'()").lower() for w in str(_segs[_si].get("narration") or "").split()]
+                _c = [w for w in _ws if len(w) >= 4 and w in _idea_w and w not in _stop and not re.search(r"\d", w)]
+                if _c:  # the word the idea keeps coming back to (its centre), then the longer one
+                    _hl_plan[_si] = max(_c, key=lambda w: (_idea_cnt[w], len(w)))
+            if _hl_plan:
+                print(f"[Captions] highlighter words: {_hl_plan}")
+    except Exception as _hle:
+        print(f"[Captions] highlighter plan skipped: {_hle}")
+        _hl_plan = {}
+    _hl_done = set()
     _word_timings = {}
     try:
         _wt_path = "output/word_timings.json"
@@ -408,6 +436,23 @@ def generate_captions(audio_files: List[str], script: Dict[str, Any], format_typ
             eff_fs = _fit_font_size(raw_phrase, font_size, max_chars=max_chunk_chars)
             fs_tag = f"\\fs{eff_fs}" if eff_fs != font_size else ""
             pos_tag = f"{{\\an5\\pos({pos_x},{pos_y}){fs_tag}}}"
+            _hw = _hl_plan.get(i)
+            if _doc and _hw and i not in _hl_done:
+                _hit = next((it for it in chunk if it["word"].strip(".,!?\"'()").lower() == _hw), None)
+                if _hit is not None:
+                    _hl_done.add(i)
+                    _h0 = max(0.0, float(_hit["start"]) - 0.04)
+                    _h1 = (float(chunks[ch_i + 1][0]["start"]) if ch_i + 1 < len(chunks) and chunks[ch_i + 1]
+                           else float(chunk[-1]["end"]) + 0.25)
+                    if _h1 - _h0 > 0.35:
+                        _hd = int((_h1 - _h0) * 1000)
+                        _body = " ".join((f"{{\\3a&H50&}}{it['word']}{{\\3a&HFF&}}"
+                                          if it["word"].strip(".,!?\"'()").lower() == _hw else it["word"]) for it in chunk)
+                        ass_events.append(
+                            f"Dialogue: 0,{fmt_time(_h0)},{fmt_time(_h1)},HL,,0,0,0,,"
+                            f"{{\\an5\\pos({pos_x},{pos_y}){fs_tag}\\1a&HFF&\\3a&HFF&\\4a&HFF&"
+                            f"\\clip(0,{pos_y - 220},0,{pos_y + 220})\\t(0,220,0.6,\\clip(0,{pos_y - 220},{play_res_x},{pos_y + 220}))"
+                            f"\\t({max(0, _hd - 160)},{_hd},\\alpha&HFF&)}}{_body}")
 
             for act_idx, act_word in enumerate(chunk):
                 start_t = max(act_word["start"], prev_event_end)
@@ -435,7 +480,8 @@ def generate_captions(audio_files: List[str], script: Dict[str, Any], format_typ
 
                     if _doc:
                         _st = "now" if idx == act_idx else ("said" if idx < act_idx else "next")
-                        line_parts.append(doc_word_tags(look, clean_w in _keys, _st) + f"{item['word']}{{\\r}}")
+                        _is_hl = _hl_plan.get(i) == clean_w.lower()
+                        line_parts.append(doc_word_tags(look, clean_w in _keys and not _is_hl, _st) + f"{item['word']}{{\\r}}")
                         continue
                     if look:
                         if idx == act_idx:
@@ -469,7 +515,7 @@ def generate_captions(audio_files: List[str], script: Dict[str, Any], format_typ
                     line_parts.append(part)
 
                 full_text = " ".join(line_parts)
-                ass_events.append(f"Dialogue: 0,{fmt_time(start_t)},{fmt_time(end_t)},Default,,0,0,0,,{pos_tag}{full_text}")
+                ass_events.append(f"Dialogue: 1,{fmt_time(start_t)},{fmt_time(end_t)},Default,,0,0,0,,{pos_tag}{full_text}")
 
         # V6 kinetic stat cards (ASS motion graphics) replace static PNG callout cards when a look is active
         if look and i > 0 and str(seg.get("callout") or "").strip() and duration >= 2.0:
@@ -624,6 +670,11 @@ def generate_captions(audio_files: List[str], script: Dict[str, Any], format_typ
         outline_w, shadow_d, outline_color, _bold = 4, 0, "&H70000000&", "0"
 
     mg_style_block = ("\n".join(mg_styles(font_name, look)) + "\n") if look else ""
+    try:  # V9.52 highlighter colour: the palette's warm second accent (never a stock AI neon)
+        from pipeline.look_engine import hex_to_ass as _h2a
+        _hl_col = _h2a(((look or {}).get("palette") or {}).get("accent2") or "#F2B544")
+    except Exception:
+        _hl_col = "&H0044B5F2&"
     ass_header = f"""[Script Info]
 Title: 2026 Kinetic Documentary Typography ({niche.capitalize()})
 ScriptType: v4.00+
@@ -634,6 +685,7 @@ ScaledBorderAndShadow: yes
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
 Style: Default,{font_name},{font_size},{preset['c_base']},&H000000FF,{outline_color},{shadow_color},{_bold},0,0,0,100,100,0,0,1,{outline_w},{shadow_d},5,30,30,0,1
+Style: HL,{font_name},{font_size},{preset['c_base']},&H000000FF,{_hl_col},{_hl_col},{_bold},0,0,0,100,100,0,0,3,9,0,5,30,30,0,1
 Style: Callout,{font_name},{callout_fs},&H00FFFFFF&,&H000000FF,{preset['c_active']},&HD8080A10&,-1,0,0,0,100,100,2,0,3,2,0,5,30,30,0,1
 Style: Bar,Arial,12,{preset['c_active']},&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,7,0,0,0,1
 {mg_style_block}
