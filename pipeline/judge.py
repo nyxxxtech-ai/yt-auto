@@ -224,7 +224,7 @@ generic restatement ending ("keeps global energy moving") scores <= 55; trivia w
 
 
 def story_audit(title: str, topic_txt: str, subj: str, idea: str, spine: str, lines: list,
-                value: bool = False, avoid: list | None = None) -> dict | None:
+                value: bool = False, avoid: list | None = None, allow_lite: bool = False) -> dict | None:
     """value=True (V10.3, phase-2 gate only, same single call): also hook_score / value_score. Calibrated 12-03 on the
     7 latest passed demos: 6 scored hook 35-65 / value 35-52 (shot description as hook, restatement as ending); only
     the SPMT short scored 75/85. story_score becomes min(story, value, hook + 20); a weak hook / ending is added to
@@ -251,7 +251,7 @@ Return JSON only: {{"story_score": 0, {'"hook_score": 0, "value_score": 0, ' if 
     payload = {"contents": [{"parts": [{"text": _sp}]}],
                "generationConfig": {"temperature": 0.1, "responseMimeType": "application/json"}}
     from pipeline.gemini import rotate_models as _rm2, FULL_MODELS as _FM2
-    _ms = [m for m in _rm2([GEMINI_FLASH]) if m in _FM2 or os.environ.get("JUDGE_FULL_ONLY", "1") != "1"]
+    _ms = [m for m in _rm2([GEMINI_FLASH]) if m in _FM2 or allow_lite or os.environ.get("JUDGE_FULL_ONLY", "1") != "1"]
     _ms = [m for m in _ms if m not in (avoid or [])] + [m for m in _ms if m in (avoid or [])]  # V10.15: another scorer
     for _m in _ms:
         try:

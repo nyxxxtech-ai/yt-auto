@@ -1702,6 +1702,14 @@ def _story_gate(script: dict, topic: dict, client) -> dict:
                         str(script.get("idea") or ""), spine, [str(sg.get("narration") or "") for sg in segs],
                         value=os.environ.get("PRE_VALUE_GATE", "1") == "1")
         if not isinstance(v, dict):
+            # V10.18: full models spent (12-03 trench run: gate skipped, ~40 min render, judge story 45). The gate is a
+            # TEXT test: a lite Flash model is good enough here (the final judge still uses full models only).
+            v = story_audit(str(script.get("title") or ""), str(topic.get("topic") or ""), str(plan.get("subject") or ""),
+                            str(script.get("idea") or ""), spine, [str(sg.get("narration") or "") for sg in segs],
+                            value=os.environ.get("PRE_VALUE_GATE", "1") == "1", allow_lite=True)
+            if isinstance(v, dict):
+                print(f"[StoryGate] full models unavailable; audited on {v.get('_model')}")
+        if not isinstance(v, dict):
             print("[StoryGate] audit unavailable; continuing (the judge still tests the final cut)")
             return script
         sc, why, bad = int(v.get("story_score") or 0), str(v.get("why") or "")[:200], v.get("bad_lines") or []
