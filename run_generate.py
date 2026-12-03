@@ -104,7 +104,7 @@ class _PhaseTimer:
     """V9.42: after every '[Phase N]' / storyboard / judge marker, also print '[Timing] +<s>s' (a separate line, so
     the log patterns run_slot.sh greps keep working) - the logs then show where the 1/8-OCPU box spends its time."""
     _MARK = ("[Phase ", "[Footage] storyboard ", "[Judge AI] Score", "[TableRead] round", "[Spine]",
-             "[Phase1] Final Selected", "[Footage] re-plan ")
+             "[Phase1] Final Selected", "[Footage] re-plan ", "Assembly completed", "[Judge AI] Review Attempt")
 
     def __init__(self, stream):
         self._s, self._t0, self._last = stream, time.time(), time.time()
