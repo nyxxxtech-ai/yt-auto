@@ -55,8 +55,11 @@ def _subject(topic: dict) -> str:
     return " ".join(re.findall(r"[A-Za-z][\w'-]*", t)[:3])
 
 
-def _gather(topic: dict, subject: str, t0: float) -> list[dict]:
+def _gather(topic: dict, subject: str, t0: float, exclude: set | None = None) -> list[dict]:
+    """exclude (V10.14): source ids never to return again (the judge-repair re-hunt passes every source the video
+    already used or the judge rejected)."""
     from pipeline import yt_moments as ym
+    exclude = set(exclude or ())
     topic_txt = str(topic.get("topic") or "")
     subj_st = ym._stems(subject)
     queries = [q for q in dict.fromkeys([subject, f"{subject} slow motion", f"{subject} experiment",
@@ -68,7 +71,8 @@ def _gather(topic: dict, subject: str, t0: float) -> list[dict]:
             if time.monotonic() - t0 > 200:
                 break
             for r in ym._search(q):
-                found.setdefault(r["id"], r)
+                if r["id"] not in exclude:
+                    found.setdefault(r["id"], r)
     # named places/things in the topic (Yellowstone, Giant Geyser, Transrapid): footage of a DIFFERENT named
     # place (Iceland geysers for a Yellowstone story) is factually wrong even when it looks right
     _proper = {w.lower() for w in re.findall(r"\b[A-Z][a-z]{3,}\b", topic_txt)
@@ -154,8 +158,10 @@ def _gather(topic: dict, subject: str, t0: float) -> list[dict]:
                     break
                 if len(vids) >= 4 and not _stock:
                     continue
+                if c.get("id") in exclude:
+                    continue
                 m = ym._download_direct(c)
-                if m:
+                if m and m.get("id") not in exclude:
                     vids.append(m)
         except Exception as e:
             print(f"[Footage] open-source fan-out failed: {e}")
@@ -199,8 +205,23 @@ def _replan_block(fixed: list[dict], need: int) -> str:
             "honest scores - weak tiles are filtered by their score, and an empty answer throws the whole topic away.\n")
 
 
+def _repair_block(kept: list[str], targets: list[dict]) -> str:
+    """V10.14 judge repair: fill exactly the rejected lines with NEW footage (these sheets hold only new videos)."""
+    slots = "\n".join(f"  SLOT {chr(65 + k)}: narration \"{t['line'][:160]}\" | must literally show: "
+                       f"{t['shows'][:120] or 'what the narration says'} | previous clip rejected because: "
+                       f"{t['why'][:160] or 'did not show it'}" for k, t in enumerate(targets))
+    keep = "; ".join(x[:70] for x in kept if x)[:600]
+    return ("JUDGE REPAIR: a strict reviewer rejected the clips under the narration lines below. These sheets hold "
+            "only NEW videos. For EACH slot choose ONE shot that literally shows that line (the same real subject, "
+            "not a look-alike stand-in), and return the shots in slot order with \"slot\": \"A\", \"B\", ... "
+            "Put extra candidates in spares with their slot letter. Shots already in the video (never pick a "
+            f"look-alike of them): {keep or 'n/a'}.\n" + slots + "\n"
+            "ALWAYS return one shot per slot when any tile fits (honest scores; weak ones are filtered); the "
+            "'shot 1 = hook' and 'feasible' rules below do not apply.\n")
+
+
 def _storyboard(sheets: list[bytes], topic: dict, subject: str, n: int, titles: list[str] | None = None,
-                shot_mode: bool = False, fixed: list[dict] | None = None) -> dict:
+                shot_mode: bool = False, fixed: list[dict] | None = None, targets: list[dict] | None = None) -> dict:
     from pipeline.config import GEMINI_API_BASE, GEMINI_FLASH
     from pipeline.gemini import _post_with_rotation, VISION_MODELS
     tiles_desc = (
@@ -223,9 +244,10 @@ def _storyboard(sheets: list[bytes], topic: dict, subject: str, n: int, titles: 
         "when no sharp source shows that moment (it looks blurry in a vertical Short).\n"
         "Every shot must be footage of the SAME named subject/place as the topic. If a source video is of a different "
         "named place or thing (e.g. Iceland geysers for a Yellowstone topic), do not use it, however similar it looks.\n"
-        + (_replan_block(fixed, n) if fixed else "")
+        + (_repair_block([str(x.get("shows") or "") for x in fixed or []], targets) if targets else
+           _replan_block(fixed, n) if fixed else "")
         + f"Build the VISUAL STORY first: choose an ordered sequence of {n} shots "
-        + (f"(exactly {n}: they join the chosen shots above) " if fixed else
+        + (f"(exactly {n}: they join the chosen shots above) " if (fixed or targets) else
            f"(exactly {n} whenever the tiles allow; minimum {MIN_SHOTS}) ") + "that SHOWS the topic "
         "happening, so a narrator can describe what is on screen line by line:\n"
         "  shot 1 = the single most striking real moment (the hook: impact, motion, reaction, close-up of the subject)\n"
@@ -663,6 +685,61 @@ def _score(x) -> int:
 _OVERLAY_RE = re.compile(r"watermark|logo|burned-in|burnt-in|text overlay|overlay|caption|subtitle", re.I)
 
 
+def _index_sources(vids: list[dict], texts: list[str]):
+    """Shot-index every source -> (vids, sheets, tilesets, index, metas, used_shot_mode). vids == [] -> the junk gate
+    found no on-subject source. Shared by scout() and the judge-repair re-hunt."""
+    from pipeline import yt_moments as ym
+    sheets, index, metas = [], {}, {}
+    tilesets: list = []  # V10: (kind, tiles) per source, so a re-plan can rebuild sheets without the failed tiles
+    shot_mode = os.environ.get("SHOT_INDEX", "1") == "1"
+    used_shot_mode = False
+    t_shots = time.monotonic() + float(os.environ.get("SHOT_INDEX_BUDGET_S", "540"))
+    pre: dict = {}
+    if shot_mode and len(vids) > 1:
+        vids = _junk_gate(vids, texts, pre)
+        if not vids:
+            return vids, [], [], {}, {}, False
+    for vi, m in enumerate(vids, 1):
+        if shot_mode and time.monotonic() > t_shots:
+            print("[Footage] shot-index time budget spent; remaining sources use keyframe tiles")
+            shot_mode = False
+        if shot_mode:
+            try:
+                tv = _shot_tiles(vi, m, texts, index, pre=pre)
+            except Exception as e:
+                print(f"[Footage] shot index failed {m.get('id')}: {e}")
+                tv = None
+            if tv:
+                from pipeline import shot_index as _si
+                sheets.append(_si.strip_sheet(tv))
+                tilesets.append(("strip", tv))
+                metas[m["id"]] = m
+                used_shot_mode = True
+                continue
+        try:
+            kfs = ym._keyframes(m["path"], m["duration"], max_n=40)
+            kfs = [(t, b) for t, b in kfs if t + 3.5 < m["duration"]]
+            kfs = ym._clip_select(kfs, texts, keep=15, heat=ym._heat(m["id"]))
+        except Exception as e:
+            print(f"[Footage] keyframes failed {m.get('id')}: {e}")
+            continue
+        tiles = []
+        for k, (t, b) in enumerate(kfs, 1):
+            lab = f"V{vi}-{k:02d}"
+            index[lab] = {"id": m["id"], "t": float(t), "thumb": _thumb(b)}
+            tiles.append((lab, b))
+        if tiles:
+            sheets.append(ym._sheet(tiles))
+            tilesets.append(("grid", tiles))
+            metas[m["id"]] = m
+    try:
+        from pipeline import clip_rank
+        clip_rank.release()
+    except Exception:
+        pass
+    return vids, sheets, tilesets, index, metas, used_shot_mode
+
+
 def scout(topic: dict, n_shots: int = int(os.environ.get("FOOTAGE_TARGET_SHOTS", "7"))) -> dict | None:
     """Return a feasible footage plan (also saved to PATH) or None.
 
@@ -709,56 +786,11 @@ def scout(topic: dict, n_shots: int = int(os.environ.get("FOOTAGE_TARGET_SHOTS",
     _CONFUSERS[:] = head_confusers(subject)  # the on-subject gate also contrasts against the bare head noun
     if _CONFUSERS:
         print(f"[Footage] CLIP confusers for '{subject}': {_CONFUSERS}")
-    sheets, index, metas = [], {}, {}
-    tilesets: list = []  # V10: (kind, tiles) per source, so a re-plan can rebuild sheets without the failed tiles
-    shot_mode = os.environ.get("SHOT_INDEX", "1") == "1"
-    used_shot_mode = False
-    t_shots = time.monotonic() + float(os.environ.get("SHOT_INDEX_BUDGET_S", "540"))
-    pre: dict = {}
-    if shot_mode and len(vids) > 1:
-        vids = _junk_gate(vids, texts, pre)
-        if not vids:
-            print(f"[Footage] NOT FEASIBLE (fail-fast): no on-subject footage of '{subject}'.")
-            topic["_infeasible_why"] = "no on-subject footage"
-            return None
-    for vi, m in enumerate(vids, 1):
-        if shot_mode and time.monotonic() > t_shots:
-            print("[Footage] shot-index time budget spent; remaining sources use keyframe tiles")
-            shot_mode = False
-        if shot_mode:
-            try:
-                tv = _shot_tiles(vi, m, texts, index, pre=pre)
-            except Exception as e:
-                print(f"[Footage] shot index failed {m.get('id')}: {e}")
-                tv = None
-            if tv:
-                from pipeline import shot_index as _si
-                sheets.append(_si.strip_sheet(tv))
-                tilesets.append(("strip", tv))
-                metas[m["id"]] = m
-                used_shot_mode = True
-                continue
-        try:
-            kfs = ym._keyframes(m["path"], m["duration"], max_n=40)
-            kfs = [(t, b) for t, b in kfs if t + 3.5 < m["duration"]]
-            kfs = ym._clip_select(kfs, texts, keep=15, heat=ym._heat(m["id"]))
-        except Exception as e:
-            print(f"[Footage] keyframes failed {m.get('id')}: {e}")
-            continue
-        tiles = []
-        for k, (t, b) in enumerate(kfs, 1):
-            lab = f"V{vi}-{k:02d}"
-            index[lab] = {"id": m["id"], "t": float(t), "thumb": _thumb(b)}
-            tiles.append((lab, b))
-        if tiles:
-            sheets.append(ym._sheet(tiles))
-            tilesets.append(("grid", tiles))
-            metas[m["id"]] = m
-    try:
-        from pipeline import clip_rank
-        clip_rank.release()
-    except Exception:
-        pass
+    vids, sheets, tilesets, index, metas, used_shot_mode = _index_sources(vids, texts)
+    if not vids:
+        print(f"[Footage] NOT FEASIBLE (fail-fast): no on-subject footage of '{subject}'.")
+        topic["_infeasible_why"] = "no on-subject footage"
+        return None
     _lap("index")
     if not sheets:
         topic["_infeasible_why"] = "no usable tiles"
@@ -1122,6 +1154,142 @@ def scout(topic: dict, n_shots: int = int(os.environ.get("FOOTAGE_TARGET_SHOTS",
         json.dump(plan, f)
     os.replace(PATH + ".tmp", PATH)
     return plan
+
+
+def rehunt(failed: list, script: dict, topic: dict, issues: str = "") -> set:
+    """V10.14 judge-repair re-hunt. A rejected segment used to be re-fetched from the storyboard's leftover spares and
+    then STOCK (where stand-ins like 'futuristic tunnel' come from); no fresh YouTube search ever ran. Now: ONE fresh
+    hunt across YouTube CC + all open archives for every rejected line, excluding every source the video already
+    used or the judge rejected; ONE vision call fills each rejected line; the same local checks + watch as the
+    storyboard; the new shots replace only those lines in the cutting plan (output/yt_moments.json), so the normal
+    cut path (inspection, credits, framing) cuts them. Returns the segment indices that got a verified new shot."""
+    from pipeline import yt_moments as ym
+    t0 = time.monotonic()
+    try:
+        ymp = ym.build_plan()
+    except Exception:
+        return set()
+    try:
+        fp = json.load(open(PATH))
+    except Exception:
+        fp = {}
+    subject = str(fp.get("subject") or _subject(topic) or "")
+    segs = script.get("segments") or []
+    if not subject or not failed or not ymp.get("lines"):
+        return set()
+    try:
+        sp = json.load(open("output/shot_plan.json"))
+    except Exception:
+        sp = {}
+    exclude = {str(k) for k in (ymp.get("videos") or {})} | {str(ln.get("id")) for ln in ymp["lines"].values()}
+    targets = []
+    for i in sorted({int(x) for x in failed if str(x).lstrip("-").isdigit()}):
+        if not 0 <= i < len(segs):
+            continue
+        m = re.search(rf"Segment {i + 1}\b[^:]*:\s*(.{{0,240}}?)(?=Segment \d+\b|$)", issues or "", re.S)
+        targets.append({"i": i, "line": str(segs[i].get("narration") or ""),
+                        "shows": str((sp.get(str(i)) or {}).get("shows") or (ymp["lines"].get(str(i)) or {}).get("why") or ""),
+                        "why": re.sub(r"\s+", " ", m.group(1)).strip() if m else ""})
+    if not targets:
+        return set()
+    qs = []
+    _filler = {"shows", "showing", "shot", "shots", "footage", "view", "views", "camera", "plan", "frame", "scene",
+               "image", "video", "clip", "with", "from", "into", "over", "under", "while", "large", "small", "very"}
+    for tg in targets:  # the two most distinctive words of what the line must show
+        ws = sorted({w.lower() for w in re.findall(r"[A-Za-z]{4,}", tg["shows"])
+                     if w.lower() not in _GENERIC_STEMS and w.lower() not in _filler
+                     and w.lower() not in subject.lower()}, key=lambda w: (-len(w), w))[:2]
+        q = f"{subject} {' '.join(ws)}".strip()
+        if ws and q not in qs:
+            qs.append(q)
+    print(f"[Rehunt] judge rejected {len(targets)} segment(s): fresh hunt for '{subject}' on YouTube CC + open archives, "
+          f"excluding {len(exclude)} used/rejected source(s)")
+    vids = [v for v in _gather(dict(topic, verified_shots=qs[:2]), subject, time.monotonic(), exclude=exclude)
+            if v.get("id") not in exclude]
+    if not vids:
+        print(f"[Rehunt] no new source found ({time.monotonic() - t0:.0f}s)")
+        return set()
+    texts = [subject, f"{subject} close up"] + [tg["shows"][:80] for tg in targets[:2] if tg["shows"]]
+    _CONFUSERS[:] = head_confusers(subject)
+    vids, sheets, tilesets, index, metas, used_shot_mode = _index_sources(vids, texts)
+    if not sheets:
+        print(f"[Rehunt] the new sources hold no on-subject shots ({time.monotonic() - t0:.0f}s)")
+        return set()
+    titles = [f"{v.get('title', '')} [{v.get('width', '?')}x{v.get('height', '?')}]" for v in vids]
+    tset = {t["i"] for t in targets}
+    kept = [{"shows": str(ln.get("why") or "")} for k, ln in ymp["lines"].items() if int(k) not in tset]
+    sb = _storyboard(sheets, topic, subject, len(targets), titles=titles, shot_mode=used_shot_mode, fixed=kept,
+                     targets=targets)
+    picks = [x for x in (sb.get("shots") or []) + (sb.get("spares") or []) if isinstance(x, dict)]
+    if not picks:
+        print("[Rehunt] " + ("storyboard call failed (API)" if not sb else "model found no fitting shot"))
+        return set()
+    need_hd = set()
+    for x in picks:
+        tl = _norm_tile(x.get("tile"), index)
+        if tl in index:
+            need_hd.add(index[tl]["id"])
+    for vid in sorted(need_hd):
+        m = metas.get(vid)
+        if m and m.get("lazy") and not ym.fetch_hires(m):
+            print(f"[Rehunt] hi-res fetch failed for {vid}: its tiles are dropped")
+            for k in [k for k, v in index.items() if v.get("id") == vid]:
+                index.pop(k, None)
+            metas.pop(vid, None)
+    by_slot: dict = {}
+    per: dict = {}
+    n_sh = len(sb.get("shots") or [])
+    for k_, x in enumerate(picks):
+        sl = str(x.get("slot") or "").strip().upper()[:1]
+        ti = (ord(sl) - 65) if sl and "A" <= sl <= "Z" else (k_ if k_ < n_sh else -1)
+        if not 0 <= ti < len(targets) or ti in by_slot:
+            ti = next((j for j in range(len(targets)) if j not in by_slot), -1)
+        if ti < 0:
+            continue
+        tile = _norm_tile(x.get("tile"), index)
+        if tile not in index or _score(x) < MIN_SCORE - (5 if k_ >= n_sh else 0):
+            continue
+        vid = index[tile]["id"]
+        if vid not in metas or per.get(vid, 0) >= MAX_PER_SOURCE or not _shot_ok(
+                metas[vid], index[tile]["t"], _win(index[tile]),
+                float(x.get("subject_x") if x.get("subject_x") is not None else 0.5), shows=str(x.get("shows") or "")):
+            continue
+        per[vid] = per.get(vid, 0) + 1
+        by_slot[ti] = {"id": vid, "t": index[tile]["t"], "tile": f"R{tile}", "score": _score(x),
+                       "shows": re.sub(r"\s+", " ", str(x.get("shows") or "")).strip()[:160],
+                       "subject_x": max(0.0, min(1.0, float(x.get("subject_x") if x.get("subject_x") is not None else 0.5))),
+                       "subject_y": max(0.0, min(1.0, float(x.get("subject_y") if x.get("subject_y") is not None else 0.5))),
+                       **_win_keys(index[tile])}
+    if any("start" in c for c in by_slot.values()):
+        try:
+            from pipeline import shot_index as _si
+            _si.refine([c for c in by_slot.values() if "start" in c], metas, subject)
+        except Exception as e:
+            print(f"[Rehunt] watch skipped: {e}")
+    got = set()
+    for ti, c in sorted(by_slot.items()):
+        if c.get("bad"):
+            print(f"[Rehunt] line {targets[ti]['i'] + 1}: new shot rejected on watch ({str(c['bad'])[:80]})")
+            continue
+        i = targets[ti]["i"]
+        ymp["lines"][str(i)] = {"id": c["id"], "t": c["t"], "tile": c["tile"], "score": c["score"],
+                                "subject_x": c["subject_x"], "subject_y": c["subject_y"], "why": c["shows"],
+                                **{k: c[k] for k in ("start", "end", "in", "out", "sx0", "sx1") if k in c}}
+        ymp.setdefault("videos", {})[c["id"]] = metas[c["id"]]
+        sp.setdefault(str(i), {})["shows"] = c["shows"]
+        got.add(i)
+        print(f"[Rehunt] line {i + 1}: NEW shot from {metas[c['id']].get('source', 'YouTube')} "
+              f"'{str(metas[c['id']].get('title', ''))[:50]}' @{c['t']:.1f}s ({c['score']}) {c['shows'][:70]}")
+    if got:
+        ymp["served"] = [x for x in (ymp.get("served") or []) if str(x).split("_")[0] not in {str(i) for i in got}]
+        ym._save_plan(ymp)
+        try:
+            with open("output/shot_plan.json", "w") as f:
+                json.dump(sp, f)
+        except Exception:
+            pass
+    print(f"[Rehunt] {len(got)}/{len(targets)} rejected line(s) re-shot with new footage in {time.monotonic() - t0:.0f}s")
+    return got
 
 
 def _save(plan: dict) -> None:

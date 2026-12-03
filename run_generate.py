@@ -514,15 +514,6 @@ def main():
             if review_result.get("story_rejected"):  # V9.37: new footage cannot fix a script
                 print("[Judge AI] narration does not tell the topic's story; footage repair cannot fix it. Not approved.")
                 break
-            _nseg = len(script.get("segments") or [])
-            if attempt == 1 and len(failed_segs) >= 3 and len(failed_segs) >= float(os.environ.get(
-                    "JUDGE_FAILFAST_SHARE", "0.6")) * max(1, _nseg):
-                # V10.6: most of the footage was wrong at the root (planned stand-ins). Dec logs: repairs of >= 4 failed
-                # segments 0/2 rescued, 3 failed 1/2 (the grape video, judged bad by the owner); each try costs a stock
-                # re-fetch + re-render + review (30-90 min on this box) and swaps in more stock stand-ins.
-                print(f"[Judge AI] {len(failed_segs)}/{_nseg} segments rejected: the footage is wrong at the root; "
-                      f"no stock-patch repair (fail fast). Not approved.")
-                break
             if not failed_segs:
                 print(f"[Judge AI] Video rejected or score {score} < 85 with no specific failed segments. Flagging all segments for repair.")
                 failed_segs = list(range(len(script["segments"])))
@@ -574,7 +565,24 @@ def main():
                     sys.exit(1)
                 
             repair_guard_s = int(os.environ.get("JUDGE_REPAIR_GUARD_SECONDS", str(max(2400, runtime_guard_s - 900))))
-            print(f"[Judge AI] Re-fetching B-roll for failed segments {failed_segs}...")
+            # V10.14: HUNT for new footage (YouTube CC + all open archives, every used/rejected source excluded) before
+            # any stock patch; re-hunted lines are cut from their new verified shot through the normal plan path
+            _rehunted = set()
+            try:
+                from pipeline import footage_first as _ffr
+                _rehunted = _ffr.rehunt(list(failed_segs), script, topic,
+                                        f"{reason} " + " ".join(map(str, review_result.get("issues") or [])))
+            except Exception as _rhe:
+                print(f"[Rehunt] skipped: {_rhe}")
+            _nseg = len(script.get("segments") or [])
+            if attempt == 1 and len(failed_segs) >= 3 and len(failed_segs) >= float(os.environ.get(
+                    "JUDGE_FAILFAST_SHARE", "0.6")) * max(1, _nseg) and len(_rehunted) * 2 < len(failed_segs):
+                # V10.6: most of the footage was wrong at the root AND a fresh hunt found new real footage for fewer
+                # than half of those lines -> stock patches would only add stand-ins (Dec: >= 4 failed, 0/2 rescued)
+                print(f"[Judge AI] {len(failed_segs)}/{_nseg} segments rejected and the fresh hunt re-shot only "
+                      f"{len(_rehunted)}: real footage for this story does not exist. Not approved.")
+                break
+            print(f"[Judge AI] Re-fetching B-roll for failed segments {failed_segs} (re-hunted: {sorted(_rehunted)})...")
             for idx in failed_segs:
                 if time.time() - pipeline_start_time > repair_guard_s:
                     print(f"[Judge AI] Total pipeline runtime exceeded {repair_guard_s // 60}m during segment repair. Halting segment repair to avoid workflow timeout.")
@@ -612,10 +620,16 @@ def main():
                         except Exception:
                             pass
                 
-                repair_queries = _repair_queries(seg, reason, judge_issues=review_result.get("issues"), topic=topic.get("topic", ""))
-                primary_query = repair_queries[0] if repair_queries else seg.get("broll_query", "")
-                print(f"[Judge AI] Re-fetching Segment {idx} with primary query '{primary_query}' and {len(repair_queries)} repair queries...")
-                os.environ["BROLL_REPAIR_MODE"] = "1"
+                if idx in _rehunted:  # V10.14: its new hunted shot is in the plan; cut it like a planned shot
+                    repair_queries = list(seg.get("broll_queries") or [])
+                    primary_query = seg.get("broll_query", "") or (repair_queries[0] if repair_queries else "")
+                    print(f"[Judge AI] Segment {idx}: cutting its NEW hunted shot")
+                    os.environ["BROLL_REPAIR_MODE"] = "0"
+                else:
+                    repair_queries = _repair_queries(seg, reason, judge_issues=review_result.get("issues"), topic=topic.get("topic", ""))
+                    primary_query = repair_queries[0] if repair_queries else seg.get("broll_query", "")
+                    print(f"[Judge AI] Re-fetching Segment {idx} with primary query '{primary_query}' and {len(repair_queries)} repair queries...")
+                    os.environ["BROLL_REPAIR_MODE"] = "1"
                 bpath = phase4.fetch_broll(
                     primary_query,
                     args.format,
