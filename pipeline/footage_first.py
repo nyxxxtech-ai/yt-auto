@@ -75,14 +75,19 @@ def _gather(topic: dict, subject: str, t0: float, exclude: set | None = None) ->
                     found.setdefault(r["id"], r)
     # named places/things in the topic (Yellowstone, Giant Geyser, Transrapid): footage of a DIFFERENT named
     # place (Iceland geysers for a Yellowstone story) is factually wrong even when it looks right
-    _proper = {w.lower() for w in re.findall(r"\b[A-Z][a-z]{3,}\b", topic_txt)
+    # V10.16: Latin names in brackets/italics ("(*Phidippus audax*)") are not places: with them the rule kept 1 of 14
+    # jumping-spider videos (12-03). And a named-only filter needs >= 3 results that name it; below that, naming
+    # it only ranks higher (+25) instead of throwing the rest away.
+    _txt_np = re.sub(r"\([^)]*\)|\*[^*]+\*", " ", topic_txt)
+    _proper = {w.lower() for w in re.findall(r"\b[A-Z][a-z]{3,}\b", _txt_np)
                if w.lower() not in {"why", "how", "what", "when", "this", "that", "the", "these", "after", "before"}}
+    _names_it = lambda x: bool(_proper & {w.lower() for w in re.findall(r"[A-Za-z]{4,}", x["title"])})
+    _n_named = sum(1 for x in found.values() if _names_it(x)) if _proper else 0
     ranked = []
     for r in found.values():
         tst = ym._stems(r["title"])
-        if _proper and not (_proper & {w.lower() for w in re.findall(r"[A-Za-z]{4,}", r["title"])}) and \
-                any(_proper & {w.lower() for w in re.findall(r"[A-Za-z]{4,}", x["title"])} for x in found.values()):
-            continue  # some results name the topic's place/thing: drop the ones that don't
+        if _proper and _n_named >= int(os.environ.get("NAMED_FILTER_MIN", "3")) and not _names_it(r):
+            continue  # enough results name the topic's place/thing: drop the ones that don't
         if not (subj_st & tst) or ym._BAN.search(r["title"]) or ym._STOCK.search(r["title"]) or not (15 <= r["duration"] <= 1500):
             continue
         sc = 30 * min(len(subj_st & tst), 3) + 25 * min(len(_proper & {w.lower() for w in re.findall(r"[A-Za-z]{4,}", r["title"])}), 2) + (15 if 25 <= r["duration"] <= 600 else 0) + \
