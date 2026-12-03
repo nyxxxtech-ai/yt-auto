@@ -930,7 +930,10 @@ def _subject_canvas(ln, m, w, h, zh, vert):
     sx, sy = ln.get("subject_x", 0.5), ln.get("subject_y", 0.5)
     W0, H0 = max(1, m.get("width") or w), max(1, m.get("height") or h)
     if vert and W0 > H0:  # scaled to height zh, crop x=(iw-w)*sx -> subject lands at sx*w
-        x, y = sx * w, sy * zh - (zh - h) / 2
+        y_off = (zh - h) / 2
+        if zh > int(h * 1.12) // 2 * 2 + 2:  # V10.20 punch-in: the crop window follows the subject (see _cut)
+            y_off = max(0.0, min(zh - h, zh * sy - h * 0.55))
+        x, y = sx * w, sy * zh - y_off
     else:                  # scale-to-cover (1.12) then centred crop
         sc = max(int(w * 1.12) / W0, zh / H0)
         iw2, ih2 = W0 * sc, H0 * sc
@@ -1214,7 +1217,20 @@ def _cut(segment_index, idx, ln, plan, duration, out_path, w, h):
             xe = f"(iw-{w})*({x0:.3f}+({x1 - x0:.3f})*(1-cos(PI*min(1,t/{T:.2f})))/2)"
         else:
             xe = f"(iw-{w})*{sx:.3f}"
-        vf = f"scale=-2:{zh}:flags=lanczos,crop={w}:{h}:x='{xe}':y='(ih-{h})/2',setsar=1"
+        # V10.20 subject-aware punch-in: a wide shot whose subject sits LOW (storyboard subject_y) became ~75 % empty sky
+        # in the 9:16 crop (crawler-transporter demo 12-03). Sharp sources only (>= 1000p, never the fit band): up to
+        # 1.3x more scale and the crop window follows the subject vertically instead of the frame centre.
+        _yexpr = f"(ih-{h})/2"
+        try:
+            _sy = float(ln.get("subject_y") if ln.get("subject_y") is not None else 0.5)
+        except (TypeError, ValueError):
+            _sy = 0.5
+        if _sy >= 0.62 and int(m.get("height") or 0) >= 1000 and os.environ.get("SUBJECT_PUNCH_IN", "1") == "1":
+            _z = min(float(os.environ.get("SUBJECT_PUNCH_MAX", "1.3")), 1.0 + (_sy - 0.5) * 1.2)
+            zh = int(h * 1.12 * _z) // 2 * 2
+            _yexpr = f"max(0,min(ih-{h},ih*{_sy:.3f}-{h}*0.55))"
+            print(f"[YTMoments] Segment {segment_index}: subject low in frame (y {_sy:.2f}) -> punch-in {_z:.2f}x")
+        vf = f"scale=-2:{zh}:flags=lanczos,crop={w}:{h}:x='{xe}':y='{_yexpr}',setsar=1"
     else:
         vf = (f"scale={int(w * 1.12) // 2 * 2}:{zh}:force_original_aspect_ratio=increase:flags=lanczos,"
               f"crop={w}:{h},setsar=1")
