@@ -940,6 +940,9 @@ def commit(script: dict) -> None:
     print(f"[Footage] committed {len(lines)}/{len(segs)} script lines to their storyboard shots.")
 
 
+_POOL_NOVEL = None
+
+
 def pick_alternative_topic(exclude: list[str]) -> dict | None:
     """Next stock-verified filmable topic for this channel that was not just rejected."""
     try:
@@ -953,6 +956,15 @@ def pick_alternative_topic(exclude: list[str]) -> dict | None:
             published = []
         fresh = [t for t in pool if t["topic"] not in exclude and t["topic"] not in published] or \
                 [t for t in pool if t["topic"] not in exclude]
+        global _POOL_NOVEL
+        try:  # V9.51: the static pool is graded by the same independent novelty check (once per run)
+            if _POOL_NOVEL is None:
+                from pipeline.phase1_topics import novelty_filter
+                _POOL_NOVEL = {t["topic"] for t in novelty_filter([dict(t) for t in pool],
+                                                                   os.environ.get("CHANNEL_NICHE") or CHANNEL_NICHE)}
+            fresh = [t for t in fresh if t["topic"] in _POOL_NOVEL]
+        except Exception as _ne:
+            print(f"[Footage] pool novelty check skipped: {_ne}")
         return dict(random.choice(fresh)) if fresh else None
     except Exception as e:
         print(f"[Footage] alternative topic failed: {e}")

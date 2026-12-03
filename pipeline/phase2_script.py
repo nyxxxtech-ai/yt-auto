@@ -96,8 +96,10 @@ def _on_story(new: str, old: str, topic: dict) -> bool:
     return bool(nw & topic_w) or len(nw & st(cw(old))) >= 2
 
 
-_PLAIN_RULE = ("Talk like a person explaining it to a friend: short common words, one idea, no thesaurus words, "
-               "no poetic metaphors (dance, breathe, paints, whisper), keep the line's key number or fact.")
+_PLAIN_RULE = ("Talk like a person explaining it to a friend: everyday words, one idea, no thesaurus words, no poetic "
+               "metaphors (dance, breathe, paints, whisper), keep the line's key number or fact. Keep the REAL name of the "
+               "key part or mechanism (hydraulic climbing frame, chromatophores) and explain it in the same breath - never "
+               "swap it for a vague stand-in ('big steel ring', 'top room'): the judge fails dumbed-down lines.")
 
 
 def _slop_pass(script: dict, client) -> dict:
@@ -1685,7 +1687,7 @@ def _story_gate(script: dict, topic: dict, client) -> dict:
     except Exception:
         _ff, plan = None, {}
     shots = plan.get("shots") or []
-    need = int(os.environ.get("PRE_STORY_MIN", "65"))
+    need = int(os.environ.get("PRE_STORY_MIN", "75"))  # V9.51: the judge scored 50 what the gate scored 85
     try:
         from pipeline.creative_director import YESNO_RE as _yn
     except Exception:

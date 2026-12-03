@@ -205,7 +205,19 @@ def main():
                 _tried.append(topic.get("topic", ""))
                 _alts = [a for a in (topic.get("_alternates") or []) if a.get("topic") not in _tried
                          and (a.get("census") or {}).get("ok", True)]
-                _alt = (dict(_alts[0], _alternates=_alts[1:]) if _alts else None) or footage_first.pick_alternative_topic(_tried)
+                _alt = dict(_alts[0], _alternates=_alts[1:]) if _alts else None
+                if not _alt and not locals().get("_regen_done"):
+                    # V9.51: a FRESH, novelty-checked AI batch before the static pool (the pool held the school-level
+                    # topics: candle flame, ice) - only one regeneration per run
+                    _regen_done = True
+                    try:
+                        _t2 = phase1.select_topic(args.format)
+                        if _t2 and _t2.get("topic") and _t2["topic"] not in _tried:
+                            _alt = _t2
+                            print(f"[Phase 1] alternates used up -> fresh topic batch: '{_t2['topic'][:70]}'")
+                    except Exception as _re:
+                        print(f"[Phase 1] fresh topic batch failed: {_re}")
+                _alt = _alt or footage_first.pick_alternative_topic(_tried)
                 if not _alt:
                     break
                 print(f"[Phase 1] Topic rejected (no real footage): '{topic.get('topic', '')[:70]}' -> trying '{_alt['topic'][:70]}'")

@@ -126,6 +126,47 @@ def get_next_fallback_topic(format_type: str, current_subcluster: str, published
     return cand_copy, next_idx
 
 
+def novelty_filter(items: list, niche: str, client=None) -> list:
+    """V9.51 INDEPENDENT novelty check. The generator grades its own 'common_knowledge' (lenient), and the static pool
+    is never graded at all - a candle's blue base (school chemistry) reached a demo. A separate skeptical editor
+    judges every candidate; school-level or widely-known facts are dropped. Unavailable -> items unchanged."""
+    items = [it for it in (items or []) if isinstance(it, dict) and it.get("topic")]
+    if not items or os.environ.get("NOVELTY_CHECK", "1") != "1":
+        return items
+    try:
+        client = client or GeminiClient()
+        listing = "\n".join(f"{i}. {it['topic']}" for i, it in enumerate(items))
+        p = (f"You are a skeptical editor for a {niche} YouTube Shorts channel for curious ADULTS. Judge each topic's CORE "
+             "FACT honestly:\n- school: true if it is taught in a typical school curriculum up to age 16, or appears on "
+             "common 'did you know' / kids' trivia lists.\n- known_pct: % of adults who already know the core fact (be "
+             "strict: 'blue base of a candle flame is hottest' ~55, 'ice floats because it is less dense' ~90, "
+             "'water droplets skate on a very hot pan' ~25).\n- wow: 1-10, would an educated adult say 'wait, really?' "
+             f"and send it to a friend.\n{listing}\n"
+             'Return ONLY JSON: {"items": [{"i": 0, "school": false, "known_pct": 20, "wow": 7}]}')
+        v = _robust_json_loads(client.generate_text(p, use_grounding=False, temperature=0.1)) or {}
+        verdict = {int(x.get("i")): x for x in (v.get("items") or []) if isinstance(x, dict) and str(x.get("i", "")).isdigit()}
+    except Exception as e:
+        print(f"[Novelty] check unavailable: {e}")
+        return items
+    if not verdict:
+        return items
+    keep = []
+    max_known = float(os.environ.get("NOVELTY_MAX_KNOWN", "30"))
+    for i, it in enumerate(items):
+        x = verdict.get(i) or {}
+        try:
+            kp, wow = float(x.get("known_pct", 0)), float(x.get("wow", 10))
+        except (TypeError, ValueError):
+            kp, wow = 0.0, 10.0
+        school = str(x.get("school")).lower() == "true"
+        if school or kp > max_known or wow < 6:
+            print(f"[Novelty] dropped ({'school' if school else ''} {kp:.0f}% know it, wow {wow:.0f}): {it['topic'][:80]}")
+            continue
+        it["novelty"] = {"known_pct": kp, "wow": wow}
+        keep.append(it)
+    return keep
+
+
 def select_topic(format_type: str) -> dict:
     # ── 1. Load published topics log ─────────────────────────────────────────
     topic_log_path = "published_topics.json"
@@ -172,7 +213,7 @@ def select_topic(format_type: str) -> dict:
             f"1. HIGH-CURIOSITY SECRET: Must reveal something surprising but literally true that most people do not know; the strongest claim must survive a fact-checker unchanged, and real footage of it must exist. "
             f"2. FORBIDDEN: Boring bureaucratic logistics (e.g. airport tarmac pavement degradation, freight axle weight limits, routine municipal maintenance) and generic textbook summaries. "
             f"3. REQUIRED: A specific real-world anomaly, unbelievable physical fact, corporate trade secret, or mind-bending paradox. "
-            f"4. Easy to understand: A 12-year-old must instantly grasp why it is surprising. Zero academic jargon."
+            f"4. For curious ADULTS: an adult with no special background instantly grasps why it is surprising, but the fact itself is NOT taught in school and is NOT on 'did you know' kids' trivia lists (V9.51: a candle's hot blue base is school science - rejected). Zero academic jargon."
         )
 
     # V9.35: the "can it be filmed TODAY" rule depends on the niche. Science/nature/engineering: a recurring thing.
@@ -284,6 +325,18 @@ Each object must have exactly these fields:
             print(f"[Phase1] too obvious ({_ck(it):.0f}% already know it): {str(it.get('topic', ''))[:70]}")
         if len(_obvious) < len([it for it in topics_list if isinstance(it, dict)]):
             topics_list = [it for it in topics_list if not (isinstance(it, dict) and _ck(it) > 40)]
+        _novel = novelty_filter(topics_list, niche_name, client)
+        if not _novel and topics_list:  # every candidate was school-level: one deeper batch before giving up
+            try:
+                _deeper = prompt + ("\nCRITICAL: the previous batch was school-level / widely known. Go DEEPER: facts "
+                                    "fewer than 1 in 4 adults know, still literally true and filmable.")
+                _p2 = _robust_json_loads(client.generate_text(_deeper, use_grounding=False, temperature=0.8))
+                if isinstance(_p2, list):
+                    _novel = novelty_filter(_p2, niche_name, client)
+            except Exception as _de:
+                print(f"[Novelty] deeper batch failed: {_de}")
+        if _novel:
+            topics_list = _novel
         for it in topics_list:
             if isinstance(it, dict):
                 try:
