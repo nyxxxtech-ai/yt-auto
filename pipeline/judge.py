@@ -241,7 +241,8 @@ IDEA STEPS (in order): {spine or 'n/a'}
 NARRATION:
 {_lines}
 Answer strictly. A viewer who hears it ONCE must be able to explain the CORE IDEA in their own words; a missing or
-garbled idea step scores <= 55. story_score 0-100 = does the narration, read aloud, tell the TOPIC as ONE clear story a viewer
+garbled idea step scores <= 55. Numbers inside the IDEA STEPS are NOT requirements: the narration's numbers were
+fact-checked separately and may correct them, so never penalise a different number or a missing number. story_score 0-100 = does the narration, read aloud, tell the TOPIC as ONE clear story a viewer
 understands (what happens, and why/how), in natural spoken English, each line leading into the next (cause,
 contrast, consequence) and the ending paying off the opening? A list of disconnected facts scores <= 60. Score <= 50 if it mostly describes scenery or
 props instead of the topic, if any line is word salad / not sayable, or if the title is nonsense.
