@@ -314,6 +314,15 @@ Env switches: `V6_LOOK` (default `1`), `SINGLE_TAKE_TTS`, `HOOK_TOURNAMENT`, `TT
 
 **Today's versions V10–V10.19:** all described in the table rows above. Deployed live: up to V10.17 (applied 15:40). **Staged, not yet live: V10.18 (lite fallback for the pre-render story audit) and V10.19 (surgical story fix + novelty list-reply fix).** They apply when the current engineering run (crawler-transporter, started 15:42) ends. All of these were verified offline with mocks (scratch tests) and by a compile+import integration check of the staged bundle on the VM. The first LIVE exercise of the re-hunt and of the story fix has NOT happened yet: watch the logs for `[Rehunt]` and `[StoryFix]`.
 
+**STATUS SNAPSHOT 2026-12-03 17:20 UTC (latest; supersedes older "live/staged" lines above).**
+- LIVE since 17:00: everything up to V10.19 (incl. V10.18 lite-model story audit, V10.19 surgical story fix, novelty list-reply fix).
+- STAGED, applies when the 17:00 business run (Singapore sand, ch5) ends: V10.20 subject punch-in, V10.21 amber headline accents, V10.22 "5°" cards, V10.23 fit-band fill, V10.24 hook rewrite with spoiler check. Files: `pipeline/yt_moments.py`, `pipeline/look_engine.py`, `pipeline/phase2_script.py` in `/opt/yt-auto-fleet/staging/<repo>/`.
+- PUBLISHING: owner-approved for all 5 channels. `/opt/yt-auto-fleet/enable_publish_after_deploy.sh` (one-shot) creates `.v6_verified` as soon as those staged deploys are applied, then logs "publishing ENABLED" to dispatcher.log.
+- Last passed demo: `demos/yt-auto-ch4_20261203_1651.mp4` (NASA crawler-transporter, judge 97). Its fact and story checks were skipped (quota), so the "five degree incline" claim is probably wrong (real grade is about 5 %). Visual critique done; fixed by V10.20–V10.23.
+- Not yet seen in a live run: `[StoryFix]`, `[Rehunt]`, the V10.24 hook rewrite, the punch-in and the new fit band. Check the first logs after deploy for these markers.
+- Remaining work: rare-topic bias (watch the proven-footage steering); Gemini free quota exhausted every afternoon UTC; no alerting; deterministic watermark-from-thumbnails idea; section downloads via storyboard sprites; a fuller motion-graphics pass (more data glyph types, chapter/beat titles).
+- Test scripts used today live in the session scratchpad only (mock-based). Re-create them from the descriptions in the V10.x rows if needed.
+
 **Open issues / next steps (priority order).** (V10.20 subject punch-in staged 17:1x; visual critique of the crawler demo: generic saturated-blue hook title 'BUBBLES VS LASERS' and letterboxed archival bands are next for the motion-graphics/look pass.)
 1. Watch the first live `[StoryFix]` / `[Rehunt]` runs. Check that re-voiced durations fit the re-cut shots and that `served` release works (`output/yt_moments.json`).
 2. Gemini free-tier quota is exhausted in the afternoon (UTC). Fact gate, story gate and Lyria get skipped and the judge may be unavailable. Daily reset is around 08:00 UTC. Model discovery (`gemini_models.json`) adds new free models daily.
