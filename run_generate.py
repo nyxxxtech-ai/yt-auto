@@ -502,6 +502,15 @@ def main():
             if review_result.get("story_rejected"):  # V9.37: new footage cannot fix a script
                 print("[Judge AI] narration does not tell the topic's story; footage repair cannot fix it. Not approved.")
                 break
+            _nseg = len(script.get("segments") or [])
+            if attempt == 1 and len(failed_segs) >= 3 and len(failed_segs) >= float(os.environ.get(
+                    "JUDGE_FAILFAST_SHARE", "0.6")) * max(1, _nseg):
+                # V10.6: most of the footage was wrong at the root (planned stand-ins). Dec logs: repairs of >= 4 failed
+                # segments 0/2 rescued, 3 failed 1/2 (the grape video, judged bad by the owner); each try costs a stock
+                # re-fetch + re-render + review (30-90 min on this box) and swaps in more stock stand-ins.
+                print(f"[Judge AI] {len(failed_segs)}/{_nseg} segments rejected: the footage is wrong at the root; "
+                      f"no stock-patch repair (fail fast). Not approved.")
+                break
             if not failed_segs:
                 print(f"[Judge AI] Video rejected or score {score} < 85 with no specific failed segments. Flagging all segments for repair.")
                 failed_segs = list(range(len(script["segments"])))
