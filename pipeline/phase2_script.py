@@ -647,7 +647,8 @@ You MUST return your response ONLY as a raw JSON object with no markdown syntax.
     is_fallback_script = False
     for attempt in range(max_attempts):
         try:
-            script_text = client.generate_text(prompt, use_grounding=False, temperature=0.8, model=GEMINI_PRO)
+            script_text = client.generate_text(prompt, use_grounding=False, temperature=0.8 if attempt == 0 else 0.5,
+                                               model=GEMINI_PRO, max_tokens=16384)
             script = _robust_json_loads(script_text)
             if isinstance(script, list):
                 script = {"segments": script}

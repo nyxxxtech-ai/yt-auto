@@ -630,7 +630,26 @@ class GeminiClient:
             try:
                 url = f"{GEMINI_API_BASE}/models/{m}:generateContent?key={{key}}"
                 resp = self._post(url, payload)
-                text = _reply_text(resp.json())
+                _js = resp.json()
+                text = _reply_text(_js)
+                try:
+                    _fin = str((_js.get("candidates") or [{}])[0].get("finishReason") or "")
+                except Exception:
+                    _fin = ""
+                if _fin == "MAX_TOKENS" or not text:
+                    # V10.8: thinking tokens count against maxOutputTokens; a long JSON reply (the script) was cut
+                    # mid-string 3x in a row (12-03 business run lost after 19 min). Retry ONCE on the same model
+                    # with double the budget and a capped thinking budget.
+                    _gc = dict(payload["generationConfig"])
+                    _gc["maxOutputTokens"] = min(65536, int(_gc.get("maxOutputTokens") or 8192) * 2)
+                    _gc["thinkingConfig"] = {"thinkingBudget": int(os.environ.get("GEMINI_RETRY_THINKING", "2048"))}
+                    print(f"[GeminiClient] {m} reply cut off ({_fin or 'empty'}); retrying with "
+                          f"{_gc['maxOutputTokens']} output tokens, thinking capped")
+                    try:
+                        _js = self._post(url, {**payload, "generationConfig": _gc}).json()
+                        text = _reply_text(_js) or text
+                    except Exception as _te:
+                        print(f"[GeminiClient] cut-off retry failed: {_te}")
                 if not text:
                     raise RuntimeError("empty reply (thinking budget consumed output)")
                 return _clean_json_output(text)
