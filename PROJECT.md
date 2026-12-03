@@ -278,3 +278,44 @@ Env switches: `V6_LOOK` (default `1`), `SINGLE_TAKE_TTS`, `HOOK_TOURNAMENT`, `TT
 | Spine numbers (V10.17) | The story audit no longer treats numbers in the idea steps as requirements. 12-03 jumping-spider run: the spine said "40 times its body length", the fact-checked narration said six; three repairs looped at story 55 because the fact gate kept correcting the number. |
 | Gate never skipped (V10.18) | When no full model answers (daily quota), the pre-render story audit retries on lite Flash models (`story_audit(allow_lite=True)`); the final judge stays full-only. 12-03 trench run: gate skipped → ~40 min render → judge story 45 ("wanders off into trench art"). |
 | Surgical story fix (V10.19) | On a judge STORY rejection, `phase2.repair_story_lines` rewrites ONLY the judge-flagged lines (`script_flags`), same word budgets/rules, fact-checked, and re-tests with the judge's story test (≥ 70) BEFORE any re-render. Then: one-take re-voice, re-cut only changed lines (and lines whose voice grew > 0.35 s) from the cached planned shots, reuse all other footage and the music, re-render, re-judge. Once per video. 12-03: three rendered videos were discarded on story 45–55 although the judge named the failing lines. |
+
+## 12. AGENT HANDOFF — state as of 2026-12-03 16:50 UTC (read this first)
+
+**Where it runs.** Oracle E2.1.Micro VM `ubuntu@129.154.242.55` (1 GB RAM, 1/8 OCPU, ap-mumbai-1), fleet dir `/opt/yt-auto-fleet/`. There is one dir per channel: `yt-auto` (science), `yt-auto-ch2` (nature), `yt-auto-ch3` (history), `yt-auto-ch4` (engineering), `yt-auto-ch5` (business). Cron runs `dispatch.sh` every 20 min (CRON_TZ=UTC). GitHub Actions is disabled. Repos are `github.com/nyxxxtech-ai/<repo>` (ch5 branch `main`, the others `master`). Local working copies live at `/root/yt-auto*`. The SSH key is local only. The same VM hosts other projects (WhatsApp node app, auto-apply job; never touch `auth_info_guri`). `frappe-school-erp-micro` must not be touched. Free tier forever: no PAYG / billing upgrades.
+
+**Deploy procedure (never edit live files in place).**
+1. Edit `/root/yt-auto`, then `cp` the changed files to `/root/yt-auto-ch2..5` (code files are identical across channels; PROJECT.md differs, so append, don't overwrite).
+2. In each repo, `git commit` (end with the Co-Authored-By / Claude-Session lines), then push with `NYX_GH_TOKEN` from `/root/local_env.sh` as a Basic auth header.
+3. Stage: `rm -f staging/<repo>/.ready; mkdir -p staging/<repo>/pipeline`, `scp` the changed files (run_generate.py goes in the staging root), `py_compile`, remove `__pycache__`, then `touch .ready` LAST.
+4. The dispatcher applies staging only while the fleet is idle. Every deploy resets verification.
+5. `dispatch.sh` itself is deployed atomically: write `.new`, run `bash -n`, then `mv`. The repo copy is `scripts/oracle/dispatch.sh`.
+
+**Verification / publishing gate.** Every deploy forces no-upload verification runs (round-robin over channels). A PASSED video is archived to `/opt/yt-auto-fleet/demos/` (newest 15 kept). **Publishing stays OFF until the owner explicitly approves** (creating `/opt/yt-auto-fleet/.v6_verified`); never create it without their OK. Never bypass QC (black-screen detector, Judge AI). Do not hand-start or kill runs unless the owner asks.
+
+**Owner preferences (memory).** Natural, conversational narration with ONE connected idea (cause → effect). No school-level topics. No AI slop / generic colours / stand-in footage. Demos must be the pipeline's own passed output. Each demo gets an honest virality/value critique. Fix things surgically, not by rewriting.
+
+**Pipeline flow (one run).**
+1. Phase 1 topic: LLM batch → novelty filter → census (`open_sources.footage_census`) → topic ledger (`topic_ledger.py`: blocks dead topics, steers to proven-footage subjects).
+2. `footage_first.scout`: `_gather` (YouTube CC search → thumbnail probe `yt_moments.thumb_probe` → analysis downloads; open archives) → `_index_sources` (junk gate, shot index) → Gemini vision storyboard → early exits → hi-res fetch → local checks → watch (`shot_index.refine`, crop-aware overlay check) → spare promotion → closed-loop re-plan (≤ 2 rounds).
+3. Phase 2 script: spine, creative director, fact gate, table read, story gate (`_story_gate`: hook/value/story + confirm + named-subject check + weak-line repair).
+4. Phase 3 TTS (one take) → Phase 4 cut planned shots (`precision_broll` → `yt_moments.clip_for_segment`) → Phase 5 captions/motion graphics → Phase 6 music → Phase 7 assembly.
+5. Judge (`judge.review_video`: per-segment vision + story audit), then repair:
+   - STORY rejection → `phase2.repair_story_lines` (V10.19 surgical fix).
+   - FOOTAGE rejection → `footage_first.rehunt` (V10.14 fresh hunt), then stock fallback.
+   - Fail-fast when most segments failed and the hunt found nothing.
+6. `judge_only.py` resumes when the judge was unavailable.
+
+**Today's versions V10–V10.19:** all described in the table rows above. Deployed live: up to V10.17 (applied 15:40). **Staged, not yet live: V10.18 (lite fallback for the pre-render story audit) and V10.19 (surgical story fix + novelty list-reply fix).** They apply when the current engineering run (crawler-transporter, started 15:42) ends. All of these were verified offline with mocks (scratch tests) and by a compile+import integration check of the staged bundle on the VM. The first LIVE exercise of the re-hunt and of the story fix has NOT happened yet: watch the logs for `[Rehunt]` and `[StoryFix]`.
+
+**Open issues / next steps (priority order).**
+1. Watch the first live `[StoryFix]` / `[Rehunt]` runs. Check that re-voiced durations fit the re-cut shots and that `served` release works (`output/yt_moments.json`).
+2. Gemini free-tier quota is exhausted in the afternoon (UTC). Fact gate, story gate and Lyria get skipped and the judge may be unavailable. Daily reset is around 08:00 UTC. Model discovery (`gemini_models.json`) adds new free models daily.
+3. Hooks often give the answer away (jumping-spider run: hook 45 after 2 repairs). Consider a dedicated hook rewrite in the gate.
+4. Topics still lean to rare phenomena. Monitor whether `proven_hint` steering raises the feasible rate (`grep "storyboard .* FEASIBLE" logs`).
+5. Pass rate today: no new passed demo since 01:39 UTC (the most recent demos are science candle 0139 and business Hormuz 0054). Failures moved from footage to story; V10.15/18/19 target that.
+6. Not built: alerting (no notification if the fleet stops producing); a deterministic watermark detector from thumbnails; section downloads via storyboard sprites (`open_sources.yt_storyboard_frames` / `yt_download_section` exist, unused).
+
+**Useful commands.**
+- `ssh ubuntu@129.154.242.55 'tail -20 /opt/yt-auto-fleet/logs/dispatcher.log'`
+- Latest run log: `ls -t /opt/yt-auto-fleet/logs/*_short.log | head -1`
+- Grep markers: `[Footage] time split`, `re-plan`, `[StoryGate]`, `[StoryFix]`, `[Rehunt]`, `[Judge AI] Score`, `[Ledger]`, `thumbnail probe`.
