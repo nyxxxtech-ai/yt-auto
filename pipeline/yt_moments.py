@@ -1205,9 +1205,11 @@ def _cut(segment_index, idx, ln, plan, duration, out_path, w, h):
     if fit:
         # V9: a 9:16 crop of a sub-1080p landscape source is a ~3x upscale (judge: "blurry 2010 phone crop").
         # Keep the whole frame sharp across the width (~1.5x) over a soft, darkened fill of the same footage.
-        fg_h = int(h * 0.5) // 2 * 2   # sharp band = middle half of the screen, cropped around the subject
+        # V10.23: the -0.30 / 0.6 fill read as black bars around archival bands (crawler demo Saturn V shot);
+        # a lighter, less muddy fill and a slightly taller band read as a deliberate frame
+        fg_h = int(h * float(os.environ.get("FIT_BAND_H", "0.56"))) // 2 * 2
         vf = (f"split[bgs][fgs];[bgs]scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},"
-              f"boxblur=40:3,eq=brightness=-0.30:saturation=0.6[bg];"
+              f"boxblur=40:3,eq=brightness=-0.16:saturation=0.82[bg];"
               f"[fgs]scale=-2:{fg_h}:flags=lanczos,crop={w}:{fg_h}:x='(iw-{w})*{sx:.3f}':y=0,"
               f"unsharp=5:5:0.45:5:5:0[fg];"
               f"[bg][fg]overlay=(W-w)/2:(H-h)/2-{int(h * 0.04)},setsar=1")
