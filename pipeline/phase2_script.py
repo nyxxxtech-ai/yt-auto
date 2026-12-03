@@ -211,6 +211,7 @@ def _final_fact_gate(script: dict, topic: dict, client, max_rounds: int = 4) -> 
     if os.environ.get("FACT_GATE", "1") != "1":
         return script
     fixed_any = False
+    _pending: dict = {}
     for rnd in range(max_rounds):
         segs = script.get("segments") or []
         listing = "\n".join(f"{i}. {s.get('narration', '')}" for i, s in enumerate(segs))
@@ -260,8 +261,11 @@ Return ONLY JSON: {{"title": {{"verdict": "ok", "rewrite": ""}}, "hook_text": {{
             if item.get("verdict") == "fix" and rw and 0 <= i < len(segs) and not (
                     _plain_ok(rw) and _on_story(rw, str(segs[i].get("narration") or ""), topic)):
                 print(f"[FactGate] line {i}: rewrite rejected (not plain speech), re-checking next round: \"{rw[:90]}\"")
+                _pending[i] = rw  # V9.49: remembered - a false claim must never survive to QC
                 fixes += 1
                 continue
+            if item.get("verdict") == "fix" and rw and 0 <= i < len(segs):
+                _pending.pop(i, None)
             if item.get("verdict") == "fix" and rw and 0 <= i < len(segs):
                 print(f"[FactGate] line {i}: {str(item.get('why', ''))[:120]} -> \"{rw}\"")
                 _co = str(segs[i].get("callout") or "")
@@ -281,7 +285,41 @@ Return ONLY JSON: {{"title": {{"verdict": "ok", "rewrite": ""}}, "hook_text": {{
             script["fact_gate"] = "fixed" if fixed_any else "pass"
             return script
         fixed_any = True
-    script["fact_gate"] = "fail"  # still finding false claims after 4 rounds -> QC blocks publish
+    # V9.49: rounds ran out with claims still flagged. The octopus Short passed judge 96 / story 92 and was then
+    # refused by QC ("final fact gate still finding false claims") - an hour of render lost. Truth beats style: take
+    # the gate's own correction if it stays on the story, else cut the line with its shot (never the hook).
+    segs = script.get("segments") or []
+    for i in sorted(_pending, reverse=True):
+        rw = _pending[i]
+        if not (0 <= i < len(segs)):
+            continue
+        old = str(segs[i].get("narration") or "")
+        if _on_story(rw, old, topic) and len(rw.split()) <= max(len(old.split()) + 6, 24):
+            print(f"[FactGate] line {i}: unresolved after {max_rounds} rounds -> gate's correction kept: \"{rw}\"")
+            segs[i]["narration"] = rw
+            segs[i].pop("tts_text", None)
+            continue
+        if i > 0 and len(segs) > 4:
+            try:
+                from pipeline import footage_first as _ff
+                if _ff.load() and not _ff.drop_shot(i):
+                    print(f"[FactGate] line {i} unresolved and its shot cannot be dropped")
+                    script["fact_gate"] = "fail"
+                    return script
+            except Exception:
+                pass
+            print(f"[FactGate] line {i}: unresolved false claim cut with its shot: \"{old}\"")
+            segs.pop(i)
+            if "segment_count" in script:
+                script["segment_count"] = len(segs)
+            continue
+        script["fact_gate"] = "fail"
+        return script
+    # every flagged claim now carries the grounded checker's own correction (applied, or resolved above); "fail" is
+    # reserved for a false claim that is still in the script. (Octopus: round 2 APPLIED a correction, nothing was
+    # left unresolved, yet the gate said "fail" only because no 3rd round re-confirmed it -> QC refused the video.)
+    script["fact_gate"] = "fixed"
+    print("[FactGate] rounds used up; every flagged claim carries its correction")
     return script
 
 

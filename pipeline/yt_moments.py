@@ -229,7 +229,11 @@ def _download_analysis(vid: str, _retry: bool = True) -> dict | None:
     cmd = _ytdlp() + [
         "--proxy", _proxy(), "--no-playlist", "--no-warnings", "--sleep-requests", "1.5",
         "--match-filter", "license*='Creative Commons'",
-        "-S", "res:480,vcodec:h264,ext:mp4", "-f", "bv*[height<=480]/b[height<=480]",
+        # V9.49: the size cap lives IN the format choice. With "--max-filesize" alone yt-dlp silently skipped the
+        # whole download whenever its preferred rendition was larger (long / 60 fps videos lost every shot)
+        "-S", "res:480,vcodec:h264,ext:mp4",
+        "-f", "bv*[height<=480][protocol^=http][filesize<60M]/bv*[height<=360][protocol^=http][filesize<60M]/"
+              "bv*[height<=480][protocol^=http][filesize_approx<60M]/bv*[height<=360]/b[height<=480]",
         "--max-filesize", "60M", "-o", out,
         "--print", "after_move:%(license)s\t%(uploader)s\t%(channel_url)s\t%(duration)s\t%(formats.:.height)j\t%(title)s",
         "--print-to-file", "after_move:%(heatmap)j", os.path.join(CACHE, f"{vid}.heat.json"),
@@ -324,8 +328,12 @@ def _download(vid: str, _retry: bool = True) -> dict | None:
     cmd = _ytdlp() + [
         "--proxy", _proxy(), "--no-playlist", "--no-warnings", "--sleep-requests", "1.5",
         "--match-filter", "license*='Creative Commons'",
-        "-S", "vcodec:h264,res:1080,ext:mp4", "-f", "bv*[height>=720]/b[height>=720]",
-        "--max-filesize", "150M", "-o", out,
+        # V9.49: 1080p up to 300 MB first, else the best 720p under 150 MB (was: preferred 1080p60 at 240 MB >
+        # --max-filesize 150M -> silent skip -> "hi-res fetch failed ... its tiles are dropped" -> topic rejected)
+        "-S", "vcodec:h264,res:1080,ext:mp4",
+        "-f", "bv*[height>=1080][protocol^=http][filesize<300M]/bv*[height>=720][protocol^=http][filesize<150M]/"
+              "bv*[height>=720][protocol^=http][filesize_approx<150M]/b[height>=720][protocol^=http][filesize<150M]",
+        "--max-filesize", "300M", "-o", out,
         "--print", "after_move:%(license)s\t%(uploader)s\t%(channel_url)s\t%(width)s\t%(height)s\t%(duration)s\t%(title)s",
         "--print-to-file", "after_move:%(heatmap)j", os.path.join(CACHE, f"{vid}.heat.json"),
         f"https://www.youtube.com/watch?v={vid}",
