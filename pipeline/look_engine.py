@@ -33,7 +33,9 @@ PALETTES: dict[str, list[dict[str, Any]]] = {
     "science": [
         {"id": "lab_signal", "ink": "#101215", "paper": "#F3EFE7", "accent": "#E5483B", "accent2": "#F2B544",
          "grade": f"eq=contrast=1.05:saturation=0.94:gamma=0.97:gamma_b=1.02,{_MATTE}"},
-        {"id": "cobalt_print", "ink": "#0E1320", "paper": "#F1F2EE", "accent": "#3D6BF2", "accent2": "#F4C95D",
+        # V10.21: UI-blue headline accents (#3D6BF2/#4C8BF5) read as generic AI colour on grey industrial footage
+        # (crawler demo 'BUBBLES VS LASERS'); warm amber headline, muted cyanotype blue as secondary
+        {"id": "cobalt_print", "ink": "#0E1320", "paper": "#F1F2EE", "accent": "#F4C95D", "accent2": "#5E7FA8",
          "grade": f"eq=contrast=1.06:saturation=0.92:gamma=0.96:gamma_b=1.03:gamma_r=0.99,{_MATTE}"},
         {"id": "sodium_lamp", "ink": "#14110D", "paper": "#F5EFE2", "accent": "#F29F3D", "accent2": "#7FB7BE",
          "grade": f"eq=contrast=1.05:saturation=0.95:gamma=0.97:gamma_r=1.02:gamma_b=0.99,{_MATTE}"},
@@ -59,7 +61,7 @@ PALETTES: dict[str, list[dict[str, Any]]] = {
          "grade": f"eq=contrast=1.07:saturation=0.93:gamma=0.96:gamma_b=1.01,{_MATTE}"},
         {"id": "hazard_steel", "ink": "#101214", "paper": "#EFEFEA", "accent": "#F5C518", "accent2": "#E4572E",
          "grade": f"eq=contrast=1.07:saturation=0.90:gamma=0.96:gamma_b=1.02,{_MATTE}"},
-        {"id": "blueprint", "ink": "#0D1522", "paper": "#EEF2F5", "accent": "#4C8BF5", "accent2": "#FFB238",
+        {"id": "blueprint", "ink": "#0D1522", "paper": "#EEF2F5", "accent": "#FFB238", "accent2": "#6F93B8",
          "grade": f"eq=contrast=1.06:saturation=0.92:gamma=0.96:gamma_b=1.03,{_MATTE}"},
     ],
     "business": [
