@@ -968,21 +968,28 @@ def scout(topic: dict, n_shots: int = int(os.environ.get("FOOTAGE_TARGET_SHOTS",
             if _np and (any(not x.get("process", True) for x in shots) or len(_np) > 1):
                 picks = [x for x in picks if _isp(x)]
         _hires({index[_norm_tile(x.get("tile"), index)]["id"] for x in picks if _norm_tile(x.get("tile"), index) in index})
-        cands = []
+        cands, _offered, _rej = [], {tt[0] for _, k in elig_sets for tt in k}, Counter()
         for k_, x in enumerate(picks):
             if len(cands) >= ask:
                 break
             tile = _norm_tile(x.get("tile"), index)
             is_spare = k_ >= len(sb2.get("shots") or [])
-            if tile not in index or _score(x) < MIN_SCORE - (5 if is_spare else 0):
-                continue
-            vid = index[tile]["id"]
-            if not _fits(vid, tile, index[tile]["t"], shots + cands) or \
-                    sum(1 for o in shots + cands if o["id"] == vid) >= MAX_PER_SOURCE:
-                continue
-            if not _check(x, tile):
+            why = ("unknown label" if tile not in index else "not on the re-plan sheets" if tile not in _offered else
+                   f"score {_score(x)}" if _score(x) < MIN_SCORE - (5 if is_spare else 0) else "")
+            if not why:
+                vid = index[tile]["id"]
+                if not _fits(vid, tile, index[tile]["t"], shots + cands) or \
+                        sum(1 for o in shots + cands if o["id"] == vid) >= MAX_PER_SOURCE:
+                    why = "rules vs chosen shots"
+                elif not _check(x, tile):
+                    why = f"local check ({_DROP.get('why') or 'frame'})"
+            if why:
+                _rej[why.split(" (")[0] if not why.startswith("score") else "low score"] += 1
+                print(f"[Footage] re-plan pick {x.get('tile')} -> {tile}: rejected ({why})")
                 continue
             cands.append(_mk(x, tile, _score(x)))
+        if _rej:
+            print(f"[Footage] re-plan {rnd} rejections: {dict(_rej)}")
         watch = [c for c in cands if "start" in c]
         if watch:
             try:
