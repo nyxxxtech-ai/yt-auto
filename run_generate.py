@@ -435,25 +435,29 @@ def main():
             win_p = f"output/broll_{idx_seg}_winner.json"
             if os.path.exists(win_p):
                 try:
-                    with open(win_p, "r") as wf:
-                        mq = str(json.load(wf).get("matched_query") or "").strip()
-                    if mq:
-                        return f"{mq} (or {base_q})" if base_q and mq.lower() != base_q.lower() else mq
+                    wobj = json.load(open(win_p, "r"))
+                    mq = str(wobj.get("matched_query") or "").strip()
+                    # V10.25: never let a broad YouTube compilation/video title override the script's target entity
+                    if mq and wobj.get("engine") != "yt_moments" and not mq.startswith("hold from segment"):
+                        return f"{base_q} ({mq[:70]})" if base_q and mq.lower() != base_q.lower() else (base_q or mq)
                 except Exception:
                     pass
             return base_q
 
-        review_metadata = {
-            "title": script.get("title", ""),
-            "segments": [
-                {
-                    "id": seg.get("id", idx + 1),
-                    "narration": seg.get("narration", ""),
-                    "broll_query": _resolved_broll_target(idx, seg),
-                }
-                for idx, seg in enumerate(script.get("segments", []))
-            ]
-        }
+        def _build_review_metadata() -> dict:
+            return {
+                "title": script.get("title", ""),
+                "segments": [
+                    {
+                        "id": seg.get("id", idx + 1),
+                        "narration": seg.get("narration", ""),
+                        "broll_query": _resolved_broll_target(idx, seg),
+                    }
+                    for idx, seg in enumerate(script.get("segments", []))
+                ]
+            }
+
+        review_metadata = _build_review_metadata()
         
         max_attempts = int(os.environ.get("JUDGE_MAX_ATTEMPTS", "3"))
         attempt = 1
@@ -467,6 +471,7 @@ def main():
                 print(f"\n[Judge AI] Runtime guard ({runtime_guard_s // 60}m) reached after {attempt - 1} review(s); keeping the last real verdict.")
                 break
 
+            review_metadata = _build_review_metadata()
             print(f"\n[Judge AI] Review Attempt {attempt}/{max_attempts} for video: {final_video}...")
             try:
                 review_result = judge.review_video(final_video, review_metadata)
