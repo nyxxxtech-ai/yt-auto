@@ -52,13 +52,15 @@ def _spine_block(script: dict) -> str:
 
 def _ensure_spine(script: dict, topic: dict, client) -> dict:
     """Writer skipped idea/spine -> derive them once (grounded) from the topic and draft before any rewriter runs."""
+    corr = str(script.get("premise_correction") or topic.get("premise_correction") or "").strip()
     if str(script.get("idea") or "").strip() and script.get("spine"):
         script["spine"] = [str(x) for x in script["spine"]][:5]
-        topic["_idea_text"] = f"{script['idea']} {' '.join(script['spine'])}"  # mechanism words count as on-story
+        topic["_idea_text"] = f"{script['idea']} {' '.join(script['spine'])} {corr}".strip()  # mechanism words count as on-story
         print(f"[Spine] idea: {script['idea'][:140]}")
         return script
     lines = "\n".join(f"{i}. {sg.get('narration', '')}" for i, sg in enumerate(script.get("segments") or []))
-    p = (f"TOPIC: {topic.get('topic', '')}\nDRAFT NARRATION:\n{lines}\n"
+    corr_line = f"VERIFIED FACT CORRECTION (NEVER contradict; build idea & spine around this truth): {corr}\n" if corr else ""
+    p = (f"TOPIC: {topic.get('topic', '')}\n{corr_line}DRAFT NARRATION:\n{lines}\n"
          "State the ONE idea this Short must make the viewer understand (one literally true cause -> effect sentence) "
          "and its spine: 2-4 short facts in order (observation -> cause -> mechanism -> consequence) that explain it. "
          'Use Google Search to keep every fact true. Return ONLY JSON: {"idea": "...", "spine": ["...", "..."]}')
@@ -67,7 +69,7 @@ def _ensure_spine(script: dict, topic: dict, client) -> dict:
         if isinstance(v, dict) and str(v.get("idea") or "").strip():
             script["idea"] = str(v["idea"]).strip()[:300]
             script["spine"] = [str(x).strip()[:160] for x in (v.get("spine") or []) if str(x).strip()][:5]
-            topic["_idea_text"] = f"{script['idea']} {' '.join(script['spine'])}"
+            topic["_idea_text"] = f"{script['idea']} {' '.join(script['spine'])} {corr}".strip()
             print(f"[Spine] derived idea: {script['idea'][:140]}")
     except Exception as e:
         print(f"[Spine] unavailable: {e}")
@@ -276,12 +278,14 @@ Return ONLY JSON: {{"title": {{"verdict": "ok", "rewrite": ""}}, "hook_text": {{
             except (TypeError, ValueError, AttributeError):
                 continue
             rw = str(item.get("rewrite") or "").strip()
-            if item.get("verdict") == "fix" and rw and 0 <= i < len(segs) and not (
-                    _plain_ok(rw, topic) and _on_story(rw, str(segs[i].get("narration") or ""), topic)):
-                print(f"[FactGate] line {i}: rewrite rejected (not plain speech), re-checking next round: \"{rw[:90]}\"")
-                _pending[i] = rw  # V9.49: remembered - a false claim must never survive to QC
-                fixes += 1
-                continue
+            if item.get("verdict") == "fix" and rw and 0 <= i < len(segs):
+                _fg_err = ("not plain speech" if not _plain_ok(rw, topic)
+                           else "off story" if not _on_story(rw, str(segs[i].get("narration") or ""), topic) else "")
+                if _fg_err:
+                    print(f"[FactGate] line {i}: rewrite rejected ({_fg_err}), re-checking next round: \"{rw[:90]}\"")
+                    _pending[i] = rw  # V9.49: remembered - a false claim must never survive to QC
+                    fixes += 1
+                    continue
             if item.get("verdict") == "fix" and rw and 0 <= i < len(segs):
                 _pending.pop(i, None)
             if item.get("verdict") == "fix" and rw and 0 <= i < len(segs):
@@ -972,7 +976,14 @@ Return ONLY the script JSON with "premise_ok", optional "premise_correction", "t
                     script["title"] = new_title
                 script["premise_correction"] = corr
                 if isinstance(topic, dict) and corr:
+                    topic.setdefault("original_uncorrected_topic", topic.get("topic", ""))
                     topic["premise_correction"] = corr
+                    _t_head = new_title or script.get("title") or topic.get("subject") or ""
+                    topic["topic"] = f"{_t_head}: {corr}"[:240] if _t_head else corr[:240]
+                    # V10.25.2: clear draft myth idea/spine so _ensure_spine builds them from the verified premise
+                    script["idea"] = ""
+                    script["spine"] = []
+                    topic["_idea_text"] = corr
             if isinstance(verified_script, dict) and "segments" in verified_script and isinstance(verified_script["segments"], list):
                 verified_map = {}
                 for s in verified_script["segments"]:
@@ -1013,8 +1024,10 @@ Return ONLY the script JSON with "premise_ok", optional "premise_correction", "t
             continue
         if not seg.get("verified", True):
             print(f"Segment {seg.get('id', '?')} failed fact check. Regenerating narration...")
+            _fc_corr = str(script.get("premise_correction") or (topic.get("premise_correction") if isinstance(topic, dict) else "") or "").strip()
+            _fc_block = f"\nVERIFIED FACT CORRECTION (NEVER repeat the debunked premise): {_fc_corr}" if _fc_corr else ""
             regen_prompt = f"""The following script segment narration failed fact-checking or was unverified:
-Topic: {topic['topic']}
+Topic: {topic['topic']}{_fc_block}
 Segment details: {json.dumps(seg, indent=2)}
 
 Rewrite the "narration" so that it is 100% scientifically accurate AND follows these strict style rules:
@@ -1113,7 +1126,9 @@ Return ONLY a raw JSON object for this segment with the updated "narration" and 
                     rewritten = False
                     if not is_fallback_script:
                         try:
-                            rewrite_prompt = f"""In this educational script on "{topic.get('topic', '')}", Segment {j+1} repeated the concepts/phrasing of Segment {i+1}.
+                            _rw_corr = str(script.get("premise_correction") or "").strip()
+                            _rw_corr_line = f"\nVERIFIED FACT CORRECTION (NEVER contradict): {_rw_corr}" if _rw_corr else ""
+                            rewrite_prompt = f"""In this educational script on "{topic.get('topic', '')}", Segment {j+1} repeated the concepts/phrasing of Segment {i+1}.{_rw_corr_line}
 Segment {i+1} Narration: "{narr_i}"
 Segment {j+1} Narration: "{narr_j}"
 
@@ -1479,9 +1494,11 @@ def _table_read(script: dict, topic: dict, client, rounds: int = 2) -> dict:
         listing = "\n".join(f'{i}. LINE: "{sg.get("narration", "")}"'
                             + (f"\n   (on screen: {shots[i].get('shows', '')})" if i < len(shots) else "")
                             for i, sg in enumerate(segs))
+        _tr_corr = str(script.get("premise_correction") or topic.get("premise_correction") or "").strip()
+        _tr_corr_line = f"VERIFIED FACT CORRECTION (NEVER contradict): {_tr_corr}\n" if _tr_corr else ""
         p = f"""You are the narrator doing the final TABLE READ of a documentary YouTube Short before recording.
 TOPIC: {topic.get('topic', '')}
-{_spine_block(script)}TITLE: "{script.get('title', '')}"
+{_tr_corr_line}{_spine_block(script)}TITLE: "{script.get('title', '')}"
 ON-SCREEN TEXT: "{script.get('hook_text', '')}"
 {listing}
 Read it aloud as ONE story. FIRST check the CORE IDEA: after hearing it once, would a viewer be able to explain the
@@ -1811,7 +1828,9 @@ def _story_gate(script: dict, topic: dict, client) -> dict:
             rng = f"{max(6, wb - 4)}-{wb} words" if wb else f"{max(6, len(str(sg.get('narration', '')).split()) - 3)}-{len(str(sg.get('narration', '')).split()) + 3} words"
             show = f" | on screen: {shots[i].get('shows', '')}" if i < len(shots) else ""
             rows.append(f"{i}. ({rng}{show}) {sg.get('narration', '')}")
-        p = (f"{_spine_block(script)}TOPIC: {topic.get('topic', '')}\nCURRENT NARRATION (one line per shot):\n" + "\n".join(rows)
+        _sg_corr = str(script.get("premise_correction") or topic.get("premise_correction") or "").strip()
+        _sg_corr_line = f"VERIFIED FACT CORRECTION (NEVER contradict): {_sg_corr}\n" if _sg_corr else ""
+        p = (f"{_spine_block(script)}TOPIC: {topic.get('topic', '')}\n{_sg_corr_line}CURRENT NARRATION (one line per shot):\n" + "\n".join(rows)
              + f"\nA strict reviewer scored it {sc}/100: \"{why}\" (weakest lines, numbered as above: "
              f"{sorted({int(b) - 1 for b in bad if str(b).strip().isdigit() and int(b) >= 1})}).\n"
              f"Rewrite the narration so a viewer who hears it ONCE can explain the CORE IDEA. Keep EXACTLY {len(segs)} lines; "
@@ -1920,7 +1939,9 @@ def repair_story_lines(script: dict, topic: dict, flags: list, judge_why: str) -
         rng = f"{max(6, wb - 4)}-{wb} words" if wb else f"{max(6, n - 3)}-{n + 3} words"
         show = f" | on screen: {shots[i].get('shows', '')}" if i < len(shots) else ""
         rows.append(f"{i}. {'REWRITE' if i in bad else 'keep   '} ({rng}{show}) {sg.get('narration', '')}")
-    p = (f"{_spine_block(script)}TOPIC: {topic.get('topic', '')}\nNARRATION (one line per shot, already voiced and cut):\n"
+    _sf_corr = str(script.get("premise_correction") or topic.get("premise_correction") or "").strip()
+    _sf_corr_line = f"VERIFIED FACT CORRECTION (NEVER contradict): {_sf_corr}\n" if _sf_corr else ""
+    p = (f"{_spine_block(script)}TOPIC: {topic.get('topic', '')}\n{_sf_corr_line}NARRATION (one line per shot, already voiced and cut):\n"
          + "\n".join(rows)
          + f"\nThe final reviewer rejected the video: \"{judge_why[:300]}\". Rewrite ONLY the lines marked REWRITE "
          "so the whole narration tells the CORE IDEA as one connected story (cause -> effect), each rewritten line "

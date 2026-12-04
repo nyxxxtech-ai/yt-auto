@@ -219,6 +219,34 @@ def main():
                     print(f"[Footage] scout error: {_fe}")
                     _fp = None
                 if _fp:
+                    _rt_bad = ""
+                    if _fp.get("retarget") and (_fp.get("angle") or _fp.get("story")):
+                        # V9.23 reframe-not-reject: the topic follows the most surprising TRUE angle the real
+                        # footage shows (storyboard 'angle'), instead of a 10-min scout being thrown away
+                        _ang = _fp.get("angle") or f"{_fp.get('subject', '')}: {_fp['story']}"
+                        try:  # V10.25.2: never retarget into an already-published duplicate or out-of-niche subject
+                            _pub = []
+                            if os.path.exists("published_topics.json"):
+                                _pub = [t for t in (json.load(open("published_topics.json", encoding="utf-8")).get("topics") or [])
+                                        if t != topic.get("topic", "") and t not in _tried]
+                            _ok_b, _b_why = phase1.validate_topic_boundary(_ang, phase1.CHANNEL_BOUNDARY)
+                            if not _ok_b:
+                                _rt_bad = f"retarget out of boundary: {_b_why}"
+                            elif _pub and phase1.is_duplicate(_ang, _pub):
+                                _rt_bad = "retarget duplicates published topic"
+                        except Exception:
+                            pass
+                        if not _rt_bad:
+                            topic = dict(topic, original_topic=topic.get("topic", ""), topic=_ang[:240],
+                                         short_hook=(_fp.get("story") or _ang)[:200], plain_title="")
+                            print(f"[Footage] topic retargeted to the real footage: '{topic['topic'][:110]}'")
+                            with open(topic_json_path, "w") as f:
+                                json.dump(topic, f, indent=2)
+                    if _rt_bad:
+                        print(f"[Footage] {_rt_bad} -> rejecting retarget")
+                        topic["_infeasible_why"] = _rt_bad
+                        _fp = None
+                if _fp:
                     try:  # V10.11: remember subjects whose real footage carried a storyboard (footage-led topics)
                         from pipeline import topic_ledger as _tlp
                         _tlp.note(topic.get("topic", ""), "feasible",
@@ -226,15 +254,6 @@ def main():
                                   subject=str(_fp.get("subject") or topic.get("subject") or ""))
                     except Exception:
                         pass
-                    if _fp.get("retarget") and (_fp.get("angle") or _fp.get("story")):
-                        # V9.23 reframe-not-reject: the topic follows the most surprising TRUE angle the real
-                        # footage shows (storyboard 'angle'), instead of a 10-min scout being thrown away
-                        _ang = _fp.get("angle") or f"{_fp.get('subject', '')}: {_fp['story']}"
-                        topic = dict(topic, original_topic=topic.get("topic", ""), topic=_ang[:240],
-                                     short_hook=(_fp.get("story") or _ang)[:200], plain_title="")
-                        print(f"[Footage] topic retargeted to the real footage: '{topic['topic'][:110]}'")
-                        with open(topic_json_path, "w") as f:
-                            json.dump(topic, f, indent=2)
                     break
                 if topic.get("_api_down"):  # V10.4: the next topic would hit the same dead vision API (~8 min each)
                     print("[Footage] vision API unavailable on every model/key; no more topic attempts this slot")
@@ -288,11 +307,17 @@ def main():
             script = phase2.generate_script(topic, args.format)
             with open(script_json_path, "w") as f:
                 json.dump(script, f, indent=2)
+            if topic.get("original_uncorrected_topic"):
+                with open(topic_json_path, "w") as f:
+                    json.dump(topic, f, indent=2)
             if script.get("story_gate") == "fail":  # V9.45: minutes lost, not a full render
                 try:
                     from pipeline import topic_ledger as _tl
                     _tl.note(topic.get("topic", ""), "story_fail", "pre-render story gate",
                              subject=str(topic.get("subject") or ""))
+                    if topic.get("original_uncorrected_topic"):
+                        _tl.note(topic["original_uncorrected_topic"], "story_fail", "pre-render story gate",
+                                 subject=str(topic.get("subject") or ""))
                 except Exception:
                     pass
                 print("[Judge AI] Quality gate FAILED (script cannot tell the topic's story; stopped before render). "

@@ -836,6 +836,12 @@ def scout(topic: dict, n_shots: int = int(os.environ.get("FOOTAGE_TARGET_SHOTS",
               f"(no hi-res fetch / watch spent) | {_split()}")
         topic["_infeasible_why"] = f"weak footage ({len(_strong)} strong shots)"
         return None
+    _rt_min = int(os.environ.get("RETARGET_MIN_MATCH", "35"))
+    if _tm < _rt_min:
+        print(f"[Footage] storyboard topic_match {_tm} < {_rt_min}: off-subject -> NOT FEASIBLE "
+              f"(no hi-res fetch / watch spent) | {_split()}")
+        topic["_infeasible_why"] = f"off-subject shots (topic_match {_tm} < {_rt_min})"
+        return None
 
     drops: Counter = Counter()
     taint: dict = {}      # source id -> why it must not supply more shots (re-plan / spares)
@@ -1147,7 +1153,7 @@ def scout(topic: dict, n_shots: int = int(os.environ.get("FOOTAGE_TARGET_SHOTS",
         tm = int(sb.get("topic_match") if sb.get("topic_match") is not None else 100)
     except (TypeError, ValueError):
         tm = 100
-    _retarget_min = int(os.environ.get("RETARGET_MIN_MATCH", "55"))
+    _retarget_min = int(os.environ.get("RETARGET_MIN_MATCH", "35"))
     if feasible and tm < _retarget_min:
         print(f"[Footage] topic_match {tm} < {_retarget_min}: shots depict an unrelated phenomenon -> NOT FEASIBLE")
         topic["_infeasible_why"] = f"off-subject shots (topic_match {tm} < {_retarget_min})"
