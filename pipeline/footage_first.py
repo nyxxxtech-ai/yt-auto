@@ -62,12 +62,16 @@ def _gather(topic: dict, subject: str, t0: float, exclude: set | None = None) ->
     exclude = set(exclude or ())
     topic_txt = str(topic.get("topic") or "")
     subj_st = ym._stems(subject)
-    queries = [q for q in dict.fromkeys([subject, f"{subject} slow motion", f"{subject} experiment",
-                                          f"{subject} close up"] + list(topic.get("verified_shots") or [])[:2]) if q.strip()]
+    # V10.25: when subject words are all generic ('water droplets'), anchor searches with distinctive topic nouns
+    _topic_spec = [w for w in re.findall(r"[A-Za-z]{5,}", f"{topic.get('plain_title', '')} {topic_txt}")
+                   if (ym._stems(w) - _GENERIC_STEMS - subj_st)]
+    _spec_queries = [f"{w} {subject}".strip() for w in list(dict.fromkeys(_topic_spec))[:2]]
+    queries = [q for q in dict.fromkeys(_spec_queries + [subject, f"{subject} slow motion", f"{subject} experiment",
+                                                        f"{subject} close up"] + list(topic.get("verified_shots") or [])[:2]) if q.strip()]
     found: dict[str, dict] = {}
     yt_ok = ym._proxy_alive() and not ym.yt_blocked()
     if yt_ok:
-        for q in queries[:4]:
+        for q in queries[:5]:
             if time.monotonic() - t0 > 200:
                 break
             for r in ym._search(q):
@@ -83,6 +87,7 @@ def _gather(topic: dict, subject: str, t0: float, exclude: set | None = None) ->
                if w.lower() not in {"why", "how", "what", "when", "this", "that", "the", "these", "after", "before"}}
     _names_it = lambda x: bool(_proper & {w.lower() for w in re.findall(r"[A-Za-z]{4,}", x["title"])})
     _n_named = sum(1 for x in found.values() if _names_it(x)) if _proper else 0
+    _spec_st = ym._stems(" ".join(_topic_spec[:4])) if subj_st <= _GENERIC_STEMS else set()
     ranked = []
     for r in found.values():
         tst = ym._stems(r["title"])
@@ -90,7 +95,7 @@ def _gather(topic: dict, subject: str, t0: float, exclude: set | None = None) ->
             continue  # enough results name the topic's place/thing: drop the ones that don't
         if not (subj_st & tst) or ym._BAN.search(r["title"]) or ym._STOCK.search(r["title"]) or not (15 <= r["duration"] <= 1500):
             continue
-        sc = 30 * min(len(subj_st & tst), 3) + 25 * min(len(_proper & {w.lower() for w in re.findall(r"[A-Za-z]{4,}", r["title"])}), 2) + (15 if 25 <= r["duration"] <= 600 else 0) + \
+        sc = 30 * min(len(subj_st & tst), 3) + 35 * min(len(_spec_st & tst), 2) + 25 * min(len(_proper & {w.lower() for w in re.findall(r"[A-Za-z]{4,}", r["title"])}), 2) + (15 if 25 <= r["duration"] <= 600 else 0) + \
             (10 if re.search(r"slow ?mo|experiment|close|macro|test|footage|timelapse|time-lapse", r["title"], re.I) else 0)
         ranked.append((sc, r))
     ranked.sort(key=lambda x: -x[0])
@@ -1138,14 +1143,19 @@ def scout(topic: dict, n_shots: int = int(os.environ.get("FOOTAGE_TARGET_SHOTS",
     for i, s in enumerate(shots):
         print(f"[Footage]   shot {i + 1}: {s['tile']} @{s['t']:.1f}s ({s['score']}) {s['shows'][:90]}")
     print(f"[Footage] {len(spares)} spare shot(s): " + " | ".join(f"{x['tile']} {x['why'][:40]}" for x in spares))
-    if not feasible:
-        topic["_infeasible_why"] = (f"attrition: {len(shots)}/{MIN_SHOTS} shots after checks ("
-                                    + ", ".join(f"{k} {v}" for k, v in drops.most_common(4)) + ")")
-        return None
     try:
         tm = int(sb.get("topic_match") if sb.get("topic_match") is not None else 100)
     except (TypeError, ValueError):
         tm = 100
+    _retarget_min = int(os.environ.get("RETARGET_MIN_MATCH", "55"))
+    if feasible and tm < _retarget_min:
+        print(f"[Footage] topic_match {tm} < {_retarget_min}: shots depict an unrelated phenomenon -> NOT FEASIBLE")
+        topic["_infeasible_why"] = f"off-subject shots (topic_match {tm} < {_retarget_min})"
+        return None
+    if not feasible:
+        topic["_infeasible_why"] = (f"attrition: {len(shots)}/{MIN_SHOTS} shots after checks ("
+                                    + ", ".join(f"{k} {v}" for k, v in drops.most_common(4)) + ")")
+        return None
     # V8.5: footage of a related-but-different event -> tell THAT story (script/title follow the real footage)
     retarget = tm < TOPIC_MATCH_MIN and bool(str(sb.get("story") or "").strip())
     if retarget:
@@ -1193,28 +1203,36 @@ def rehunt(failed: list, script: dict, topic: dict, issues: str = "") -> set:
             continue
         m = re.search(rf"Segment {i + 1}\b[^:]*:\s*(.{{0,240}}?)(?=Segment \d+\b|$)", issues or "", re.S)
         targets.append({"i": i, "line": str(segs[i].get("narration") or ""),
+                        "query": str(segs[i].get("broll_query") or ""),
                         "shows": str((sp.get(str(i)) or {}).get("shows") or (ymp["lines"].get(str(i)) or {}).get("why") or ""),
                         "why": re.sub(r"\s+", " ", m.group(1)).strip() if m else ""})
     if not targets:
         return set()
     qs = []
     _filler = {"shows", "showing", "shot", "shots", "footage", "view", "views", "camera", "plan", "frame", "scene",
-               "image", "video", "clip", "with", "from", "into", "over", "under", "while", "large", "small", "very"}
-    for tg in targets:  # the two most distinctive words of what the line must show
-        ws = sorted({w.lower() for w in re.findall(r"[A-Za-z]{4,}", tg["shows"])
+               "image", "video", "clip", "with", "from", "into", "over", "under", "while", "large", "small", "very",
+               "about", "around", "their", "these", "those", "every", "makes", "make"}
+    # V10.25: build queries from what the NARRATION LINE + broll_query need to show, NOT tg["shows"] (the rejected shot)
+    _topic_words = sorted({w.lower() for w in re.findall(r"[A-Za-z]{5,}", str(topic.get("topic") or ""))
+                           if w.lower() not in _GENERIC_STEMS and w.lower() not in _filler
+                           and w.lower() not in subject.lower()}, key=lambda w: (-len(w), w))
+    for tg in targets:
+        if tg["query"] and tg["query"].lower() not in {q.lower() for q in qs}:
+            qs.append(tg["query"])
+        ws = sorted({w.lower() for w in re.findall(r"[A-Za-z]{4,}", tg["line"])
                      if w.lower() not in _GENERIC_STEMS and w.lower() not in _filler
                      and w.lower() not in subject.lower()}, key=lambda w: (-len(w), w))[:2]
-        q = f"{subject} {' '.join(ws)}".strip()
+        q = f"{_topic_words[0]} {' '.join(ws)}".strip() if _topic_words and subject.lower() in {"water droplets", "metal", "fire", "liquid"} else f"{subject} {' '.join(ws)}".strip()
         if ws and q not in qs:
             qs.append(q)
     print(f"[Rehunt] judge rejected {len(targets)} segment(s): fresh hunt for '{subject}' on YouTube CC + open archives, "
           f"excluding {len(exclude)} used/rejected source(s)")
-    vids = [v for v in _gather(dict(topic, verified_shots=qs[:2]), subject, time.monotonic(), exclude=exclude)
+    vids = [v for v in _gather(dict(topic, verified_shots=qs[:3]), subject, time.monotonic(), exclude=exclude)
             if v.get("id") not in exclude]
     if not vids:
         print(f"[Rehunt] no new source found ({time.monotonic() - t0:.0f}s)")
         return set()
-    texts = [subject, f"{subject} close up"] + [tg["shows"][:80] for tg in targets[:2] if tg["shows"]]
+    texts = [subject, f"{subject} close up"] + [(tg["line"] or tg["shows"])[:80] for tg in targets[:2]]
     _CONFUSERS[:] = head_confusers(subject)
     vids, sheets, tilesets, index, metas, used_shot_mode = _index_sources(vids, texts)
     if not sheets:
@@ -1244,6 +1262,8 @@ def rehunt(failed: list, script: dict, topic: dict, issues: str = "") -> set:
     by_slot: dict = {}
     per: dict = {}
     n_sh = len(sb.get("shots") or [])
+    _rh_min = int(os.environ.get("REHUNT_MIN_SCORE", "70"))
+    _rh_rej = []
     for k_, x in enumerate(picks):
         sl = str(x.get("slot") or "").strip().upper()[:1]
         ti = (ord(sl) - 65) if sl and "A" <= sl <= "Z" else (k_ if k_ < n_sh else -1)
@@ -1252,12 +1272,23 @@ def rehunt(failed: list, script: dict, topic: dict, issues: str = "") -> set:
         if ti < 0:
             continue
         tile = _norm_tile(x.get("tile"), index)
-        if tile not in index or _score(x) < MIN_SCORE - (5 if k_ >= n_sh else 0):
+        _min_sc = _rh_min - (5 if k_ >= n_sh else 0)
+        if tile not in index:
+            _rh_rej.append(f"{tile}:unknown")
+            continue
+        if _score(x) < _min_sc:
+            _rh_rej.append(f"{tile}:score={_score(x)}<{_min_sc}")
             continue
         vid = index[tile]["id"]
-        if vid not in metas or per.get(vid, 0) >= MAX_PER_SOURCE or not _shot_ok(
-                metas[vid], index[tile]["t"], _win(index[tile]),
-                float(x.get("subject_x") if x.get("subject_x") is not None else 0.5), shows=str(x.get("shows") or "")):
+        if vid not in metas:
+            _rh_rej.append(f"{tile}:no_meta")
+            continue
+        if per.get(vid, 0) >= MAX_PER_SOURCE:
+            _rh_rej.append(f"{tile}:per_src")
+            continue
+        if not _shot_ok(metas[vid], index[tile]["t"], _win(index[tile]),
+                        float(x.get("subject_x") if x.get("subject_x") is not None else 0.5), shows=str(x.get("shows") or "")):
+            _rh_rej.append(f"{tile}:shot_ok({_DROP.get('why') or 'fail'})")
             continue
         per[vid] = per.get(vid, 0) + 1
         by_slot[ti] = {"id": vid, "t": index[tile]["t"], "tile": f"R{tile}", "score": _score(x),
@@ -1265,6 +1296,8 @@ def rehunt(failed: list, script: dict, topic: dict, issues: str = "") -> set:
                        "subject_x": max(0.0, min(1.0, float(x.get("subject_x") if x.get("subject_x") is not None else 0.5))),
                        "subject_y": max(0.0, min(1.0, float(x.get("subject_y") if x.get("subject_y") is not None else 0.5))),
                        **_win_keys(index[tile])}
+    if _rh_rej and len(by_slot) < len(targets):
+        print(f"[Rehunt] dropped {len(_rh_rej)} pick(s): {', '.join(_rh_rej[:6])}")
     if any("start" in c for c in by_slot.values()):
         try:
             from pipeline import shot_index as _si

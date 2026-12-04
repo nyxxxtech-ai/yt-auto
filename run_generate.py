@@ -130,6 +130,16 @@ class _PhaseTimer:
         return getattr(self._s, k)
 
 
+def _note_ledger(topic_obj: dict, outcome: str, why: str = "", infra: bool = False, subject: str = "") -> None:
+    try:
+        from pipeline import topic_ledger as _tl_mod
+        _t = str((topic_obj or {}).get("original_topic") or (topic_obj or {}).get("topic") or "")
+        _s = str(subject or (topic_obj or {}).get("subject") or "")
+        _tl_mod.note(_t, outcome, why=why, infra=infra, subject=_s)
+    except Exception:
+        pass
+
+
 def main():
     if os.environ.get("PHASE_TIMING", "1") == "1" and not isinstance(sys.stdout, _PhaseTimer):
         sys.stdout = _PhaseTimer(sys.stdout)
@@ -188,7 +198,7 @@ def main():
                         json.dump(topic, f, indent=2)
             try:  # V10: the phase-1 pick (or its static-pool fallback) already failed for footage recently
                 from pipeline import topic_ledger as _tl0
-                _why0 = _tl0.blocked(topic.get("topic", ""))
+                _why0 = _tl0.blocked(topic.get("topic", ""), subject=topic.get("subject", ""))
                 if _why0:
                     _ok0 = _tl0.keep([a for a in (topic.get("_alternates") or [])])
                     _alt0 = (dict(_ok0[0], _alternates=_ok0[1:]) if _ok0 else None) or \
@@ -221,7 +231,7 @@ def main():
                         # footage shows (storyboard 'angle'), instead of a 10-min scout being thrown away
                         _ang = _fp.get("angle") or f"{_fp.get('subject', '')}: {_fp['story']}"
                         topic = dict(topic, original_topic=topic.get("topic", ""), topic=_ang[:240],
-                                     short_hook=(_fp.get("story") or _ang)[:200])
+                                     short_hook=(_fp.get("story") or _ang)[:200], plain_title="")
                         print(f"[Footage] topic retargeted to the real footage: '{topic['topic'][:110]}'")
                         with open(topic_json_path, "w") as f:
                             json.dump(topic, f, indent=2)
@@ -247,7 +257,7 @@ def main():
                     _regen_done = True
                     try:
                         _t2 = phase1.select_topic(args.format)
-                        if _t2 and _t2.get("topic") and _t2["topic"] not in _tried and not (_tl and _tl.blocked(_t2["topic"])):
+                        if _t2 and _t2.get("topic") and _t2["topic"] not in _tried and not (_tl and _tl.blocked(_t2["topic"], subject=_t2.get("subject", ""))):
                             _alt = _t2
                             print(f"[Phase 1] alternates used up -> fresh topic batch: '{_t2['topic'][:70]}'")
                     except Exception as _re:
@@ -264,6 +274,10 @@ def main():
                 print(f"[Footage] No filmable topic after {len(_tried) + 1} tries; refusing to build a video from "
                       f"unrelated stock. Exiting (no video this slot).")
                 sys.exit(3)
+            try:  # V10.25: ensure adopted alternates/retargeted topics also land in published_topics.json
+                phase1.record_published_topic(topic.get("topic", ""))
+            except Exception:
+                pass
         # Load or generate script
         if args.resume and os.path.exists(script_json_path):
             print("[Phase 2] Resuming: Loading existing script...")
@@ -369,8 +383,14 @@ def main():
                             pass
                     broll_files[i] = held
                     print(f"[Phase 4] Segment {i}: text card replaced by real-footage hold.")
+        elif int(os.environ.get("BROLL_LONG_WORKERS", "1")) <= 1:
+            print(f"[Phase 4] Sequential B-roll fetching for long-form (prevents duplicate URLs & 1GB OOM)")
+            for i, seg in enumerate(script["segments"]):
+                idx, bpath = _fetch_segment_broll(i, seg)
+                broll_files[idx] = bpath
         else:
-            with ThreadPoolExecutor(max_workers=min(3, len(script["segments"]))) as executor:
+            _lw = min(int(os.environ.get("BROLL_LONG_WORKERS", "1")), len(script["segments"]))
+            with ThreadPoolExecutor(max_workers=_lw) as executor:
                 futures = [executor.submit(_fetch_segment_broll, i, seg) for i, seg in enumerate(script["segments"])]
                 for fut in futures:
                     idx, bpath = fut.result()
@@ -563,28 +583,42 @@ def main():
                         except Exception as _sfe2:
                             print(f"[StoryFix] rebuild failed: {_sfe2}")
                 print("[Judge AI] narration does not tell the topic's story; footage repair cannot fix it. Not approved.")
+                _note_ledger(topic, "story_fail", reason[:140])
                 break
             if not failed_segs:
                 print(f"[Judge AI] Video rejected or score {score} < 85 with no specific failed segments. Flagging all segments for repair.")
                 failed_segs = list(range(len(script["segments"])))
-            # V9.30 best-of repair: a repair may never leave the video worse (space-jellyfish run went 77 -> 70 -> 67).
-            # Snapshot the best-scoring b-roll set; a lower score restores it and repairs from there.
+            # V9.30 / V10.25 best-of repair: snapshot both broll_* AND assembled final_video + report so a lower-scoring
+            # repair cleanly restores the exact best cut before the next repair or surgical fallback.
             try:
                 import glob as _gl
                 _bdir = "output/_best_broll"
+                _bvid = "output/_best_video.mp4"
                 if not hasattr(main, "_best"):
-                    main._best = {"score": -1, "failed": []}
-                if score > main._best["score"]:
+                    main._best = {"score": -1, "failed": [], "report": None, "broll": []}
+                _better = (score > main._best["score"]) or (
+                    score == main._best["score"] and main._best["failed"] and len(failed_segs) < len(main._best["failed"])
+                )
+                if _better:
                     shutil.rmtree(_bdir, ignore_errors=True)
                     os.makedirs(_bdir, exist_ok=True)
                     for _f in _gl.glob("output/broll_[0-9]*.mp4") + _gl.glob("output/broll_[0-9]*_*.json"):
                         if re.fullmatch(r"output/broll_\d+(\.mp4|_(credit|winner|source)\.json)", _f):
                             shutil.copy2(_f, _bdir)
-                    main._best = {"score": score, "failed": list(failed_segs)}
+                    if final_video and os.path.exists(final_video):
+                        shutil.copy2(final_video, _bvid)
+                    main._best = {"score": score, "failed": list(failed_segs), "report": dict(review_result), "broll": list(broll_files)}
                 elif score < main._best["score"] and os.path.isdir(_bdir):
                     for _f in os.listdir(_bdir):
                         shutil.copy2(os.path.join(_bdir, _f), os.path.join("output", _f))
-                    print(f"[Judge AI] repair scored {score} < best {main._best['score']}: restored the best b-roll set; "
+                    if os.path.exists(_bvid) and final_video:
+                        shutil.copy2(_bvid, final_video)
+                    if main._best.get("broll"):
+                        broll_files = list(main._best["broll"])
+                    if main._best.get("report"):
+                        review_result = dict(main._best["report"])
+                        reason = review_result.get("reason", reason)
+                    print(f"[Judge AI] repair scored {score} < best {main._best['score']}: restored the best b-roll set & cut; "
                           f"repairing its failed segments {main._best['failed']} instead")
                     failed_segs = list(main._best["failed"])
             except Exception as _be:
@@ -605,11 +639,19 @@ def main():
                     print("[Surgical Action] Video successfully self-healed, re-assembled, and approved!")
                     final_video = repaired_path
                     review_result = new_report
+                    _note_ledger(topic, "made", f"surgical {new_report.get('score', 85)}")
                     with open("output/judge_report.json", "w") as rf:
                         json.dump(review_result, rf, indent=2)
                     break
                 else:
                     print(f"[Surgical Action] Quality gate FAILED (score={new_report.get('score', 0)}/100, failed={new_report.get('failed_segments')}). Refusing low-quality publish.")
+                    _nr_unavail = bool(new_report.get("unavailable") or "unavailable" in str(new_report.get("reason", "")).lower())
+                    _note_ledger(
+                        topic,
+                        "story_fail" if new_report.get("story_rejected") else ("infeasible" if _nr_unavail or len(new_report.get("failed_segments") or []) >= 2 else "judge_fail"),
+                        str(new_report.get("reason") or f"surgical score={new_report.get('score')}")[:140],
+                        infra=_nr_unavail,
+                    )
                     with open("output/judge_report.json", "w") as rf:
                         json.dump(new_report, rf, indent=2)
                     sys.exit(1)
@@ -631,8 +673,10 @@ def main():
                 # than half of those lines -> stock patches would only add stand-ins (Dec: >= 4 failed, 0/2 rescued)
                 print(f"[Judge AI] {len(failed_segs)}/{_nseg} segments rejected and the fresh hunt re-shot only "
                       f"{len(_rehunted)}: real footage for this story does not exist. Not approved.")
+                _note_ledger(topic, "infeasible", f"judge rejected {len(failed_segs)}/{_nseg} segs (rehunt {len(_rehunted)})")
                 break
             print(f"[Judge AI] Re-fetching B-roll for failed segments {failed_segs} (re-hunted: {sorted(_rehunted)})...")
+            _ban_yt = []
             for idx in failed_segs:
                 if time.time() - pipeline_start_time > repair_guard_s:
                     print(f"[Judge AI] Total pipeline runtime exceeded {repair_guard_s // 60}m during segment repair. Halting segment repair to avoid workflow timeout.")
@@ -651,11 +695,28 @@ def main():
                     _vu = str(_cr.get("video_url") or "")
                     if _vu:
                         used_urls.add(_vu)
-                        used_urls.add(phase4._candidate_fingerprint({"video_url": _vu, "title": _cr.get("title", "")}))
+                        _fp_ban = phase4._candidate_fingerprint({"video_url": _vu, "title": _cr.get("title", "")})
+                        used_urls.add(_fp_ban)
+                        if _fp_ban.startswith("yt:"):
+                            _ban_yt.append(_fp_ban.split(":", 1)[1])
+                        _ban_yt.append(_vu)
                         print(f"[Judge AI] Segment {idx}: rejected source excluded from its repair: "
-                              f"'{str(_cr.get('title', ''))[:50]}' ({phase4._candidate_fingerprint({'video_url': _vu})})")
+                              f"'{str(_cr.get('title', ''))[:50]}' ({_fp_ban})")
                 except Exception:
                     pass
+            try:
+                if _ban_yt:
+                    from pipeline import yt_moments as _ym_ban
+                    _ym_ban.ban_sources(_ban_yt)
+            except Exception:
+                pass
+            for idx in failed_segs:
+                if time.time() - pipeline_start_time > repair_guard_s:
+                    break
+                if idx < 0 or idx >= len(script["segments"]):
+                    continue
+                seg = script["segments"][idx]
+                dur = tts_durations[idx] if tts_durations else 6.0
 
                 # Delete existing failed broll files to ensure a fresh clip is sourced
                 for f_old in [
@@ -708,6 +769,14 @@ def main():
         if not (_rr.get("status") == "PASSED" and int(_rr.get("score") or 0) >= 85 and not _rr.get("failed_segments")):
             print(f"[Judge AI] Quality gate FAILED (no passing review of the final cut: score={_rr.get('score')}, "
                   f"status={_rr.get('status')}). Refusing low-quality publish.")
+            _unav = bool(_rr.get("unavailable") or _rr.get("system_fallback"))
+            _n_fail = len(_rr.get("failed_segments") or [])
+            _note_ledger(
+                topic,
+                "story_fail" if _rr.get("story_rejected") else ("infeasible" if _unav or _n_fail >= 2 else "judge_fail"),
+                str(_rr.get("reason") or f"judge score={_rr.get('score')}")[:140],
+                infra=_unav,
+            )
             with open("output/judge_report.json", "w") as rf:
                 json.dump({**_rr, "status": "REJECTED"}, rf, indent=2)
             sys.exit(1)
@@ -818,6 +887,7 @@ def main():
             _qc = qc_report.run(final_video, script, thumbnail, args.format)
             if not _qc["pass"] and os.environ.get("QC_ENFORCE", "1") == "1":
                 print(f"[QC] Refusing publish: {_qc['hard']}")
+                _note_ledger(topic, "qc_fail", "; ".join(_qc.get("hard") or [])[:140])
                 sys.exit(1)
         except SystemExit:
             raise

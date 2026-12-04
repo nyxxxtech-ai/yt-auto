@@ -971,6 +971,25 @@ def _scene_bounds(path: str, start: float, need: float, t: float, dur: float) ->
         return s2, e2 - s2
     return start, need
 
+def _banned_ids(plan: dict) -> set[str]:
+    return {str(x) for x in (plan.get("rejected_ids") or []) if x}
+
+
+def ban_sources(ids: list[str] | set[str]) -> None:
+    """V10.25: persist judge-rejected source IDs into output/yt_moments.json so spares/_hold never recycle them."""
+    clean = {str(x).strip() for x in (ids or []) if str(x or "").strip()}
+    if not clean:
+        return
+    with _LOCK:
+        plan = build_plan()
+        prev = set(str(x) for x in (plan.get("rejected_ids") or []))
+        plan["rejected_ids"] = sorted(prev | clean)
+        try:
+            _save_plan(plan)
+        except Exception:
+            pass
+
+
 def clip_for_segment(segment_index, duration: float, out_path: str, w: int, h: int) -> str | None:
     """Cut the planned moment for this segment, cropped to the canvas around the subject."""
     try:
@@ -979,7 +998,7 @@ def clip_for_segment(segment_index, duration: float, out_path: str, w: int, h: i
         return None
     plan = build_plan()
     ln = plan.get("lines", {}).get(str(idx))
-    if not ln:
+    if not ln or str(ln.get("id") or "") in _banned_ids(plan):
         return None
     # serve each planned moment ONCE: a judge-repair re-fetch must get a different clip, not the rejected one
     with _LOCK:
@@ -1043,15 +1062,16 @@ def spare_for_segment(segment_index, duration: float, out_path: str, w: int, h: 
         if not spares and not plan.get("lines"):
             return None
         used = set(plan.get("spares_used", []))
+        banned = _banned_ids(plan)
         line = (plan.get("lines") or {}).get(str(idx)) or {}
-        others = [l for k, l in (plan.get("lines") or {}).items() if k != str(idx)]
+        others = [l for k, l in (plan.get("lines") or {}).items() if k != str(idx) and str(l.get("id") or "") not in banned]
         # V8.7: after the storyboard spares, unused windows of sources that ALREADY passed for other lines
         # (same look, same story, proven clean) beat any unrelated stock clip or a still photo.
         taken = [(l.get("id"), float(l.get("t", 0))) for l in (plan.get("lines") or {}).values()] + \
                 [(v.get("id"), float(v.get("t", 0))) for v in LAST_USED.values() if isinstance(v, dict)]
         # V9.9: neighbour windows (+-9/18 s of a shot already on screen) are a REPEAT of that clip -> only when
         # allow_repeat (extreme case: storyboard spares AND a fresh stock search both failed for this segment)
-        for l in (list((plan.get("lines") or {}).values()) if allow_repeat else []):
+        for l in ([x for x in (plan.get("lines") or {}).values() if str(x.get("id") or "") not in banned] if allow_repeat else []):
             m0 = (plan.get("videos") or {}).get(l.get("id")) or {}
             for dt in (9.0, -9.0, 18.0, -18.0):
                 t2 = float(l.get("t", 0)) + dt
@@ -1067,6 +1087,7 @@ def spare_for_segment(segment_index, duration: float, out_path: str, w: int, h: 
                                     "why": l.get("why", ""), "subject_x": l.get("subject_x", 0.5),
                                     "subject_y": l.get("subject_y", 0.5)}]
         cands = [sp for sp in spares if sp["tile"] not in used and sp["id"] in plan.get("videos", {})
+                 and str(sp["id"]) not in banned
                  and not any(o.get("id") == sp["id"] and abs(float(o.get("t", 0)) - sp["t"]) < 7 for o in others)]
         if not cands:
             return None
@@ -1241,8 +1262,9 @@ def _cut(segment_index, idx, ln, plan, duration, out_path, w, h):
     tmp = out_path.replace(".mp4", "_ytm.mp4")
     try:
         # -t BEFORE -i: limits SOURCE seconds, so a 1.25x slow-down keeps all of its (longer) output
+        _bc = bars_crop(m["path"], m.get("duration", 0))
         subprocess.run(["ffmpeg", "-v", "error", "-y", "-ss", f"{start:.2f}", "-t", f"{need:.2f}", "-i", m["path"],
-                        "-vf", ((bars_crop(m["path"], m.get("duration", 0)) + ",") if bars_crop(m["path"], m.get("duration", 0)) else "") + vf,
+                        "-vf", ((_bc + ",") if _bc else "") + vf,
                         "-an", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "16", "-pix_fmt", "yuv420p", tmp],
                        check=True, timeout=300)
     except Exception as e:

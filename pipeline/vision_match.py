@@ -129,7 +129,21 @@ def _heuristic_frame_check(frames: list[bytes], topic: str = "", narration: str 
                 dark_frac = float(np.mean(arr < 36))
                 if not dark_ok and dark_frac > 0.66 and float(lap) < 5.0 and mean_lum < 60.0:
                     return False, f"Heuristic reject: Dark out-of-focus sludge in frame {idx} (dark={dark_frac:.2f}, lap={lap:.2f})"
-                if float(lap) < (2.5 if lit_on_black else (1.0 if trusted else 0.7) if dark_ok else 2.2):
+                # V10.25: shallow-depth-of-field macro shots (water droplets, lens bokeh) have smooth background
+                # (global lap ~0.7-1.4) while the in-focus subject cell is crisp; only reject uniform low-detail blur
+                _sharp_cell = False
+                if not lit_on_black and float(lap) >= 0.45:
+                    _ch, _cw = max(8, c_arr.shape[0] // 4), max(8, c_arr.shape[1] // 4)
+                    _cell_laps = []
+                    for _ri in range(4):
+                        for _ci in range(4):
+                            _sub = c_arr[_ri * _ch:(_ri + 1) * _ch, _ci * _cw:(_ci + 1) * _cw]
+                            if _sub.shape[0] >= 4 and _sub.shape[1] >= 4:
+                                _cl = np.abs(4.0 * _sub[1:-1, 1:-1] - _sub[:-2, 1:-1] - _sub[2:, 1:-1]
+                                             - _sub[1:-1, :-2] - _sub[1:-1, 2:]).mean()
+                                _cell_laps.append(float(_cl))
+                    _sharp_cell = bool(_cell_laps) and max(_cell_laps) >= (1.8 if (trusted or dark_ok) else 2.2)
+                if float(lap) < (2.5 if lit_on_black else (1.0 if trusted else 0.7) if dark_ok else 2.2) and not _sharp_cell:
                     return False, f"Heuristic reject: Severely blurry/low-detail frame {idx} (lap={lap:.2f})"
             if not trusted and is_wildlife and contrast < 40.0 and mean_lum < 80.0:
                 return False, f"Heuristic reject: Murky low-contrast empty frame {idx} (contrast={contrast:.1f}) for wildlife topic"
@@ -276,8 +290,8 @@ def vision_rank_broll_detailed(
         "generationConfig": {"temperature": 0.1, "maxOutputTokens": 1024, "responseMimeType": "application/json"},
     }
 
-    from pipeline.gemini import VISION_MODELS
-    models_to_try = list(dict.fromkeys([GEMINI_FLASH, GEMINI_FLASH_BACKUP] + VISION_MODELS))  # V7.2: quota is per MODEL
+    from pipeline.gemini import VISION_MODELS, rotate_models as _rmv
+    models_to_try = [m for m in _rmv([GEMINI_FLASH, GEMINI_FLASH_BACKUP]) if m in VISION_MODELS or m in (GEMINI_FLASH, GEMINI_FLASH_BACKUP)]
 
     resp = None
     last_err = None
@@ -473,8 +487,8 @@ def verify_video_frames(
         "generationConfig": {"temperature": 0.1, "maxOutputTokens": 1024, "responseMimeType": "application/json"},
     }
 
-    from pipeline.gemini import VISION_MODELS
-    models_to_try = list(dict.fromkeys([GEMINI_FLASH, GEMINI_FLASH_BACKUP] + VISION_MODELS))  # V7.2: quota is per MODEL
+    from pipeline.gemini import VISION_MODELS, rotate_models as _rmv
+    models_to_try = [m for m in _rmv([GEMINI_FLASH, GEMINI_FLASH_BACKUP]) if m in VISION_MODELS or m in (GEMINI_FLASH, GEMINI_FLASH_BACKUP)]
 
     resp = None
     last_err = None

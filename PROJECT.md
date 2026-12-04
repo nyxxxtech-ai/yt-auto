@@ -333,3 +333,32 @@ Env switches: `V6_LOOK` (default `1`), `SINGLE_TAKE_TTS`, `HOOK_TOURNAMENT`, `TT
 - `ssh ubuntu@129.154.242.55 'tail -20 /opt/yt-auto-fleet/logs/dispatcher.log'`
 - Latest run log: `ls -t /opt/yt-auto-fleet/logs/*_short.log | head -1`
 - Grep markers: `[Footage] time split`, `re-plan`, `[StoryGate]`, `[StoryFix]`, `[Rehunt]`, `[Judge AI] Score`, `[Ledger]`, `thumbnail probe`.
+
+---
+
+## 13. V10.25 End-to-End Reliability, Reject-Memory & Upload Fixes (2026-12-04)
+
+### Audit Findings (`2026-12-03 19:20 UTC` -> `2026-12-04 14:23 UTC`)
+The fleet WAS enabled (`.v6_verified` active, all 5 YouTube OAuth tokens `ok`) but **6 of 7 completed Dec 4 runs exited `rc=1`** (`ch4 @05:20Z` `5swxkwocRBc` was the only pass at Judge `97/100`):
+1. **Reject memory / `topic_ledger.py` & `run_generate.py` blind spots**: `run_generate.py` marked topics `"feasible"` immediately after `scout()` and never wrote `"infeasible"`, `"judge_fail"`, `"story_fail"`, or `"qc_fail"` when downstream Judge/StoryFix/Surgical/QC rejected the finished video. Dead rendered subjects (`gold bars`, `Microwave Toothpick Plasma`) remained `"feasible"` in `proven_hint()`, steering Phase 1 back to failing subjects; adopted `_alternates` were also not appended to `published_topics.json`.
+2. **StoryGate & `_plain_ok` deadlocks (`phase2_script.py`)**: `_plain_ok` (`<= 5.9` avg letters, `<= 3` words `>= 8` chars) rejected natural technical rewrites across `TableRead`, `StoryGate`, `FactGate`, and `StoryFix` (`ch1` microwave, `ch2` cuttlefish, `ch3` Masada). `_story_gate` also burned attempts on `_hook_rewrite` + `continue` (skipping body-line repair and introducing ungrounded claims) and failed to deterministically catch mid-script `?` lines (`Line 3` upward inflection on `ch1`).
+3. **Generic-subject hijack, `Rehunt` `0/X`, & banned-source recycling (`footage_first.py`, `yt_moments.py`, `vision_match.py`)**: Overly generic subjects (`"water droplets"`) pulled unrelated experiments (`Kelvin Thunderstorm 40kV`); `retarget` ran even at `topic_match=45`; `rehunt()` searched `tg["shows"]` (the rejected clip's description) instead of `tg["line"]`/`broll_query`; `yt_moments.spare_for_segment(..., allow_repeat=True)` recycled Judge-rejected YouTube IDs; `_heuristic_frame_check` rejected sharp shallow-DoF macro stock (`lap=0.81`).
+4. **Judge / Best-of / Long-form / Concurrency (`judge.py`, `run_generate.py`, `gemini.py`)**: `_KeyPool` lacked thread locking so parallel Judge threads hit the same key slot simultaneously on `503`/`429`; `main._best` did not restore `_best_video.mp4` and best `report` before `surgical_repair_and_reverify`; long-form `ThreadPoolExecutor` caused duplicate clip races (`pixel diff 0.1`); `vision_match.py` used a static model list instead of `rotate_models()`.
+5. **Meta IG Upload (`phase12_meta.py`)**: `uguu.se` DNS failed (`NXDOMAIN`) and `tmpfiles.org/dl` redirected to HTML (`2207085`).
+
+### V10.25 Fixes Applied (All 5 Repos)
+| File | V10.25 Fix |
+|---|---|
+| `pipeline/topic_ledger.py` | Failure outcomes supersede prior speculative `"feasible"` entries; added `judge_fail` (21d) & `qc_fail` (3d); added `blocked_subject()` (`>=2` recent footage/judge fails without `"made"` win); `proven_hint()` prioritizes `"made"` and excludes any subject whose latest failure is newer than its latest win; trailing `\n` on writes. |
+| `pipeline/phase1_topics.py` | Filter `_alternates` through `topic_ledger.blocked()`; added `record_published_topic()` called after `scout`/retarget adoption. |
+| `pipeline/phase2_script.py` | Relaxed `_plain_ok()` to exempt domain/topic stems and allow everyday 8–9 letter words while still blocking thesaurus bloat; fixed `_story_gate()` so `_hook_rewrite` runs at most once without starving body-line repair, includes `premise_correction`, validates facts, and deterministically flags mid-script trailing `?` lines; added retry + `?` guard in `repair_story_lines()` (`[StoryFix]`). |
+| `pipeline/footage_first.py` | Anchor generic-only subjects (`subj_st <= _GENERIC_STEMS`) with distinctive topic nouns in `_gather()`; require `RETARGET_MIN_MATCH` (`55`) before accepting retargets; build `rehunt()` queries from `tg["line"]` / `broll_query`, log dropped picks cleanly, `REHUNT_MIN_SCORE=70`. |
+| `pipeline/yt_moments.py` | Persist Judge-rejected IDs via `ban_sources()` so `clip_for_segment()` / `spare_for_segment()` never recycle rejected videos; cache `bars_crop()` once per cut. |
+| `pipeline/judge.py` | `JUDGE_SEG_MIN` (`72`) for per-segment threshold while keeping `Mismatch`/`Slop` strict and overall pass bar `>= 85`. |
+| `pipeline/vision_match.py` | Added 4x4 cell peak-sharpness check to `_heuristic_frame_check` so crisp shallow-DoF macro stock passes; switched model loops to health-sorted `rotate_models()`. |
+| `pipeline/gemini.py` | Added `threading.RLock()` to `_KeyPool` + immediate `_idx` rotation in `get_available_key()` to eliminate multi-thread key collisions. |
+| `pipeline/phase12_meta.py` | Switched `_ig_upload_reel()` to Meta native direct binary upload (`upload_type=resumable` -> `rupload.facebook.com/ig-api-upload/v22.0`), keeping temp-host URL only as fallback (removed dead `uguu.se`). |
+| `run_generate.py` | Record terminal ledger outcomes (`story_fail`, `infeasible`, `judge_fail`, `qc_fail`, `infra`); record adopted alternates in `published_topics.json`; call `yt_moments.ban_sources()` on Judge rejections; sync `main._best` (`_best_video.mp4` + `report`) before `surgical_repair`; default `BROLL_LONG_WORKERS=1` to eliminate long-form duplicate clip races & OOM. |
+
+### Operational Notes (2026-12-04)
+- Remaining external credential issue (non-blocking for YouTube): `THREADS_ACCESS_TOKEN` / `THREADS_USER_ID` returned OAuth `190` on `ch4 @05:20Z` — refresh Meta Threads env credentials separately when updating social tokens.

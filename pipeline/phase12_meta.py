@@ -111,34 +111,14 @@ def _fb_upload_reel(video_path: str, description: str, page_id: str, page_token:
 # ── Instagram Reel Upload ────────────────────────────────────────────────────
 
 def _get_public_video_url(video_path: str) -> str | None:
-    """Upload video to get a temporary public URL for IG API.
+    """Upload video to get a temporary public URL (fallback when direct binary upload isn't available).
     
-    Tries uguu.se first, then falls back to tmpfiles.org and file.io.
+    Tries tmpfiles.org and file.io (uguu.se DNS died 2026-12-04).
     """
     file_size_mb = os.path.getsize(video_path) / (1024 * 1024)
-    
-    # ── Method 1: uguu.se ─────────────────────────────────────────────────────
-    print(f"[Meta/IG] Uploading {file_size_mb:.1f}MB to uguu.se for public URL...")
-    try:
-        with open(video_path, "rb") as f:
-            resp = requests.post(
-                "https://uguu.se/upload",
-                files={"files[]": (os.path.basename(video_path), f, "video/mp4")},
-                timeout=600,
-            )
-        if resp.status_code == 200:
-            data = resp.json()
-            if data.get("success") and data.get("files"):
-                direct_url = data["files"][0].get("url")
-                if direct_url:
-                    print(f"[Meta/IG] uguu.se URL: {direct_url}")
-                    return direct_url
-        print(f"[Meta/IG] uguu.se failed: {resp.status_code} {resp.text[:200]}")
-    except Exception as e:
-        print(f"[Meta/IG] uguu.se error: {e}")
-        
-    # ── Method 2: tmpfiles.org (Fallback) ─────────────────────────────────────
-    print(f"[Meta/IG] Falling back: Uploading {file_size_mb:.1f}MB to tmpfiles.org...")
+
+    # ── Method 1: tmpfiles.org (Fallback) ─────────────────────────────────────
+    print(f"[Meta/IG] Uploading {file_size_mb:.1f}MB to tmpfiles.org...")
     try:
         with open(video_path, "rb") as f:
             resp = requests.post(
@@ -182,39 +162,92 @@ def _get_public_video_url(video_path: str) -> str | None:
     return None
 
 
-def _ig_upload_reel(video_path: str, caption: str, ig_user_id: str, access_token: str) -> str | None:
-    """Upload a video as an Instagram Reel using the Content Publishing API.
-
-    Returns the IG media ID on success, None on failure.
-    """
-    # Get a public URL for the video
-    video_url = _get_public_video_url(video_path)
-    if not video_url:
-        print("[Meta/IG] Could not obtain public video URL. Skipping IG upload.")
-        return None
-
-    # Step 1: Create media container
-    print("[Meta/IG] Creating Reel container...")
-    container_resp = requests.post(
+def _ig_upload_resumable(video_path: str, caption: str, ig_user_id: str, access_token: str) -> str | None:
+    """Create IG Reel container with upload_type=resumable and POST binary directly to rupload.facebook.com."""
+    file_size = os.path.getsize(video_path)
+    print("[Meta/IG] Initializing direct resumable Reel upload session...")
+    init_resp = requests.post(
         f"{GRAPH_API}/{ig_user_id}/media",
         data={
             "media_type": "REELS",
-            "video_url": video_url,
+            "upload_type": "resumable",
             "caption": caption[:2200],
             "share_to_feed": "true",
             "access_token": access_token,
         },
         timeout=60,
     )
-    if container_resp.status_code != 200:
-        print(f"[Meta/IG] Container creation failed: {container_resp.status_code} {container_resp.text[:300]}")
+    if init_resp.status_code != 200:
+        print(f"[Meta/IG] Resumable container init declined ({init_resp.status_code}): {init_resp.text[:250]}")
         return None
+    init_data = init_resp.json()
+    container_id = init_data.get("id")
+    upload_uri = init_data.get("uri") or (f"https://rupload.facebook.com/ig-api-upload/v22.0/{container_id}" if container_id else "")
+    if not container_id or not upload_uri:
+        print(f"[Meta/IG] Missing container/uri in resumable init: {init_data}")
+        return None
+    print(f"[Meta/IG] Uploading {file_size} bytes directly to {upload_uri}...")
+    with open(video_path, "rb") as f:
+        up_resp = requests.post(
+            upload_uri,
+            headers={
+                "Authorization": f"OAuth {access_token}",
+                "offset": "0",
+                "file_size": str(file_size),
+                "Content-Type": "application/octet-stream",
+            },
+            data=f,
+            timeout=600,
+        )
+    if up_resp.status_code != 200:
+        print(f"[Meta/IG] Resumable binary upload failed: {up_resp.status_code} {up_resp.text[:250]}")
+        return None
+    print(f"[Meta/IG] Resumable binary upload complete. container={container_id}")
+    return container_id
 
-    container_id = container_resp.json().get("id")
+
+def _ig_upload_reel(video_path: str, caption: str, ig_user_id: str, access_token: str) -> str | None:
+    """Upload a video as an Instagram Reel using direct resumable upload (preferred) or public URL fallback.
+
+    Returns the IG media ID on success, None on failure.
+    """
+    container_id = None
+    try:
+        container_id = _ig_upload_resumable(video_path, caption, ig_user_id, access_token)
+    except Exception as e:
+        print(f"[Meta/IG] Resumable upload exception: {e}")
+
     if not container_id:
-        print(f"[Meta/IG] No container ID returned: {container_resp.json()}")
-        return None
-    print(f"[Meta/IG] Container created: {container_id}. Waiting for processing...")
+        # Fallback: public URL upload if resumable upload is unavailable for this app/token
+        video_url = _get_public_video_url(video_path)
+        if not video_url:
+            print("[Meta/IG] Could not obtain public video URL. Skipping IG upload.")
+            return None
+
+        # Step 1: Create media container
+        print("[Meta/IG] Creating Reel container via video_url...")
+        container_resp = requests.post(
+            f"{GRAPH_API}/{ig_user_id}/media",
+            data={
+                "media_type": "REELS",
+                "video_url": video_url,
+                "caption": caption[:2200],
+                "share_to_feed": "true",
+                "access_token": access_token,
+            },
+            timeout=60,
+        )
+        if container_resp.status_code != 200:
+            print(f"[Meta/IG] Container creation failed: {container_resp.status_code} {container_resp.text[:300]}")
+            return None
+
+        container_id = container_resp.json().get("id")
+        if not container_id:
+            print(f"[Meta/IG] No container ID returned: {container_resp.json()}")
+            return None
+        print(f"[Meta/IG] Container created: {container_id}. Waiting for processing...")
+    else:
+        print(f"[Meta/IG] Container ready for processing poll: {container_id}...")
 
     # Step 2: Poll until FINISHED (max 10 minutes)
     max_wait = 600

@@ -389,12 +389,17 @@ Each object must have exactly these fields:
             continue
         selected_topic = item
         # V8.7: keep the other vetted finalists; if the storyboard rejects this one, run_generate tries these
-        # (already census-ranked, on-niche, non-duplicate) before the static filmable pool.
+        # (already census-ranked, on-niche, non-duplicate, not blocked by ledger) before the static filmable pool.
+        try:
+            from pipeline import topic_ledger as _tl_alt
+        except Exception:
+            _tl_alt = None
         selected_topic["_alternates"] = [
             dict((k, v) for k, v in it.items() if k != "_alternates") for it in topics_list
             if isinstance(it, dict) and it is not item and it.get("for_format", "both") in (format_type, "both")
             and validate_topic_boundary(it.get("topic", "").strip(), boundary)[0]
-            and not is_duplicate(it.get("topic", "").strip(), published)][:3]
+            and not is_duplicate(it.get("topic", "").strip(), published)
+            and (not _tl_alt or not _tl_alt.blocked(it.get("topic", ""), it.get("subject", "")))][:3]
         break
 
     # Retry loop if all candidate topics were off-niche or duplicates
@@ -451,5 +456,29 @@ Each object must have exactly these fields:
             "fallback_idx": fallback_idx,
             "call_count": call_count
         }, f, indent=2)
+        f.write("\n")
 
     return selected_topic
+
+
+def record_published_topic(topic_title: str) -> None:
+    """Append an adopted alternate/retargeted topic to published_topics.json so future deduplication sees it."""
+    t = str(topic_title or "").strip()
+    if not t:
+        return
+    topic_log_path = "published_topics.json"
+    try:
+        data = json.load(open(topic_log_path, encoding="utf-8")) if os.path.exists(topic_log_path) else {}
+        if not isinstance(data, dict):
+            data = {}
+    except Exception:
+        data = {}
+    topics = list(data.get("topics") or [])
+    if t not in topics[-10:]:
+        topics.append(t)
+        data["topics"] = topics[-TOPIC_LOG_SIZE:]
+        tmp = topic_log_path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2)
+            f.write("\n")
+        os.replace(tmp, topic_log_path)

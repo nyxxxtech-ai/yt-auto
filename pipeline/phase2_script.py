@@ -74,16 +74,32 @@ def _ensure_spine(script: dict, topic: dict, client) -> dict:
     return script
 
 
-def _plain_ok(line: str) -> bool:
-    """V9.33: spoken lines must sound like a person talking. Rewrites drifted into thesaurus prose ("Constant impacts
-    prevent that sluggish crimson pulse ... density remains sufficient", avg word 6.2 letters, 4 long words) while
-    good lines sit at 4.2-4.8. Reject a rewrite that is wordy."""
+def _extra_ok_stems(extra_ok) -> set[str]:
+    if isinstance(extra_ok, dict):
+        extra_ok = " ".join(str(extra_ok.get(k) or "") for k in ("subject", "topic", "plain_title", "_idea_text"))
+    words = re.findall(r"[a-z]{4,}", str(extra_ok or "").lower())
+    out = set()
+    for w in words:
+        out.add(w)
+        out.add(w[:5])
+    return out
+
+
+def _plain_ok(line: str, extra_ok: str | dict = "") -> bool:
+    """V9.33 / V10.25: spoken lines must sound like natural speech while allowing everyday 8-9 letter words
+    ('expanding', 'microwave', 'buildings', 'different') and topic/mechanism words."""
     w = re.findall(r"[A-Za-z']+", line or "")
     if not w:
         return False
-    # V9.43 recalibrated: legit science lines ("an invisible density boundary carries giant internal swells") average
-    # ~5.7 letters with 3 long words and were being cut; the word-salad reference is 6.15 avg / 4 long words.
-    return sum(map(len, w)) / len(w) <= 5.9 and sum(len(x) >= 8 for x in w) <= 3 and len(w) <= 24
+    ok_st = _extra_ok_stems(extra_ok)
+    non_dom = [x for x in w if x.lower() not in ok_st and x.lower()[:5] not in ok_st]
+    chk = non_dom or w
+    return (
+        len(w) <= 25
+        and sum(map(len, w)) / len(w) <= 6.5
+        and sum(map(len, chk)) / len(chk) <= 6.4
+        and sum(len(x) >= 10 for x in chk) <= 2
+    )
 
 
 def _on_story(new: str, old: str, topic: dict) -> bool:
@@ -261,7 +277,7 @@ Return ONLY JSON: {{"title": {{"verdict": "ok", "rewrite": ""}}, "hook_text": {{
                 continue
             rw = str(item.get("rewrite") or "").strip()
             if item.get("verdict") == "fix" and rw and 0 <= i < len(segs) and not (
-                    _plain_ok(rw) and _on_story(rw, str(segs[i].get("narration") or ""), topic)):
+                    _plain_ok(rw, topic) and _on_story(rw, str(segs[i].get("narration") or ""), topic)):
                 print(f"[FactGate] line {i}: rewrite rejected (not plain speech), re-checking next round: \"{rw[:90]}\"")
                 _pending[i] = rw  # V9.49: remembered - a false claim must never survive to QC
                 fixes += 1
@@ -1424,7 +1440,7 @@ Return ONLY JSON: {{"lines": [{{"i": 0, "verdict": "ok", "why": "", "rewrite": "
             continue
         if it.get("verdict") == "fix" and rw and 0 <= i < n:
             old = str(segs[i].get("narration") or "")
-            if abs(len(rw.split()) - len(old.split())) > 4 or not _plain_ok(rw):
+            if abs(len(rw.split()) - len(old.split())) > 4 or not _plain_ok(rw, topic):
                 continue
             if topic and not _on_story(rw, old, topic):
                 print(f"[ShowTell] line {i + 1}: rewrite drops the story; kept: \"{old}\"")
@@ -1506,7 +1522,7 @@ or flow better."""
             rw = str(it.get("rewrite") or "").strip()
             if rw and rw == old.strip():
                 continue
-            if i == 0 and str(it.get("severity") or "").lower() != "unsayable" and _plain_ok(old):
+            if i == 0 and str(it.get("severity") or "").lower() != "unsayable" and _plain_ok(old, topic):
                 # V9.47: the spine check replaced the tournament hook "Twenty million barrels squeeze through one tiny
                 # water path." with the flat spine step "A massive oil tanker carries crude oil across the open sea."
                 print(f"[TableRead] line 1 is the hook; kept (spine steps belong to lines 2..n): \"{old}\"")
@@ -1516,8 +1532,10 @@ or flow better."""
             def _why_bad(x: str) -> str:
                 if not x:
                     return "empty"
-                if not _plain_ok(x):
+                if not _plain_ok(x, topic):
                     return "not plain speech (long/rare words)"
+                if i > 0 and x.rstrip().endswith("?"):
+                    return "middle line ends with a question mark"
                 if not _on_story(x, old, topic):
                     return "drops the topic"
                 if abs(len(x.split()) - len(old.split())) > 4:
@@ -1551,7 +1569,7 @@ or flow better."""
                 segs[i]["narration"] = rw
                 segs[i].pop("tts_text", None)
                 changed += 1
-            elif str(it.get("severity") or "").lower() != "unsayable" and _plain_ok(old):
+            elif str(it.get("severity") or "").lower() != "unsayable" and _plain_ok(old, topic) and not (i > 0 and old.rstrip().endswith("?")):
                 # V9.41: a sayable-but-weak line is never cut (demo 4 lost its ending and fell to 17 s)
                 print(f"[TableRead] line {i + 1} weak ({str(it.get('why', ''))[:80]}); no valid rewrite, original kept")
             else:
@@ -1561,7 +1579,7 @@ or flow better."""
             r = v.get(k) or {}
             rw = str(r.get("rewrite") or "").strip() if isinstance(r, dict) else ""
             if isinstance(r, dict) and r.get("verdict") == "fix" and rw and rw != str(script.get(k) or "").strip() \
-                    and len(rw) <= lim and _plain_ok(rw):
+                    and len(rw) <= lim and _plain_ok(rw, topic):
                 print(f"[TableRead] {k}: \"{script.get(k, '')}\" -> \"{rw}\"")
                 script[k] = rw
                 changed += 1
@@ -1642,7 +1660,7 @@ def _repeat_guarantee(script: dict, topic: dict, client) -> dict:
             except Exception as e:
                 print(f"[RepeatGuard] rewrite failed: {e}")
                 rw = ""
-            if rw and _plain_ok(rw) and _on_story(rw, b, topic) and \
+            if rw and _plain_ok(rw, topic) and _on_story(rw, b, topic) and \
                     not any(_any_repeat(str(segs[k].get("narration", "")), rw) for k in range(len(segs)) if k != j):
                 print(f"[RepeatGuard] line {j + 1} ({g}) -> \"{rw}\"")
                 segs[j]["narration"] = rw
@@ -1695,7 +1713,8 @@ def _story_gate(script: dict, topic: dict, client) -> dict:
         _yn = None
     _best = None
     _forced = None  # V10.15: a version that truly PASSED but was sent to one weak-line repair
-    for att in range(3):
+    _hook_rewrites = 0
+    for att in range(4):
         segs = script.get("segments") or []
         spine = " -> ".join(str(x) for x in (script.get("spine") or [])[:5])
         v = story_audit(str(script.get("title") or ""), str(topic.get("topic") or ""), str(plan.get("subject") or ""),
@@ -1712,27 +1731,40 @@ def _story_gate(script: dict, topic: dict, client) -> dict:
         if not isinstance(v, dict):
             print("[StoryGate] audit unavailable; continuing (the judge still tests the final cut)")
             return script
-        sc, why, bad = int(v.get("story_score") or 0), str(v.get("why") or "")[:200], v.get("bad_lines") or []
+        sc, why, bad = int(v.get("story_score") or 0), str(v.get("why") or "")[:200], list(v.get("bad_lines") or [])
+        # V10.25: catch non-hook lines ending in '?' before render (microwave-plasma run: Line 3 '?' caused final Judge reject)
+        _q_lines = [i + 1 for i in range(1, len(segs)) if str(segs[i].get("narration") or "").rstrip().endswith("?")]
+        if _q_lines:
+            bad = sorted({int(b) for b in bad if str(b).strip().lstrip("-").isdigit()} | set(_q_lines))
+            if sc >= need:
+                sc = need - 1
+            why = f"line(s) {_q_lines} end with a confusing question mark; " + why
         print(f"[StoryGate] test {att + 1}: story {sc}/100 (need {need}) - {why} (weak lines {bad})")
         _sj = str(plan.get("subject") or topic.get("subject") or "")
         try:
             _hk = int(v.get("hook_score")) if v.get("hook_score") is not None else 100
         except (TypeError, ValueError):
             _hk = 100
-        if _hk < int(os.environ.get("HOOK_MIN", "60")) and att < 2 and segs:
+        # V10.25: only short-circuit on hook rewrite ONCE and only when no body lines also need repair; otherwise apply
+        # the hook rewrite AND proceed into body line repair + fact/repeat check in the same pass (fixes ch2/ch3 deadlocks).
+        _body_bad = [b for b in bad if str(b).strip().lstrip("-").isdigit() and int(b) > 1]
+        if _hk < int(os.environ.get("HOOK_MIN", "60")) and _hook_rewrites < 1 and att < 3 and segs:
             _nh = _hook_rewrite(script, topic, client, _sj, why)
             if _nh:
+                _hook_rewrites += 1
                 print(f"[StoryGate] hook {_hk} -> rewritten without the payoff: \"{_nh}\" (was \"{segs[0].get('narration', '')}\")")
                 segs[0]["narration"] = _nh
                 segs[0].pop("tts_text", None)
-                continue  # re-test with the new hook before any other repair
+                script = _final_fact_gate(script, topic, client, max_rounds=1)
+                if not _body_bad:
+                    continue  # only the hook needed work; re-test immediately without touching body lines
         if sc >= need and _sj and _ff and not _subject_named(_sj, " ".join(str(sg.get("narration") or "") for sg in segs)):
             # V10.15 (Pele run 12-03: gate 85, judge 55 'fails to mention the name'): the idea has no name a viewer
             # could repeat or search
             sc, why = need - 1, f"the narration never says '{_sj}' (the viewer cannot name the idea); " + why
             bad = sorted(set(list(bad) + [1]))
             print(f"[StoryGate] subject never named in the narration: '{_sj}' -> repair")
-        if sc >= need and os.environ.get("PRE_STORY_CONFIRM", "1") == "1":
+        if sc >= need and not _q_lines and os.environ.get("PRE_STORY_CONFIRM", "1") == "1":
             # V10.15: the judge re-runs the story test on the final cut, often on ANOTHER model (Pele run: gate passed
             # 85, judge 55 after a ~40 min render). Confirm with the judge's exact test on a different model first.
             cv = story_audit(str(script.get("title") or ""), str(topic.get("topic") or ""), str(plan.get("subject") or ""),
@@ -1771,7 +1803,7 @@ def _story_gate(script: dict, topic: dict, client) -> dict:
             print(f"[StoryGate] repair lowered the score ({_best[0]} -> {sc}); continuing from the best version")
             script["segments"] = _copy.deepcopy(_best[1])
             segs, sc, why, bad = script["segments"], _best[0], _best[2], _best[3]
-        if att == 2:
+        if att == 3:
             break
         rows = []
         for i, sg in enumerate(segs):
@@ -1791,8 +1823,8 @@ def _story_gate(script: dict, topic: dict, client) -> dict:
              "viewer takes away (the 'so that is why...'), never a restatement or scenery. Keep the true facts and "
              "numbers; invent nothing. " + _PLAIN_RULE
              + f" A line whose shot only shows scenery/props and cannot carry a story step may be DROPPED: put null in its"
-             f" place (a tight story beats a long list; keep at least 4 lines, never drop line 0)."
-             + ' Return ONLY JSON: {"lines": ["...", null, "..."]}')
+             + " place (a tight story beats a long list; keep at least 4 lines, never drop line 0). "
+             + "All lines after line 0 must be complete declarative statements ending with '.', NEVER '?'. Return ONLY JSON: {\"lines\": [\"...\", null, \"...\"]}")
         out = _gen_json_retry(client, p, grounding=False, temperature=0.4)
         new = out.get("lines") if isinstance(out, dict) else None
         if not (isinstance(new, list) and len(new) == len(segs)):
@@ -1806,7 +1838,8 @@ def _story_gate(script: dict, topic: dict, client) -> dict:
             if rw is None:
                 continue
             rw, old = str(rw or "").strip(), str(segs[i].get("narration") or "")
-            _r = ("same" if (not rw or rw == old) else "not plain" if not _plain_ok(rw)
+            _r = ("same" if (not rw or rw == old) else "question" if (i > 0 and rw.endswith("?"))
+                  else "not plain" if not _plain_ok(rw, topic)
                   else "off story" if not _on_story(rw, old, topic) else "")
             if _r:
                 _why_rej[_r] = _why_rej.get(_r, 0) + 1
@@ -1915,7 +1948,34 @@ def repair_story_lines(script: dict, topic: dict, flags: list, judge_why: str) -
         if i not in bad:
             continue
         rw, old = str(rw or "").strip(), str(tsegs[i].get("narration") or "")
-        if not rw or rw == old or not _plain_ok(rw) or not _on_story(rw, old, topic) or (i == 0 and _yn and _yn.search(rw)):
+
+        def _sf_err(cand: str) -> str:
+            if not cand or cand == old:
+                return "empty or unchanged"
+            if i == 0 and _yn and _yn.search(cand):
+                return "yes/no question hook"
+            if i > 0 and cand.endswith("?"):
+                return "ends with '?' (must be a clear statement)"
+            if not _plain_ok(cand, topic):
+                return "not plain speech (too long or complex)"
+            if not _on_story(cand, old, topic):
+                return "drifts off topic"
+            return ""
+
+        _err = _sf_err(rw)
+        if _err:
+            _rp = (f"{_spine_block(script)}SCRIPT:\n" + "\n".join(rows)
+                   + f"\nRewrite ONLY line {i} to fix: \"{judge_why[:160]}\". Last attempt failed ({_err}). "
+                   + ("Must be a statement ending with '.', NOT a question. " if i > 0 else "")
+                   + f"{_PLAIN_RULE} Keep it on-topic in ~{len(old.split())} words. Return ONLY JSON: {{\"line\": \"...\"}}")
+            try:
+                _o2 = _gen_json_retry(client, _rp, grounding=False, temperature=0.3)
+                _rw2 = str((_o2 or {}).get("line") or "").strip() if isinstance(_o2, dict) else ""
+                if _rw2 and not _sf_err(_rw2):
+                    rw, _err = _rw2, ""
+            except Exception:
+                pass
+        if _err:
             continue
         tsegs[i]["narration"] = rw
         tsegs[i].pop("tts_text", None)
@@ -1965,11 +2025,15 @@ def _hook_rewrite(script: dict, topic: dict, client, subject: str, why: str) -> 
         return ""
     n0 = len(str(segs[0].get("narration") or "").split())
     spoil = _spoiler_words(script, subject)
-    p = (f"{_spine_block(script)}TOPIC: {topic.get('topic', '')}\nCURRENT HOOK (line 0, spoken in the first 2 s): "
+    corr = str(script.get("premise_correction") or "").strip()
+    corr_line = f"VERIFIED FACT CORRECTION (NEVER contradict this, e.g. colorblind != blind): {corr}\n" if corr else ""
+    p = (f"{_spine_block(script)}TOPIC: {topic.get('topic', '')}\nSUBJECT: {subject or topic.get('subject', '')}\n{corr_line}"
+         f"CURRENT HOOK (line 0, spoken in the first 2 s): "
          f"\"{segs[0].get('narration', '')}\"\nNEXT LINE: \"{segs[1].get('narration', '') if len(segs) > 1 else ''}\"\n"
-         f"A reviewer said: \"{why[:200]}\".\nWrite 3 alternative hooks, each {max(6, n0 - 2)}-{n0 + 3} words: a "
+         f"A reviewer said: \"{why[:200]}\".\nWrite 3 alternative hooks, each {max(6, min(10, n0 - 1))}-{min(12, n0 + 2)} words: a "
          "surprising TRUE claim or impossible-looking fact about what the first shot shows, that makes the viewer "
-         "NEED the answer the rest of the video gives - a contrast, a stake, a number. It must NOT give the answer or "
+         "NEED the answer the rest of the video gives - a contrast, a stake, a number. Name the real subject in words 1-4; "
+         "be 100% factually accurate (never invent traits like calling a colorblind animal 'blind'). It must NOT give the answer or "
          f"name the mechanism{(' (do not say: ' + ', '.join(sorted(spoil)[:8]) + ')') if spoil else ''}. Never a "
          "yes/no question, no hype words. It must still lead naturally into the next line. " + _PLAIN_RULE
          + ' Return ONLY JSON: {"hooks": ["...", "...", "..."]}')
@@ -1982,7 +2046,7 @@ def _hook_rewrite(script: dict, topic: dict, client, subject: str, why: str) -> 
     from pipeline.precision_broll import _stems
     for h in hooks if isinstance(hooks, list) else []:
         h = str(h or "").strip()
-        if not h or (_yn and _yn.search(h)) or not _plain_ok(h):
+        if not h or (_yn and _yn.search(h)) or not _plain_ok(h, topic) or len(h.split()) > 13:
             continue
         hit = _stems(h) & spoil
         if hit and (len(hit) >= 2 or max(spoil, key=len) in hit):

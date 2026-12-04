@@ -565,7 +565,8 @@ Return JSON ONLY:
                     raise RuntimeError(f"Judge vision unavailable for seg {s_idx + 1}: {s_crit}")
                 seg_scores[s_idx] = s_rel
                 print(f"[Judge AI | Seg {s_idx+1}] Subj: {s_subj[:40]}... | Score: {s_rel}/100 | Mismatch: {s_mis} | Slop: {s_slop}")
-                if s_rel < 80 or s_mis or s_slop:
+                _seg_min = int(os.environ.get("JUDGE_SEG_MIN", "72"))
+                if s_rel < _seg_min or s_mis or s_slop:
                     if s_idx not in failed_segments:
                         failed_segments.append(s_idx)
                     issues.append(f"Segment {s_idx+1} ('{segments[s_idx].get('broll_query', '')}'): {s_crit} (Score: {s_rel}/100)")

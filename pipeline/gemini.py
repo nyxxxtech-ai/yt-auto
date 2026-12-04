@@ -1,5 +1,6 @@
 import os
 import base64
+import threading
 import time
 import wave
 import urllib.parse
@@ -112,6 +113,7 @@ class _KeyPool:
         self._statuses = ["active"] * len(keys)  # "active", "daily_exhausted", "disabled"
         self._model_cooldowns: dict[tuple[str, int], float] = {}
         self._idx = 0
+        self._lock = threading.RLock()
         self._load_state()
 
     def _load_state(self):
@@ -165,81 +167,89 @@ class _KeyPool:
                 print(f"Warning: Failed to load key pool state: {e}")
 
     def _save_state(self):
-        import json
-        now = time.time()
-        state: dict = {}
-        for idx in range(len(self._keys)):
-            state[str(idx)] = {
-                "cooldown_until": self._cooldowns[idx],
-                "failures": self._failures[idx],
-                "status": self._statuses[idx]
+        with self._lock:
+            import json
+            now = time.time()
+            state: dict = {}
+            for idx in range(len(self._keys)):
+                state[str(idx)] = {
+                    "cooldown_until": self._cooldowns[idx],
+                    "failures": self._failures[idx],
+                    "status": self._statuses[idx]
+                }
+            active_mc = {
+                f"{m}||{i}": cd
+                for (m, i), cd in self._model_cooldowns.items()
+                if cd > now
             }
-        active_mc = {
-            f"{m}||{i}": cd
-            for (m, i), cd in self._model_cooldowns.items()
-            if cd > now
-        }
-        if active_mc:
-            state["_model_cooldowns"] = active_mc
-        active_ol = {m: cd for m, cd in _MODEL_OVERLOAD.items() if cd > now}
-        if active_ol:
-            state["_model_overload"] = active_ol
-        try:
-            import tempfile as _tf
-            state_dir = os.path.dirname(os.path.abspath(STATE_FILE)) or "."
-            with _tf.NamedTemporaryFile("w", dir=state_dir, prefix=".gstate_", suffix=".tmp", delete=False) as tf:
-                json.dump(state, tf, indent=2)
-                tmp_path = tf.name
-            os.replace(tmp_path, STATE_FILE)
-        except Exception as e:
-            print(f"Warning: Failed to save key pool state: {e}")
+            if active_mc:
+                state["_model_cooldowns"] = active_mc
+            active_ol = {m: cd for m, cd in _MODEL_OVERLOAD.items() if cd > now}
+            if active_ol:
+                state["_model_overload"] = active_ol
+            try:
+                import tempfile as _tf
+                state_dir = os.path.dirname(os.path.abspath(STATE_FILE)) or "."
+                with _tf.NamedTemporaryFile("w", dir=state_dir, prefix=".gstate_", suffix=".tmp", delete=False) as tf:
+                    json.dump(state, tf, indent=2)
+                    tmp_path = tf.name
+                os.replace(tmp_path, STATE_FILE)
+            except Exception as e:
+                print(f"Warning: Failed to save key pool state: {e}")
 
     def get_available_key(self, model: str = "", quick: bool = False) -> str | None:
-        now = time.time()
-        for i in range(len(self._keys)):
-            candidate_idx = (self._idx + i) % len(self._keys)
-            if (
-                self._statuses[candidate_idx] != "disabled"
-                and now >= self._cooldowns[candidate_idx]
-                and (not model or now >= self._model_cooldowns.get((model, candidate_idx), 0.0))
-            ):
-                self._idx = candidate_idx
-                return self._keys[candidate_idx]
+        wait_sleep = 0.0
+        chosen = None
+        with self._lock:
+            now = time.time()
+            for i in range(len(self._keys)):
+                candidate_idx = (self._idx + i) % len(self._keys)
+                if (
+                    self._statuses[candidate_idx] != "disabled"
+                    and now >= self._cooldowns[candidate_idx]
+                    and (not model or now >= self._model_cooldowns.get((model, candidate_idx), 0.0))
+                ):
+                    # V10.25: advance _idx immediately so parallel workers fan out across distinct keys
+                    self._idx = (candidate_idx + 1) % len(self._keys)
+                    return self._keys[candidate_idx]
 
-        # All eligible keys are on cooldown; wait once only for transient RPM cooldowns (never daily/404s)
-        best_idx = None
-        best_cd = float("inf")
-        for i in range(len(self._keys)):
-            candidate_idx = (self._idx + i) % len(self._keys)
-            if self._statuses[candidate_idx] == "disabled":
-                continue
-            if model and now < self._model_cooldowns.get((model, candidate_idx), 0.0):
-                continue
-            if self._statuses[candidate_idx] == "daily_exhausted" and now < self._cooldowns[candidate_idx]:
-                continue
-            if self._cooldowns[candidate_idx] < best_cd:
-                best_cd = self._cooldowns[candidate_idx]
-                best_idx = candidate_idx
+            # All eligible keys are on cooldown; wait once only for transient RPM cooldowns (never daily/404s)
+            best_idx = None
+            best_cd = float("inf")
+            for i in range(len(self._keys)):
+                candidate_idx = (self._idx + i) % len(self._keys)
+                if self._statuses[candidate_idx] == "disabled":
+                    continue
+                if model and now < self._model_cooldowns.get((model, candidate_idx), 0.0):
+                    continue
+                if self._statuses[candidate_idx] == "daily_exhausted" and now < self._cooldowns[candidate_idx]:
+                    continue
+                if self._cooldowns[candidate_idx] < best_cd:
+                    best_cd = self._cooldowns[candidate_idx]
+                    best_idx = candidate_idx
 
-        if best_idx is None:
-            return None
+            if best_idx is None:
+                return None
 
-        wait_s = max(0.0, best_cd - now)
-        if quick and wait_s > 2.0:
-            return None
-        if wait_s > 0.0:
-            time.sleep(min(wait_s, 10.0))
-        self._cooldowns[best_idx] = 0.0
-        self._idx = best_idx
-        return self._keys[best_idx]
+            wait_s = max(0.0, best_cd - now)
+            if quick and wait_s > 2.0:
+                return None
+            wait_sleep = min(wait_s, 10.0) if wait_s > 0.0 else 0.0
+            self._cooldowns[best_idx] = 0.0
+            self._idx = (best_idx + 1) % len(self._keys)
+            chosen = self._keys[best_idx]
+        if wait_sleep > 0.0:
+            time.sleep(wait_sleep)
+        return chosen
 
     def mark_model_unavailable(self, key: str, model: str, seconds: float = 3600.0):
-        if key not in self._keys or not model:
-            return
-        idx = self._keys.index(key)
-        self._model_cooldowns[(model, idx)] = time.time() + seconds
-        self._idx = (idx + 1) % len(self._keys)
-        self._save_state()
+        with self._lock:
+            if key not in self._keys or not model:
+                return
+            idx = self._keys.index(key)
+            self._model_cooldowns[(model, idx)] = time.time() + seconds
+            self._idx = (idx + 1) % len(self._keys)
+            self._save_state()
 
     def mark_failed(
         self,
@@ -249,49 +259,51 @@ class _KeyPool:
         model: str = "",
         per_model_daily: bool = False,
     ):
-        if key not in self._keys:
-            return
-        idx = self._keys.index(key)
+        with self._lock:
+            if key not in self._keys:
+                return
+            idx = self._keys.index(key)
 
-        now = time.time()
-        if status_code in (400, 403):
-            self._failures[idx] = max(4, self._failures[idx] + 1)
-            self._statuses[idx] = "disabled"
-            cooldown_duration = float(os.environ.get("GEMINI_KEY_BLOCK_S", "86400"))  # V9.19: 24 h, re-tried after
-            self._cooldowns[idx] = now + cooldown_duration
-        elif per_model_daily and model:
-            reset_time = _get_next_daily_reset_time()
-            self._model_cooldowns[(model, idx)] = reset_time
-            self._statuses[idx] = "active"
-            cooldown_duration = max(60.0, reset_time - now)
-        elif not transient:
-            self._failures[idx] += 1
-            self._statuses[idx] = "daily_exhausted"
-            reset_time = _get_next_daily_reset_time()
-            cooldown_duration = max(60.0, reset_time - now)
-            self._cooldowns[idx] = reset_time
-        else:
-            self._failures[idx] += 1
-            self._statuses[idx] = "active"
-            cooldown_duration = 15.0 if status_code == 429 else 5.0
-            self._cooldowns[idx] = now + cooldown_duration
+            now = time.time()
+            if status_code in (400, 403):
+                self._failures[idx] = max(4, self._failures[idx] + 1)
+                self._statuses[idx] = "disabled"
+                cooldown_duration = float(os.environ.get("GEMINI_KEY_BLOCK_S", "86400"))  # V9.19: 24 h, re-tried after
+                self._cooldowns[idx] = now + cooldown_duration
+            elif per_model_daily and model:
+                reset_time = _get_next_daily_reset_time()
+                self._model_cooldowns[(model, idx)] = reset_time
+                self._statuses[idx] = "active"
+                cooldown_duration = max(60.0, reset_time - now)
+            elif not transient:
+                self._failures[idx] += 1
+                self._statuses[idx] = "daily_exhausted"
+                reset_time = _get_next_daily_reset_time()
+                cooldown_duration = max(60.0, reset_time - now)
+                self._cooldowns[idx] = reset_time
+            else:
+                self._failures[idx] += 1
+                self._statuses[idx] = "active"
+                cooldown_duration = 15.0 if status_code == 429 else 5.0
+                self._cooldowns[idx] = now + cooldown_duration
 
-        slot = idx + 1
-        label = f"per_model:{model}" if (per_model_daily and model) else self._statuses[idx]
-        print(f"[KeyPool] Key slot {slot}/{len(self._keys)} marked cooldown (status {status_code}, status_label={label}, wait={cooldown_duration:.0f}s)")
-        self._idx = (idx + 1) % len(self._keys)
-        self._save_state()
+            slot = idx + 1
+            label = f"per_model:{model}" if (per_model_daily and model) else self._statuses[idx]
+            print(f"[KeyPool] Key slot {slot}/{len(self._keys)} marked cooldown (status {status_code}, status_label={label}, wait={cooldown_duration:.0f}s)")
+            self._idx = (idx + 1) % len(self._keys)
+            self._save_state()
 
     def mark_success(self, key: str):
-        if key not in self._keys:
-            return
-        idx = self._keys.index(key)
-        # Success should clear failures only if the key is not permanently disabled
-        if self._statuses[idx] != "disabled":
-            self._statuses[idx] = "active"
-            if self._failures[idx] != 0:
-                self._failures[idx] = 0
-                self._save_state()
+        with self._lock:
+            if key not in self._keys:
+                return
+            idx = self._keys.index(key)
+            # Success should clear failures only if the key is not permanently disabled
+            if self._statuses[idx] != "disabled":
+                self._statuses[idx] = "active"
+                if self._failures[idx] != 0:
+                    self._failures[idx] = 0
+                    self._save_state()
 
     def __len__(self) -> int:
         return len(self._keys)
