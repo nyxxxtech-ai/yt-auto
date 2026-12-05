@@ -154,47 +154,27 @@ def _apply_donor_frame_fallback(
     if search_pool:
         try:
             from pipeline.phase4_broll import (
-                _wikipedia_hd_image, _wikimedia_image, _openverse_image, _pexels_photo, _pixabay_photo,
-                _validate_and_normalize_image, _verify_image_file_with_vision, _save_broll_source_meta,
+                _wikipedia_hd_image, _save_broll_source_meta, fetch_best_open_image_batch,
             )
             from pipeline.editorial_overlays import render_archival_print_lift
-            import requests as _req
-            orient = "portrait" if w < h else "landscape"
-            for q_try in search_pool[:4]:
+            for q_try in search_pool[:3]:
                 if frame_extracted:
                     break
-                print(f"  [Surgical Fallback] Searching institutional & stock photo archives for '{q_try}'...")
-                if _wikipedia_hd_image(q_try, donor_frame, topic=topic, narration=seg_narr):
+                print(f"  [Surgical Fallback] Batch web photo scan for '{q_try}'...")
+                if _wikipedia_hd_image(q_try, donor_frame, used_urls=used_urls, topic=topic, narration=seg_narr):
                     if os.path.exists(donor_frame) and os.path.getsize(donor_frame) > 10_000:
                         print(f"  [Surgical Fallback] Acquired verified Wikipedia archival image for segment {seg_idx}!")
                         _save_broll_source_meta(seg_idx, "WIKIPEDIA // ARCHIVAL PHOTO", q_try)
                         frame_extracted = True
                         break
-                for src_lbl, src_fn in (
-                    ("PEXELS // DOCUMENTARY PHOTO", lambda q: _pexels_photo(q, orientation=orient, used_urls=used_urls)),
-                    ("PIXABAY // DOCUMENTARY PHOTO", lambda q: _pixabay_photo(q, used_urls=used_urls)),
-                    ("OPENVERSE // ARCHIVAL PHOTO", _openverse_image),
-                    ("WIKIMEDIA // ARCHIVAL PHOTO", _wikimedia_image),
-                ):
-                    cand_u = src_fn(q_try)
-                    if cand_u and str(cand_u).startswith("http") and (used_urls is None or cand_u not in used_urls):
-                        r_s = _req.get(cand_u, timeout=15, headers={"User-Agent": "yt-auto-fleet/2.0"})
-                        if r_s.status_code == 200 and len(r_s.content) > 10_000:
-                            with open(donor_frame, "wb") as df:
-                                df.write(r_s.content)
-                            if _validate_and_normalize_image(donor_frame):
-                                is_ok_v, v_msg = _verify_image_file_with_vision(donor_frame, narration=seg_narr, query=q_try, topic=topic)
-                                if not is_ok_v:
-                                    print(f"  [Surgical Fallback] Rejected mismatched photo ({src_lbl}): {v_msg}")
-                                    try: os.remove(donor_frame)
-                                    except Exception: pass
-                                    continue
-                                if used_urls is not None:
-                                    used_urls.add(cand_u)
-                                _save_broll_source_meta(seg_idx, src_lbl, cand_u)
-                                print(f"  [Surgical Fallback] Acquired verified photo ({src_lbl}) for segment {seg_idx}!")
-                                frame_extracted = True
-                                break
+                batch_win = fetch_best_open_image_batch(
+                    query=q_try, img_path=donor_frame, segment_index=seg_idx,
+                    narration=seg_narr, topic=topic, channel=channel,
+                    format_type="short" if w < h else "long", used_urls=used_urls, min_score=68,
+                )
+                if batch_win and os.path.exists(donor_frame) and os.path.getsize(donor_frame) > 10_000:
+                    frame_extracted = True
+                    break
             # Generate crisp 2.5D print-lift Shot B companion from the verified photo
             if frame_extracted and os.path.exists(donor_frame) and os.environ.get("ALLOW_PRINT_LIFT", "0") == "1":
                 try:

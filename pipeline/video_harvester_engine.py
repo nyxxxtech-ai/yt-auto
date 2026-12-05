@@ -77,69 +77,36 @@ class MultiPlatformVideoHarvester:
         except Exception:
             return {}
 
-    # 1. Wikimedia Commons Keyless Video Harvester (Direct 1080p/4K Master Streams)
+    # 1. Wikimedia Commons Keyless Video Harvester (delegated to open_sources so CC0/PD/CC-BY + proper UA apply)
     def search_wikimedia_videos(self, query: str, limit: int = 6) -> List[HarvesterCandidate]:
         candidates = []
         try:
-            clean_q = re.sub(r'[^a-zA-Z0-9\s]', '', query).strip()
-            words = [w for w in clean_q.split() if len(w) > 2][:3]
-            search_terms = []
-            if len(words) >= 2:
-                search_terms.append(f'"{words[0]} {words[1]}"')
-            if words:
-                search_terms.append(" ".join(words))
-
-            url = "https://commons.wikimedia.org/w/api.php"
-            headers = {"User-Agent": "yt-auto-fleet/2.0 (educational-video-harvester; mailto:contact@gurination.com)"}
-            seen = set()
-
-            for st in search_terms:
-                if len(candidates) >= limit:
-                    break
-                params = {
-                    "action": "query",
-                    "generator": "search",
-                    "gsrsearch": f"{st} filetype:video",
-                    "gsrnamespace": "6",
-                    "gsrlimit": str(limit * 2),
-                    "prop": "imageinfo",
-                    "iiprop": "url|mime|size",
-                    "iiurlwidth": "640",
-                    "format": "json"
-                }
-                req = urllib.request.Request(f"{url}?{urllib.parse.urlencode(params)}", headers=headers)
-                with urllib.request.urlopen(req, timeout=8) as resp:
-                    data = json.loads(resp.read().decode("utf-8", errors="ignore"))
-
-                pages = data.get("query", {}).get("pages", {})
-                for pid, pdata in pages.items():
-                    title = pdata.get("title", "").replace("File:", "")
-                    iinfo = pdata.get("imageinfo", [{}])[0]
-                    v_url = iinfo.get("url")
-                    t_url = iinfo.get("thumburl") or v_url
-                    if v_url and v_url not in seen:
-                        seen.add(v_url)
-                        candidates.append(
-                            HarvesterCandidate(
-                                id=f"wiki_{pid}",
-                                title=title,
-                                description=f"Authentic Wikimedia Commons documentary video: {title}",
-                                channel_name="Wikimedia Commons",
-                                url=v_url,
-                                stream_url=v_url,
-                                platform="wikimedia",
-                                duration=15.0,
-                                thumbnail_url=t_url or "",
-                                tags=[st.replace('"', '')],
-                                score=55.0,
-                                authority_tier=1
-                            )
-                        )
-                        if len(candidates) >= limit:
-                            break
+            from pipeline import open_sources as osrc
+            clean_q = re.sub(r"[^a-zA-Z0-9\s]", "", query).strip()
+            for c in osrc.commons_videos(clean_q, [clean_q], n=limit):
+                v_url = c.get("url") or c.get("video_url")
+                if not v_url:
+                    continue
+                pfs = [pu for _, pu in (c.get("preview_frames") or []) if pu]
+                candidates.append(
+                    HarvesterCandidate(
+                        id=str(c.get("id") or f"wm_{abs(hash(v_url))}"),
+                        title=str(c.get("title") or clean_q),
+                        description=f"Authentic Wikimedia Commons documentary video ({c.get('license', '')}): {c.get('title', '')}",
+                        channel_name=str(c.get("author") or "Wikimedia Commons"),
+                        url=str(c.get("page_url") or v_url),
+                        stream_url=v_url,
+                        platform="wikimedia",
+                        duration=float(c.get("duration") or 15.0),
+                        thumbnail_url=(pfs[0] if pfs else c.get("thumb_url") or ""),
+                        tags=c.get("tags") or [],
+                        score=55.0,
+                        authority_tier=1,
+                    )
+                )
         except Exception:
             pass
-        return candidates
+        return candidates[:limit]
 
     # 2. YouTube Search & Direct Stream Metadata
     def search_youtube(self, query: str, limit: int = 6) -> List[HarvesterCandidate]:

@@ -190,7 +190,11 @@ def _wikipedia_hd_image(query: str, img_path: str, used_urls: set[str] | None = 
                 search_terms.append(" ".join(topic_words[:2]))
         search_terms = list(dict.fromkeys(t for t in search_terms if t))
 
-        headers = {"User-Agent": "yt-auto-fleet/2.0 (educational-video-pipeline; mailto:contact@gurination.com)"}
+        try:
+            from pipeline.open_sources import UA as _OSRC_UA
+        except Exception:
+            _OSRC_UA = "yt-auto-bot/2.0 (https://github.com/nyxxxtech-ai/yt-auto)"
+        headers = {"User-Agent": _OSRC_UA}
 
         IRRELEVANT_PATTERNS = [
             "headquarters", "corporate_office", "office_building", "campus", "exterior",
@@ -599,44 +603,29 @@ def _coverr_candidates(query: str, orientation: str = "landscape", n: int = 4) -
     if not COVERR_API_KEY:
         return []
     try:
-        clean_q = _sanitize_broll_query(query)
-        headers = {"Authorization": f"Bearer {COVERR_API_KEY}"} if not COVERR_API_KEY.startswith("Bearer") else {"Authorization": COVERR_API_KEY}
-        headers["User-Agent"] = "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"
-        r = requests.get(
-            "https://api.coverr.co/videos",
-            headers=headers,
-            params={
-                "query": clean_q,
-                "page": 0,
-                "size": min(40, max(n * 4, 15)),
-                "urls": "true",
-                "sort": "popular"
-            },
-            timeout=25,
-        )
-        r.raise_for_status()
-        hits = r.json().get("hits", [])
-        candidates = []
-        for item in hits:
-            thumb = item.get("thumbnail")
-            video_url, width, height = _extract_coverr_stream(item)
-            if thumb and video_url:
-                is_vertical = item.get("is_vertical", False)
-                candidates.append({
-                    "video_url": video_url,
-                    "thumb_url": thumb,
-                    "is_vertical": is_vertical,
-                    "source": "Coverr",
-                    "title": item.get("title", query),
-                    "tags": item.get("tags", []),
-                    "width": width,
-                    "height": height,
-                    "duration": float(item.get("duration", 0.0))
-                })
-
+        from pipeline import open_sources as _osrc
+        raw_cands = _osrc.coverr_videos(_sanitize_broll_query(query) or query, n=max(n, 4))
         is_port = (orientation == "portrait")
-        candidates.sort(key=lambda x: (x["is_vertical"] == is_port, x["width"]), reverse=True)
-        return candidates[:n]
+        out = []
+        for c in raw_cands:
+            u = c.get("url") or c.get("video_url")
+            th = c.get("thumb_url")
+            w = int(c.get("width") or 1920)
+            h = int(c.get("height") or 1080)
+            if u and th:
+                out.append({
+                    "video_url": u,
+                    "thumb_url": th,
+                    "is_vertical": h > w,
+                    "source": "Coverr",
+                    "title": c.get("title", query),
+                    "tags": c.get("tags", []),
+                    "width": w,
+                    "height": h,
+                    "duration": float(c.get("duration") or 0.0),
+                })
+        out.sort(key=lambda x: (x["is_vertical"] == is_port, x["width"]), reverse=True)
+        return out[:n]
     except Exception as e:
         print(f"[B-roll] Coverr candidates search failed for '{query}': {e}")
         return []
@@ -802,7 +791,10 @@ def _nasa_video_candidate(query: str, topic: str = "", channel: str = "") -> dic
     return cands[0] if cands else None
 
 
-WIKIMEDIA_USER_AGENT = "yt-auto-bot/2.0 (https://github.com/mahesajeth-wq/yt-auto; contact@mahesajeth.com)"
+try:
+    from pipeline.open_sources import UA as WIKIMEDIA_USER_AGENT
+except Exception:
+    WIKIMEDIA_USER_AGENT = "yt-auto-bot/2.0 (https://github.com/nyxxxtech-ai/yt-auto)"
 
 
 def _wikimedia_candidates(query: str, n: int = 5) -> list[dict]:
@@ -812,69 +804,33 @@ def _wikimedia_candidates(query: str, n: int = 5) -> list[dict]:
     clean_q = _sanitize_broll_query(query)[:80]
     if not clean_q:
         return []
-    words = [w for w in re.sub(r'[^a-zA-Z0-9\s]', '', clean_q).split() if len(w) > 2][:3]
-    search_terms = []
-    if len(words) >= 2:
-        search_terms.append(f'"{words[0]} {words[1]}"')
-    if words:
-        search_terms.append(" ".join(words))
-
-    candidates = []
-    seen = set()
-    url = "https://commons.wikimedia.org/w/api.php"
-    headers = {"User-Agent": WIKIMEDIA_USER_AGENT or "yt-auto-fleet/2.0 (educational-video-harvester)"}
-    is_bio_q = any(k in clean_q.lower() for k in ("cell", "dna", "virus", "bacteria", "immune", "tissue", "shrimp", "biology", "embryo", "microbe"))
-
-    for st in search_terms:
-        if len(candidates) >= n or time.monotonic() < _WIKIMEDIA_COOLDOWN_UNTIL:
-            break
-        try:
-            params = {
-                "action": "query",
-                "generator": "search",
-                "gsrsearch": f"{st} filetype:video",
-                "gsrnamespace": "6",
-                "gsrlimit": str(max(15, n * 4)),
-                "prop": "imageinfo",
-                "iiprop": "url|mime|size|dimensions",
-                "iiurlwidth": "640",
-                "format": "json",
-            }
-            r = requests.get(url, params=params, headers=headers, timeout=10)
-            if r.status_code == 429:
-                _WIKIMEDIA_COOLDOWN_UNTIL = time.monotonic() + 180.0
-                print("[B-roll] Wikimedia API 429 rate-limited; cooling down Wikimedia video search for 180s.")
-                break
-            if r.status_code == 200:
-                pages = r.json().get("query", {}).get("pages", {})
-                for pid, pdata in pages.items():
-                    title = pdata.get("title", "").replace("File:", "")
-                    t_low = title.lower()
-                    if not is_bio_q and any(bp in t_low for bp in _BIO_SUPPLEMENTARY_BAN):
-                        continue
-                    ii = pdata.get("imageinfo", [{}])[0]
-                    v_url = ii.get("url")
-                    t_url = ii.get("thumburl") or v_url
-                    w_res = int(ii.get("width") or 0)
-                    h_res = int(ii.get("height") or 0)
-                    # Filter out sub-320p or zero-dimension uploads
-                    if w_res > 0 and h_res > 0 and max(w_res, h_res) < 320:
-                        continue
-                    if v_url and v_url not in seen:
-                        seen.add(v_url)
-                        candidates.append({
-                            "video_url": v_url,
-                            "thumb_url": t_url,
-                            "source": "Wikimedia",
-                            "title": title,
-                            "width": max(w_res, h_res),
-                            "height": min(w_res, h_res),
-                        })
-                        if len(candidates) >= n:
-                            break
-        except Exception as e:
-            print(f"[B-roll] Wikimedia candidate search failed for '{st}': {e}")
-    return candidates
+    try:
+        from pipeline import open_sources as _osrc
+        raw_cands = _osrc.commons_videos(clean_q, [clean_q], n=n)
+        out = []
+        for c in raw_cands:
+            v_url = c.get("url") or c.get("video_url")
+            pfs = [pu for _, pu in (c.get("preview_frames") or []) if pu]
+            t_url = c.get("thumb_url") or (pfs[0] if pfs else v_url)
+            if v_url:
+                out.append({
+                    "video_url": v_url,
+                    "thumb_url": t_url,
+                    "preview_pics": pfs,
+                    "source": "Wikimedia",
+                    "title": c.get("title", clean_q),
+                    "tags": c.get("tags") or [],
+                    "width": int(c.get("width") or 1280),
+                    "height": int(c.get("height") or 720),
+                    "duration": float(c.get("duration") or 0.0),
+                    "page_url": c.get("page_url") or "",
+                    "license": c.get("license") or "",
+                })
+        return out[:n]
+    except Exception as e:
+        _WIKIMEDIA_COOLDOWN_UNTIL = time.monotonic() + 90.0
+        print(f"[B-roll] Wikimedia candidate search failed for '{clean_q}': {e}")
+        return []
 
 
 def _pexels_photo(query: str, orientation: str = "portrait", used_urls: set[str] | None = None) -> str | None:
@@ -1237,18 +1193,19 @@ def _openverse_image(query: str, orientation: str = "portrait", used_urls: set[s
         print(f"[B-roll] Openverse image search failed for '{clean_q}': {e}")
     return None
 
-_ARCHIVE_UNAVAILABLE = False
+_ARCHIVE_COOLDOWN_UNTIL = 0.0
+
 
 def _archive_candidates(query: str, n: int = 3) -> list[dict]:
-    global _ARCHIVE_UNAVAILABLE
-    if _ARCHIVE_UNAVAILABLE:
+    global _ARCHIVE_COOLDOWN_UNTIL
+    if time.monotonic() < _ARCHIVE_COOLDOWN_UNTIL:
         return []
 
     import urllib.parse
     clean_q = _sanitize_broll_query(query)[:60]
     if not clean_q:
         return []
-    headers = {"User-Agent": "yt-auto/2.0 (educational-video-pipeline; contact@gurination.com)"}
+    headers = {"User-Agent": WIKIMEDIA_USER_AGENT}
     candidates = []
 
     try:
@@ -1261,11 +1218,11 @@ def _archive_candidates(query: str, n: int = 3) -> list[dict]:
                 "output": "json"
             },
             headers=headers,
-            timeout=5
+            timeout=10
         )
         if r.status_code in (502, 503, 504):
-            _ARCHIVE_UNAVAILABLE = True
-            print(f"[B-roll] Internet Archive 503/502 unavailable. Tripping circuit breaker for run.")
+            _ARCHIVE_COOLDOWN_UNTIL = time.monotonic() + 90.0
+            print(f"[B-roll] Internet Archive 503/502 unavailable; cooling down 90s.")
             return []
         r.raise_for_status()
         docs = r.json().get("response", {}).get("docs", [])
@@ -1282,13 +1239,13 @@ def _archive_candidates(query: str, n: int = 3) -> list[dict]:
                         "output": "json"
                     },
                     headers=headers,
-                    timeout=5
+                    timeout=10
                 )
                 if r_short.status_code == 200:
                     docs = r_short.json().get("response", {}).get("docs", [])
     except (requests.exceptions.Timeout, requests.exceptions.ConnectionError):
-        _ARCHIVE_UNAVAILABLE = True
-        print(f"[B-roll] Internet Archive timed out. Tripping circuit breaker for run.")
+        _ARCHIVE_COOLDOWN_UNTIL = time.monotonic() + 90.0
+        print(f"[B-roll] Internet Archive timed out; cooling down 90s.")
         return []
     except Exception as e:
         print(f"[B-roll] Archive search failed for '{clean_q}': {e}")
@@ -1626,6 +1583,14 @@ def _youtube_candidates(query: str, n: int = 5, topic: str = "", narration: str 
             }
         }
     }
+    try:
+        import socket as _sock
+        with _sock.socket(_sock.AF_INET, _sock.SOCK_STREAM) as _s:
+            _s.settimeout(0.3)
+            if _s.connect_ex(("127.0.0.1", 40000)) == 0:
+                ydl_opts['proxy'] = os.environ.get("WARP_SOCKS_PROXY", "socks5h://127.0.0.1:40000")
+    except Exception:
+        pass
     
     for sq in search_queries:
         if len(candidates) >= n:
@@ -3299,6 +3264,142 @@ def fetch_broll(query: str, format_type: str, segment_index: int, duration: floa
         gc.collect()
 
 
+def fetch_best_open_image_batch(
+    query: str,
+    img_path: str,
+    segment_index: int = 0,
+    narration: str = "",
+    topic: str = "",
+    channel: str = "general",
+    format_type: str = "short",
+    used_urls: set[str] | None = None,
+    min_score: int = 68,
+) -> dict | None:
+    """V11.5 parallel multi-source open image acquisition + CLIP shortlist + single-batch Gemini Vision.
+
+    Replaces slow 1-by-1 image guessing across Wikimedia Bitmaps, Openverse, iNaturalist, Pexels & Pixabay Photos.
+    Downloads up to 12 thumbs in parallel, shortlists top 6 via local MobileCLIP, scores once via Vision,
+    validates dimensions + visual dedup, and writes full CC attribution sidecar before returning winning dict.
+    """
+    from pipeline import open_sources as _osrc
+    from pipeline import visual_dedup as _vd
+    from pipeline.vision_match import vision_rank_broll_detailed
+    from PIL import Image
+    import io
+
+    orientation = "portrait" if format_type == "short" else "landscape"
+    ex_urls = set(used_urls or ()) | set(_REJECTED_WIKI_IMAGE_URLS)
+    cands = _osrc.search_open_images(
+        query=query, subject=topic, niche=channel, n_per=4, exclude_urls=ex_urls, orientation=orientation
+    )
+    if not cands:
+        return None
+    print(f"[OpenImg] Segment {segment_index}: gathered {len(cands)} photo candidate(s) across "
+          f"{sorted({c.get('source', '?') for c in cands})}")
+
+    def _grab_thumb(item):
+        idx, c = item
+        tu = c.get("thumb_url") or c.get("url") or ""
+        try:
+            r = requests.get(tu, headers={"User-Agent": WIKIMEDIA_USER_AGENT}, timeout=8)
+            if r.status_code != 200 or len(r.content) < 2500:
+                return (idx, None)
+            im = Image.open(io.BytesIO(r.content)).convert("RGB")
+            im.thumbnail((420, 420))
+            buf = io.BytesIO()
+            im.save(buf, "JPEG", quality=85)
+            return (idx, buf.getvalue())
+        except Exception:
+            return (idx, None)
+
+    valid_cands, thumbs = [], []
+    with ThreadPoolExecutor(max_workers=4) as ex:
+        for idx, tb in sorted(ex.map(_grab_thumb, list(enumerate(cands[:14]))), key=lambda x: x[0]):
+            if tb:
+                valid_cands.append(cands[idx])
+                thumbs.append(tb)
+    if not valid_cands:
+        return None
+
+    if len(valid_cands) > 6:
+        try:
+            from pipeline import clip_rank
+            hints = [h for h in (narration[:180], query, topic) if h]
+            sim = clip_rank.similarity(thumbs, hints)
+            if sim is not None:
+                cs = sim.max(axis=1)
+                top_idx = sorted(range(len(valid_cands)), key=lambda i: -float(cs[i]))[:6]
+                valid_cands = [valid_cands[i] for i in top_idx]
+                thumbs = [thumbs[i] for i in top_idx]
+        except Exception:
+            valid_cands, thumbs = valid_cands[:6], thumbs[:6]
+        finally:
+            try:
+                from pipeline import clip_rank
+                clip_rank.release()
+            except Exception:
+                pass
+
+    best_idx, match_found, scores = vision_rank_broll_detailed(
+        thumbs, narration or query, query, topic=topic
+    )
+    scored = []
+    for i, c in enumerate(valid_cands):
+        sc = int(scores[i]) if i < len(scores or []) else 0
+        if match_found and i == best_idx and sc < min_score:
+            sc = min_score
+        c["_vscore"] = sc
+        scored.append((sc, c))
+    scored.sort(key=lambda x: -x[0])
+    print(f"[OpenImg] Segment {segment_index}: batch scores = "
+          + ", ".join(f"{c.get('source')}:{sc}" for sc, c in scored[:6]))
+
+    for sc, chosen in scored:
+        if sc < min_score:
+            break
+        u = chosen.get("url") or ""
+        try:
+            r_hi = requests.get(u, headers={"User-Agent": WIKIMEDIA_USER_AGENT}, timeout=15)
+            if r_hi.status_code != 200 or len(r_hi.content) <= 10_000:
+                continue
+            with open(img_path, "wb") as f_out:
+                f_out.write(r_hi.content)
+            if not _validate_and_normalize_image(img_path):
+                _REJECTED_WIKI_IMAGE_URLS.add(u)
+                continue
+            is_dup, dup_i, dup_d = _vd.is_visual_duplicate(img_path, segment_index)
+            if is_dup:
+                print(f"[OpenImg] Segment {segment_index}: rejected visual duplicate of Seg {dup_i + 1} (diff={dup_d:.1f})")
+                try:
+                    os.remove(img_path)
+                except OSError:
+                    pass
+                continue
+            if used_urls is not None:
+                used_urls.add(u)
+            _save_broll_source_meta(segment_index, f"{str(chosen.get('source', 'ARCHIVE')).upper()} // PHOTO", u)
+            try:
+                with open(f"output/broll_{segment_index}_credit.json", "w") as cf:
+                    json.dump({
+                        "source": chosen.get("source", ""),
+                        "uploader_name": chosen.get("author") or chosen.get("source", ""),
+                        "video_url": chosen.get("page_url") or u,
+                        "title": chosen.get("title") or query,
+                        "license": chosen.get("license") or "",
+                        "license_url": chosen.get("license_url") or "",
+                    }, cf)
+                with open(f"output/broll_{segment_index}_winner.json", "w") as wf:
+                    json.dump({"matched_query": chosen.get("title") or query, "source": chosen.get("source", ""),
+                               "vscore": sc}, wf)
+            except Exception:
+                pass
+            print(f"[OpenImg] Segment {segment_index}: secured {chosen.get('source')} photo '{str(chosen.get('title'))[:45]}' vscore={sc}")
+            return chosen
+        except Exception:
+            continue
+    return None
+
+
 def _fetch_broll_core(query: str, format_type: str, segment_index: int, duration: float = 6.0, narration: str = "", alt_queries: list[str] | None = None, used_urls: set[str] | None = None, channel: str = "general", topic: str = "") -> str:
     orientation = "portrait" if format_type == "short" else "landscape"
     out_path    = f"output/broll_{segment_index}.mp4"
@@ -3553,10 +3654,16 @@ def _fetch_broll_core(query: str, format_type: str, segment_index: int, duration
         print(f"[B-roll] media policy note: {_lp_err}")
     if _YOUTUBE_DL_DISABLED and "youtube" in sources:
         sources = [s for s in sources if s != "youtube"]
+    # Round-robin fast HTTP API sources before yt-dlp so Pexels/Pixabay/Coverr/Wikimedia/DVIDS never starve behind slow subprocesses
+    fast_sources = [s for s in sources if s != "youtube"]
+    slow_sources = [s for s in sources if s == "youtube"]
     tasks = []
-    for source in sources:
-        for q in (queries_to_try[:3] if source == "youtube" else queries_to_try[:5]):
-            tasks.append((source, q))
+    for qi in range(min(5, len(queries_to_try))):
+        for source in fast_sources:
+            tasks.append((source, queries_to_try[qi]))
+    for qi in range(min(3, len(queries_to_try))):
+        for source in slow_sources:
+            tasks.append((source, queries_to_try[qi]))
 
     seen_gathering = set()
     source_counts = {src: 0 for src in sources}
@@ -3566,9 +3673,10 @@ def _fetch_broll_core(query: str, format_type: str, segment_index: int, duration
     remaining_budget = max(15.0, deadline - time.monotonic())
     timeout = max(12, min(35, int(remaining_budget * 0.45)))
 
-    print(f"[B-roll] Segment {segment_index}: starting parallel candidate gathering with timeout={timeout}s for sources: {sources}...")
+    gather_workers = max(4, min(6, len(tasks))) if tasks else 1
+    print(f"[B-roll] Segment {segment_index}: starting parallel candidate gathering ({len(tasks)} tasks, workers={gather_workers}, timeout={timeout}s) for sources: {sources}...")
 
-    executor = ThreadPoolExecutor(max_workers=min(int(os.environ.get("BROLL_GATHER_WORKERS", "4")), len(tasks)))
+    executor = ThreadPoolExecutor(max_workers=gather_workers)
     try:
         future_to_info = {}
         for source, q in tasks:
@@ -4338,7 +4446,27 @@ def _fetch_broll_core(query: str, format_type: str, segment_index: int, duration
             except Exception: pass
         return out_path
 
-    # Additional Verified Photo Archives (Wikimedia Commons, Wikipedia, Openverse CC, Pexels Photos, Pixabay Photos, Smithsonian)
+    # Fast multi-source batch open image search (Wikimedia Bitmaps + Openverse + iNaturalist + Pexels/Pixabay Photos + CLIP + 1 Vision batch)
+    batch_win = fetch_best_open_image_batch(
+        query=sanitized_q or query or topic,
+        img_path=img_path,
+        segment_index=segment_index,
+        narration=narration,
+        topic=topic,
+        channel=channel,
+        format_type=format_type,
+        used_urls=used_urls,
+        min_score=68,
+    )
+    if batch_win:
+        _image_to_ken_burns_video(img_path, out_path, w, h, duration, niche=channel, caption="")
+        _maybe_extract_shot_b(segment_index, img_path, w, h, duration, channel, budget_fn=budget_exceeded, used_urls=used_urls, alt_queries=alt_queries, topic=topic)
+        if os.path.exists(stale_credit_f):
+            try: os.remove(stale_credit_f)
+            except Exception: pass
+        return out_path
+
+    # Additional Verified Photo Archives (single fallback if batch missed)
     img_sources = []
     queries_for_images = [q_c for q_c in [sanitized_q, clean_fallback, query] + list(alt_queries or [])[:2] if q_c]
     if topic:
@@ -4364,7 +4492,7 @@ def _fetch_broll_core(query: str, format_type: str, segment_index: int, duration
             candidate_img = img_fn(q)
         if candidate_img and candidate_img not in _REJECTED_WIKI_IMAGE_URLS and (used_urls is None or candidate_img not in used_urls):
             try:
-                r = requests.get(candidate_img, timeout=15, headers={"User-Agent": "yt-auto-bot/2.0 (https://github.com/mahesajeth-wq/yt-auto; contact@mahesajeth.com)"})
+                r = requests.get(candidate_img, timeout=15, headers={"User-Agent": WIKIMEDIA_USER_AGENT})
                 if r.status_code == 200 and len(r.content) > 10_000:
                     with open(img_path, "wb") as f:
                         f.write(r.content)
@@ -4457,7 +4585,7 @@ def _fetch_broll_core(query: str, format_type: str, segment_index: int, duration
             extra_wiki = _wikimedia_image(" ".join(clean_topic_words), used_urls=used_urls)
             if extra_wiki:
                 try:
-                    r = requests.get(extra_wiki, timeout=20, headers={"User-Agent": "yt-auto-fleet/2.0"})
+                    r = requests.get(extra_wiki, timeout=20, headers={"User-Agent": WIKIMEDIA_USER_AGENT})
                     if r.status_code == 200 and len(r.content) > 10_000:
                         with open(img_path, "wb") as f: f.write(r.content)
                         if _validate_and_normalize_image(img_path):

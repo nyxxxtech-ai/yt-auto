@@ -90,9 +90,9 @@ def licence_ok(lic: str, url: str = "") -> tuple[bool, str, str]:
         return True, "CC0", _LIC_URL["CC0"]
     if re.search(r"public ?domain|publicdomain/mark|\bpd\b|\bpd-|\bpdm\b", s):
         return True, "Public domain", _LIC_URL["Public domain"]
-    m = re.search(r"cc[- ]?by[- ]?(\d(?:\.\d)?)|licenses/by/(\d(?:\.\d)?)", s)
+    m = re.search(r"\bcc[- ]?by(?:[- ]?(\d(?:\.\d)?))?\b|licenses/by/(\d(?:\.\d)?)", s)
     if m:
-        v = m.group(1) or m.group(2)
+        v = m.group(1) or m.group(2) or "4.0"
         v = v if "." in v else v + ".0"
         return True, f"CC BY {v}", f"https://creativecommons.org/licenses/by/{v}/"
     return False, "", ""
@@ -290,7 +290,7 @@ _BAD_CAT = re.compile(r"animation|computer[- ]generated|cgi|simulation|render|ai
                       r"screenshot|video game|lecture|interview|talking head|slideshow", re.I)
 
 
-_COMMONS_OFF = {"until": 0.0}
+_COMMONS_OFF = {"until": 0.0, "errs": 0}
 
 
 def _commons_search(sr: str, limit: int) -> list[int]:
@@ -298,9 +298,12 @@ def _commons_search(sr: str, limit: int) -> list[int]:
         return []
     js = _get_json(_COMMONS, {"action": "query", "format": "json", "list": "search", "srnamespace": 6,
                               "srlimit": limit, "srsearch": sr, "srprop": ""})
-    if js is None:  # throttled twice: stop hammering Commons for 10 min (anonymous clients get the strictest limits)
-        _COMMONS_OFF["until"] = time.monotonic() + 600
+    if js is None:  # throttled repeatedly: brief backoff (90s after 2 errors), never 10 min process-wide blackout
+        _COMMONS_OFF["errs"] = _COMMONS_OFF.get("errs", 0) + 1
+        if _COMMONS_OFF["errs"] >= 2:
+            _COMMONS_OFF["until"] = time.monotonic() + 90
         return []
+    _COMMONS_OFF["errs"] = 0
     return [s["pageid"] for s in ((js or {}).get("query") or {}).get("search", [])]
 
 
@@ -308,18 +311,20 @@ def commons_videos(subject: str, queries: list[str] | None = None, n: int = 8, l
     lad = ladder or query_ladder(subject)
     base = "filetype:video fileh:>719"
     srs = [f'{base} deepcat:"{c}"' for c in lad["commons_cats"][:2]]
-    for q in list(dict.fromkeys(list(queries or []) + lad["archive"]))[:3]:
+    for q in list(dict.fromkeys(list(queries or []) + lad["archive"]))[:2]:
         q = q.replace('"', " ").strip()
         if q:
             srs += [f'{base} {_LIC_STMT} "{q}"', f'{base} "{q}"']
     ids: list[int] = []
-    for sr in srs:
-        if len(ids) >= n * 3:
+    need_ids = max(8, n * 2)
+    for idx_sr, sr in enumerate(srs[:5]):
+        if len(ids) >= need_ids or time.monotonic() < _COMMONS_OFF["until"]:
             break
-        for pid in _commons_search(sr, 15):
+        for pid in _commons_search(sr, 12):
             if pid not in ids:
                 ids.append(pid)
-        time.sleep(1.0)  # polite: CirrusSearch throttles anonymous bursts (HTTP 429)
+        if idx_sr + 1 < len(srs[:5]) and len(ids) < need_ids:
+            time.sleep(0.15)  # brief courtesy spacing without burning 8-15s per query batch
     out = []
     for i in range(0, len(ids), 40):
         js = _get_json(_COMMONS, {"action": "query", "format": "json", "pageids": "|".join(map(str, ids[i:i + 40])),
@@ -415,37 +420,98 @@ _DVIDS_NOTICE = "The appearance of U.S. Department of War (DoW) visual informati
 
 
 def dvids_videos(q: str, n: int = 4) -> list[dict]:
-    key = os.environ.get("DVIDS_API_KEY", "")
-    if not key:
-        return []
-    js = _get_json("https://api.dvidshub.net/search", {"api_key": key, "q": q, "type": "video", "hd": 1,
-                                                       "max_results": max(10, n * 3), "sort": "score",
-                                                       "from_duration": 10, "to_duration": 1200})
+    key = os.environ.get("DVIDS_API_KEY", "").strip()
     out = []
-    for r in (js or {}).get("results") or []:
-        if len(out) >= n:
-            break
-        title = str(r.get("title") or "")
-        cred = r.get("credit")
-        cred_s = ", ".join(c.get("name", "") for c in cred) if isinstance(cred, list) else str(cred or "")
-        if CGI.search(title) or not r.get("id") or re.match(r"\s*courtesy", cred_s, re.I):
-            continue  # 'Courtesy ...' = third-party material DoW merely hosts: not reliably PD
-        a = (_get_json("https://api.dvidshub.net/asset", {"api_key": key, "id": r["id"], "thumb_width": 480}) or {}).get("results") or {}
-        files = [f for f in a.get("files") or [] if str(f.get("src", "")).endswith(".mp4")
-                 and 720 <= int(f.get("height") or 0) <= 1080 and int(f.get("size") or 0) <= MAX_BYTES]
-        if not files:
-            continue
-        f = max(files, key=lambda x: int(x.get("height") or 0))
-        thumb = (a.get("thumbnail") or {}).get("url") if isinstance(a.get("thumbnail"), dict) else a.get("thumbnail")
-        cc = a.get("closed_caption_urls") or {}
-        out.append(_cand(id=f"dvids_{str(r['id']).split(':')[-1]}", source="DVIDS", title=title,
-                         author=(cred_s or a.get("unit_name") or "DVIDS")[:60], license="Public domain",
-                         license_url="https://www.dvidshub.net/about/copyright", page_url=str(a.get("url") or r.get("url") or ""),
-                         url=f["src"], width=int(f.get("width") or 0), height=int(f.get("height") or 0),
-                         duration=float(a.get("duration") or r.get("duration") or 0), bytes=int(f.get("size") or 0),
-                         preview_frames=[(None, u) for u in [thumb, a.get("image")] if u],
-                         captions_url=(cc.get("webvtt") if isinstance(cc, dict) else "") or "",
-                         tags=[str(a.get("keywords") or "")[:200], _clean(a.get("description"), 300)], notice=_DVIDS_NOTICE))
+    if key:
+        js = _get_json("https://api.dvidshub.net/search", {"api_key": key, "q": q, "type": "video", "hd": 1,
+                                                           "max_results": max(10, n * 3), "sort": "score",
+                                                           "from_duration": 10, "to_duration": 1200})
+        for r in (js or {}).get("results") or []:
+            if len(out) >= n:
+                break
+            title = str(r.get("title") or "")
+            cred = r.get("credit")
+            cred_s = ", ".join(c.get("name", "") for c in cred) if isinstance(cred, list) else str(cred or "")
+            if CGI.search(title) or not r.get("id") or re.match(r"\s*courtesy", cred_s, re.I):
+                continue  # 'Courtesy ...' = third-party material DoW merely hosts: not reliably PD
+            a = (_get_json("https://api.dvidshub.net/asset", {"api_key": key, "id": r["id"], "thumb_width": 480}) or {}).get("results") or {}
+            files = [f for f in a.get("files") or [] if str(f.get("src", "")).endswith(".mp4")
+                     and 720 <= int(f.get("height") or 0) <= 1080 and int(f.get("size") or 0) <= MAX_BYTES]
+            if not files:
+                continue
+            f = max(files, key=lambda x: int(x.get("height") or 0))
+            thumb = (a.get("thumbnail") or {}).get("url") if isinstance(a.get("thumbnail"), dict) else a.get("thumbnail")
+            cc = a.get("closed_caption_urls") or {}
+            out.append(_cand(id=f"dvids_{str(r['id']).split(':')[-1]}", source="DVIDS", title=title,
+                             author=(cred_s or a.get("unit_name") or "DVIDS")[:60], license="Public domain",
+                             license_url="https://www.dvidshub.net/about/copyright", page_url=str(a.get("url") or r.get("url") or ""),
+                             url=f["src"], width=int(f.get("width") or 0), height=int(f.get("height") or 0),
+                             duration=float(a.get("duration") or r.get("duration") or 0), bytes=int(f.get("size") or 0),
+                             preview_frames=[(None, u) for u in [thumb, a.get("image")] if u],
+                             captions_url=(cc.get("webvtt") if isinstance(cc, dict) else "") or "",
+                             tags=[str(a.get("keywords") or "")[:200], _clean(a.get("description"), 300)], notice=_DVIDS_NOTICE))
+        return out
+
+    # Zero-key RSS fallback (verified live HTTP 200 on Oracle VM even without DVIDS_API_KEY)
+    clean_q = _clean_stock_query(q) or _clean(q, 60)
+    if not clean_q:
+        return []
+    try:
+        import xml.etree.ElementTree as ET
+        r = _S.get("https://www.dvidshub.net/rss/search",
+                   params={"q": clean_q, "filter[type]": "video"},
+                   headers={"User-Agent": "Mozilla/5.0"}, timeout=10)
+        if r.status_code != 200:
+            return []
+        root = ET.fromstring(r.content)
+        rss_jobs = []
+        for item in root.findall(".//item")[: n * 2]:
+            title = _clean(item.findtext("title") or "", 140)
+            link = str(item.findtext("link") or "")
+            if CGI.search(title):
+                continue
+            thumb = ""
+            for elem in item.iter():
+                if "thumbnail" in elem.tag and "url" in elem.attrib:
+                    thumb = elem.attrib["url"]
+                    break
+            vid_id = None
+            if thumb:
+                m_t = re.search(r"video/\d+/(\d+)/", thumb)
+                if m_t:
+                    vid_id = m_t.group(1)
+            if not vid_id and link:
+                m_l = re.search(r"video/(\d+)", link)
+                if m_l:
+                    vid_id = m_l.group(1)
+            if vid_id and thumb:
+                rss_jobs.append((vid_id, title, f"https://www.dvidshub.net/video/{vid_id}", thumb))
+
+        def _res_mp4(item_t):
+            vid_id, title, page_url, thumb = item_t
+            try:
+                rp = _S.get(page_url, headers={"User-Agent": "Mozilla/5.0"}, timeout=8)
+                if rp.status_code == 200:
+                    mp4s = re.findall(r'https?://[^\s"\'<>]+\.mp4[^\s"\'<>]*', rp.text)
+                    if mp4s:
+                        return _cand(id=f"dvids_{vid_id}", source="DVIDS", title=title, author="DVIDS",
+                                     license="Public domain", license_url="https://www.dvidshub.net/about/copyright",
+                                     page_url=page_url, url=mp4s[0].replace("http://", "https://"),
+                                     width=1280, height=720, preview_frames=[(None, thumb)],
+                                     notice=_DVIDS_NOTICE)
+            except Exception:
+                pass
+            return None
+
+        if rss_jobs:
+            with ThreadPoolExecutor(max_workers=3) as ex:
+                for cand in ex.map(_res_mp4, rss_jobs[: n * 2]):
+                    if cand:
+                        out.append(cand)
+                        if len(out) >= n:
+                            break
+    except Exception:
+        return []
     return out
 
 
@@ -521,96 +587,248 @@ def djangoplicity_videos(q: str, site: str = "ESO", n: int = 3) -> list[dict]:
     return out
 
 
+_STOCK_FLUFF = {
+    "4k", "1080p", "720p", "hd", "uhd", "footage", "real", "authentic", "cinematic", "documentary",
+    "b-roll", "broll", "video", "clip", "clips", "macro", "closeup", "close", "up", "slow",
+    "motion", "slowmotion", "shot", "view", "scene", "research", "experiment", "the", "and", "with",
+}
+
+
+def _clean_stock_query(q: str) -> str:
+    words = [w for w in re.sub(r"[^a-zA-Z0-9\s-]", " ", str(q or "")).split()
+             if len(w) > 2 and w.lower() not in _STOCK_FLUFF]
+    return " ".join(words[:5])
+
+
+def _stock_anchor_fallback(q: str) -> str:
+    words = [w for w in re.sub(r"[^a-zA-Z0-9\s-]", " ", str(q or "")).split()
+             if len(w) > 2 and w.lower() not in _STOCK_FLUFF]
+    if len(words) <= 2:
+        return " ".join(words)
+    return " ".join(words[:2])
+
+
+_ARCHIVE_OFF = {"until": 0.0, "errs": 0}
+_ARCHIVE_FICTION_RE = re.compile(r"\b(feature film|trailer|episode|season|drama|comedy|soap opera|music video)\b", re.I)
+
+
+def archive_videos(q: str, n: int = 4) -> list[dict]:
+    """V11.5 Internet Archive public-domain/open movies with soft cooldown circuit breaker."""
+    if time.monotonic() < _ARCHIVE_OFF["until"]:
+        return []
+    clean_q = _clean_stock_query(q) or _clean(q, 60)
+    if not clean_q:
+        return []
+    words = [w.lower() for w in clean_q.split() if len(w) > 2]
+    queries = [clean_q]
+    if len(words) > 2:
+        queries.append(" ".join(words[:2]))
+    docs = []
+    for sq in queries:
+        js = _get_json(
+            "https://archive.org/advancedsearch.php",
+            {"q": f"({sq}) AND mediatype:(movies)", "fl[]": ["identifier", "title", "creator", "licenseurl"],
+             "rows": str(max(6, n * 3)), "output": "json"},
+            timeout=10,
+        )
+        if js is None:
+            _ARCHIVE_OFF["errs"] = _ARCHIVE_OFF.get("errs", 0) + 1
+            if _ARCHIVE_OFF["errs"] >= 2:
+                _ARCHIVE_OFF["until"] = time.monotonic() + 90
+            return []
+        _ARCHIVE_OFF["errs"] = 0
+        docs = (js.get("response") or {}).get("docs") or []
+        if docs:
+            break
+    out = []
+    for doc in docs:
+        if len(out) >= n:
+            break
+        ident = str(doc.get("identifier") or "")
+        title = _clean(doc.get("title") or ident, 140)
+        if not ident or CGI.search(title) or _ARCHIVE_FICTION_RE.search(title):
+            continue
+        tl = f"{title} {ident}".lower()
+        if words and not any(w in tl for w in words):
+            continue
+        meta = _get_json(f"https://archive.org/metadata/{urllib.parse.quote(ident)}", timeout=10) or {}
+        files = meta.get("files") or []
+        picked = None
+        for f in files:
+            name = str(f.get("name") or "")
+            fsize = int(f.get("size") or 0)
+            if name.lower().endswith((".mp4", ".webm")) and 500_000 <= fsize <= MAX_BYTES:
+                picked = (name, fsize, int(float(f.get("width") or 0)), int(float(f.get("height") or 0)), float(f.get("length") or 0))
+                break
+        if not picked:
+            continue
+        lic_u = str(doc.get("licenseurl") or ((meta.get("metadata") or {}).get("licenseurl") or ""))
+        ok, lic, lic_url = licence_ok("", lic_u) if lic_u else (True, "Public domain", _LIC_URL["Public domain"])
+        if lic_u and not ok:
+            continue
+        vurl = f"https://archive.org/download/{ident}/{urllib.parse.quote(picked[0])}"
+        thumb = f"https://archive.org/services/img/{ident}"
+        out.append(_cand(
+            id=f"ia_{ident[:55]}", source="Archive", title=title,
+            author=_clean(doc.get("creator") or "Internet Archive", 60),
+            license=lic or "Public domain", license_url=lic_url or "https://archive.org/",
+            page_url=f"https://archive.org/details/{ident}", url=vurl,
+            width=picked[2] or 1280, height=picked[3] or 720, duration=picked[4],
+            bytes=picked[1], preview_frames=[(None, thumb)],
+        ))
+    return out
+
+
 # ── combined search (both engines) ───────────────────────────────────────────
 
 def pexels_videos(q: str, n: int = 6) -> list[dict]:
     """V9.7 Pexels (Pexels License: free commercial use + modification, no attribution required). Single-shot,
     text-free 1080p-4K clips: exactly the clean shot units the storyboard keeps failing to find in YouTube CC.
-    Picks the rendition with short side ~1080 (never 4K: 1/8 OCPU decode)."""
-    key = os.environ.get("PEXELS_API_KEY", "")
+    Picks the rendition with short side ~1080 (never 4K: 1/8 OCPU decode), with relaxed core query & 720p tier."""
+    key = os.environ.get("PEXELS_API_KEY", "").strip()
     if not key or not q:
         return []
-    try:
-        r = _S.get("https://api.pexels.com/videos/search", headers={"Authorization": key},
-                   params={"query": q, "per_page": max(10, n * 2), "size": "medium"}, timeout=20)
-        vids = r.json().get("videos", []) if r.status_code == 200 else []
-    except Exception:
-        return []
-    out = []
+    clean_q = _clean_stock_query(q) or _clean(q, 70)
+    fallback_q = _stock_anchor_fallback(q)
+    queries = list(dict.fromkeys([x for x in (clean_q, fallback_q) if x]))
+    vids = []
+    seen_ids = set()
+    for sq in queries:
+        try:
+            r = _S.get("https://api.pexels.com/videos/search", headers={"Authorization": key},
+                       params={"query": sq, "per_page": max(10, n * 2), "size": "medium"}, timeout=15)
+            rows = r.json().get("videos", []) if r.status_code == 200 else []
+            for v in rows:
+                vid = v.get("id")
+                if vid not in seen_ids:
+                    seen_ids.add(vid)
+                    vids.append(v)
+            if len(vids) >= max(4, n):
+                break
+        except Exception:
+            continue
+    out_hd, out_720 = [], []
     for v in vids:
         files = [f for f in v.get("video_files") or [] if f.get("link") and f.get("width") and f.get("height")
                  and "mp4" in str(f.get("file_type", "mp4"))]
-        ok = [f for f in files if 1000 <= min(f["width"], f["height"]) <= 1440]
-        if not ok or not (6 <= float(v.get("duration") or 0) <= 90):
+        if not (4 <= float(v.get("duration") or 0) <= 120):
             continue
-        f = min(ok, key=lambda f: abs(min(f["width"], f["height"]) - 1080))
+        ok_hd = [f for f in files if 1000 <= min(f["width"], f["height"]) <= 1440]
+        ok_720 = [f for f in files if 700 <= min(f["width"], f["height"]) < 1000 and max(f["width"], f["height"]) <= 2560]
+        pick_pool, target_list = (ok_hd, out_hd) if ok_hd else ((ok_720, out_720) if ok_720 else ([], None))
+        if not pick_pool or target_list is None:
+            continue
+        f = min(pick_pool, key=lambda f: abs(min(f["width"], f["height"]) - 1080))
         page = str(v.get("url") or "")
         title = re.sub(r"-\d+/?$", "", page.rstrip("/").split("/")[-1]).replace("-", " ")
         pics = [(None, p_.get("picture")) for p_ in (v.get("video_pictures") or []) if p_.get("picture")]
-        out.append(_cand(id=f"px_{v.get('id')}", source="Pexels", title=title or q,
-                         author=str((v.get("user") or {}).get("name") or "Pexels"), license="Pexels License",
-                         license_url="https://www.pexels.com/license/", page_url=page, url=f["link"],
-                         width=int(f["width"]), height=int(f["height"]), duration=float(v.get("duration") or 0),
-                         preview_frames=pics[::max(1, len(pics) // 5)][:5],
-                         tags=[str(t.get("name") if isinstance(t, dict) else t) for t in (v.get("tags") or [])]))
-        if len(out) >= n:
+        target_list.append(_cand(id=f"px_{v.get('id')}", source="Pexels", title=title or clean_q,
+                                 author=str((v.get("user") or {}).get("name") or "Pexels"), license="Pexels License",
+                                 license_url="https://www.pexels.com/license/", page_url=page, url=f["link"],
+                                 width=int(f["width"]), height=int(f["height"]), duration=float(v.get("duration") or 0),
+                                 preview_frames=pics[::max(1, len(pics) // 5)][:5],
+                                 tags=[str(t.get("name") if isinstance(t, dict) else t) for t in (v.get("tags") or [])]))
+        if len(out_hd) >= n:
             break
-    return out
+    return (out_hd + out_720)[:n]
 
 
 def pixabay_videos(q: str, n: int = 4) -> list[dict]:
     """V9.7 Pixabay (Pixabay Content License: free commercial use + modification, no attribution required)."""
-    key = os.environ.get("PIXABAY_API_KEY", "")
+    key = os.environ.get("PIXABAY_API_KEY", "").strip()
     if not key or not q:
         return []
-    try:
-        r = _S.get("https://pixabay.com/api/videos/", params={"key": key, "q": q[:90], "per_page": max(10, n * 3), "video_type": "film",
-                                                               "safesearch": "true", "order": "popular"}, timeout=20)
-        hits = r.json().get("hits", []) if r.status_code == 200 else []
-    except Exception:
-        return []
-    out = []
+    clean_q = _clean_stock_query(q) or _clean(q, 80)
+    fallback_q = _stock_anchor_fallback(q)
+    queries = list(dict.fromkeys([x for x in (clean_q, fallback_q) if x]))
+    hits = []
+    seen_ids = set()
+    for sq in queries:
+        try:
+            r = _S.get("https://pixabay.com/api/videos/",
+                       params={"key": key, "q": sq[:90], "per_page": max(10, n * 3), "video_type": "film",
+                               "safesearch": "true", "order": "popular"}, timeout=15)
+            rows = r.json().get("hits", []) if r.status_code == 200 else []
+            for h in rows:
+                hid = h.get("id")
+                if hid not in seen_ids:
+                    seen_ids.add(hid)
+                    hits.append(h)
+            if len(hits) >= max(4, n):
+                break
+        except Exception:
+            continue
+    out_hd, out_720 = [], []
     for h in hits:
         vs = h.get("videos") or {}
-        pick = next((vs[k] for k in ("large", "medium") if (vs.get(k) or {}).get("url")
-                     and 1000 <= min(int(vs[k].get("width") or 0), int(vs[k].get("height") or 0)) <= 1440), None)
-        if not pick or not (6 <= float(h.get("duration") or 0) <= 90):
+        dur = float(h.get("duration") or 0)
+        if not (4 <= dur <= 120):
+            continue
+        pick_hd = next((vs[k] for k in ("large", "medium") if (vs.get(k) or {}).get("url")
+                        and 1000 <= min(int(vs[k].get("width") or 0), int(vs[k].get("height") or 0)) <= 1440), None)
+        pick_720 = None if pick_hd else next(
+            (vs[k] for k in ("medium", "large", "small") if (vs.get(k) or {}).get("url")
+             and 700 <= min(int(vs[k].get("width") or 0), int(vs[k].get("height") or 0)) < 1000), None
+        )
+        pick, target_list = (pick_hd, out_hd) if pick_hd else ((pick_720, out_720) if pick_720 else (None, None))
+        if not pick or target_list is None:
             continue
         thumb = (vs.get("medium") or {}).get("thumbnail") or (vs.get("small") or {}).get("thumbnail") or ""
-        out.append(_cand(id=f"pb_{h.get('id')}", source="Pixabay", title=str(h.get("tags") or q),
-                         author=str(h.get("user") or "Pixabay"), license="Pixabay Content License",
-                         license_url="https://pixabay.com/service/license-summary/",
-                         page_url=str(h.get("pageURL") or ""), url=pick["url"], width=int(pick.get("width") or 0),
-                         height=int(pick.get("height") or 0), duration=float(h.get("duration") or 0),
-                         preview_frames=[(None, thumb)] if thumb else [],
-                         tags=[t.strip() for t in str(h.get("tags") or "").split(",") if t.strip()]))
-        if len(out) >= n:
+        target_list.append(_cand(id=f"pb_{h.get('id')}", source="Pixabay", title=str(h.get("tags") or clean_q),
+                                 author=str(h.get("user") or "Pixabay"), license="Pixabay Content License",
+                                 license_url="https://pixabay.com/service/license-summary/",
+                                 page_url=str(h.get("pageURL") or ""), url=pick["url"], width=int(pick.get("width") or 0),
+                                 height=int(pick.get("height") or 0), duration=dur,
+                                 preview_frames=[(None, thumb)] if thumb else [],
+                                 tags=[t.strip() for t in str(h.get("tags") or "").split(",") if t.strip()]))
+        if len(out_hd) >= n:
             break
-    return out
+    return (out_hd + out_720)[:n]
 
 
 def coverr_videos(q: str, n: int = 4) -> list[dict]:
-    """V11 Coverr curated high-craft footage (requires COVERR_API_KEY, commercial-safe stock)."""
+    """V11.5 Coverr curated footage: drops sort='popular' bug so relevance wins + single-noun relaxation."""
     key = os.environ.get("COVERR_API_KEY", "").strip()
     if not key or not q:
         return []
     auth = key if key.startswith("Bearer") else f"Bearer {key}"
-    try:
-        r = _S.get(
-            "https://api.coverr.co/videos",
-            headers={"Authorization": auth, "User-Agent": "Mozilla/5.0"},
-            params={"query": q[:80], "page": 0, "size": min(30, max(n * 3, 12)), "urls": "true", "sort": "popular"},
-            timeout=20,
-        )
-        hits = r.json().get("hits", []) if r.status_code == 200 else []
-    except Exception:
-        return []
-    out = []
+    clean_q = _clean_stock_query(q) or _clean(q, 80)
+    words = [w for w in clean_q.split() if len(w) > 2]
+    queries = [clean_q]
+    if len(words) >= 2:
+        queries.append(words[-1])  # head noun first (e.g. 'falcon' before 'peregrine')
+        if words[0] != words[-1]:
+            queries.append(words[0])
+    hits = []
+    seen_ids = set()
+    q_words = {w.lower() for w in words}
+    for sq in dict.fromkeys(x for x in queries if x):
+        try:
+            r = _S.get(
+                "https://api.coverr.co/videos",
+                headers={"Authorization": auth, "User-Agent": "Mozilla/5.0"},
+                params={"query": sq[:80], "page": 0, "size": min(30, max(n * 4, 15)), "urls": "true"},
+                timeout=15,
+            )
+            rows = r.json().get("hits", []) if r.status_code == 200 else []
+            matched_any = False
+            for it in rows:
+                cid = it.get("id") or it.get("base_filename") or it.get("title")
+                if cid and cid not in seen_ids:
+                    seen_ids.add(cid)
+                    hits.append(it)
+                    if not q_words or any(w in str(it).lower() for w in q_words):
+                        matched_any = True
+            if matched_any:
+                break
+        except Exception:
+            continue
+    scored_out = []
     for it in hits:
         urls = it.get("urls") or {}
         vurl = ""
         if isinstance(urls, dict):
-            for rk in ("1080p", "4k", "2160p", "hd", "mp4_download", "mp4"):
+            for rk in ("1080p", "mp4", "hd", "4k", "2160p", "mp4_download"):
                 val = urls.get(rk)
                 if isinstance(val, str) and val.startswith("http"):
                     vurl = val
@@ -619,48 +837,51 @@ def coverr_videos(q: str, n: int = 4) -> list[dict]:
                     vurl = next((str(val[s]) for s in ("1080p", "4k", "hd", "sd") if isinstance(val.get(s), str) and str(val[s]).startswith("http")), "")
                     if vurl:
                         break
-        thumb = str(it.get("thumbnail") or "")
+        thumb = str(it.get("thumbnail") or it.get("poster") or "")
         if not vurl:
             continue
         dur = float(it.get("duration") or 0)
         if dur and not (4 <= dur <= 120):
             continue
-        title = _clean(it.get("title") or q, 140)
-        if CGI.search(title):
+        title = _clean(it.get("title") or it.get("base_filename") or clean_q, 140)
+        desc = _clean(it.get("description") or "", 200)
+        tags_list = [str(t) for t in (it.get("tags") or []) if t]
+        if CGI.search(f"{title} {desc}"):
             continue
-        out.append(_cand(
+        meta_low = f"{title} {desc} {' '.join(tags_list)} {it.get('base_filename', '')}".lower()
+        rel = sum(1 for w in q_words if w in meta_low)
+        if q_words and rel == 0:
+            continue  # filter unrelated Coverr popular noise (e.g. 'old man flipping pages' for 'falcon')
+        scored_out.append((rel, _cand(
             id=f"cv_{it.get('id') or abs(hash(vurl))}", source="Coverr", title=title,
             author="Coverr", license="Coverr License", license_url="https://coverr.co/license",
             page_url=str(it.get("url") or vurl), url=vurl,
             width=int(it.get("max_width") or it.get("width") or 1920),
             height=int(it.get("max_height") or it.get("height") or 1080),
             duration=dur, preview_frames=[(None, thumb)] if thumb else [],
-            tags=[str(t) for t in (it.get("tags") or []) if t],
-        ))
-        if len(out) >= n:
-            break
-    return out
+            tags=tags_list,
+        )))
+    scored_out.sort(key=lambda x: -x[0])
+    return [c for _, c in scored_out[:n]]
 
 
 def expand_web_angles(subject: str, narration: str = "", query: str = "", issue: str = "", n: int = 4) -> list[str]:
-    """V11 generate n diverse, clean, camera-showable search angles spanning stock & institutional web archives."""
-    base = [x for x in dict.fromkeys([
-        _clean(query, 60),
-        _clean(subject, 50),
-    ]) if x]
+    """V11.5 generate n diverse, clean, camera-showable search angles spanning stock & institutional web archives."""
+    q_clean = _clean_stock_query(query) or _clean(query, 60)
+    s_clean = _clean_stock_query(subject) or _clean(subject, 50)
+    base = [x for x in dict.fromkeys([q_clean, s_clean]) if x]
     try:
         from pipeline.gemini import GeminiClient
         import json as _json
         prompt = (
-            f"Find {n} distinct REAL, FILMABLE stock/archival video search queries (2-4 plain nouns/verbs each) "
-            f"showing this documentary beat WITHOUT repeating failed imagery.\n"
+            f"Find {n} distinct REAL, FILMABLE stock/archival video or photo search queries (2-4 plain concrete nouns/verbs each) "
+            f"showing THIS exact subject without repeating failed imagery.\n"
             f"Subject: {subject or query}\n"
             f"Narration: {narration[:180]}\n"
             f"Primary query: {query}\n"
             + (f"Previous clip FAILED because: {issue[:180]}\n" if issue else "")
-            + "Include varied scales: (1) exact mechanical/natural closeup, (2) industrial/lab/field process in action, "
-              "(3) contrasting scale or aftermath, (4) clean stock-friendly visual equivalent (e.g. molten steel sparks, "
-              "railroad track welding, foundry pour — NEVER DIY, backyard, tutorial, CGI, or screens).\n"
+            + "Cover varied framing: (1) tight close-up of the anatomy/part, (2) full-body/wide process in natural habitat or lab, "
+              "(3) action moment/behavior, (4) clean 2-word stock tag query (NEVER DIY, backyard, tutorial, CGI, or screens).\n"
             'Return JSON array of strings ONLY: ["query 1", ...]'
         )
         raw = GeminiClient().generate_text(prompt, use_grounding=False, temperature=0.35, max_tokens=180)
@@ -674,8 +895,8 @@ def expand_web_angles(subject: str, narration: str = "", query: str = "", issue:
     except Exception:
         pass
     # Deterministic multi-word fallback if LLM offline
-    words = [w for w in re.findall(r"[A-Za-z]{3,}", f"{subject} {query}".lower())
-             if w not in {"the", "and", "with", "for", "from", "into", "this", "that"}]
+    words = [w for w in re.findall(r"[A-Za-z]{3,}", f"{s_clean} {q_clean}".lower())
+             if w not in _STOCK_FLUFF]
     if len(words) >= 2 and len(base) < n:
         pair = f"{words[0]} {words[-1]}"
         if pair.lower() not in {b.lower() for b in base}:
@@ -684,7 +905,7 @@ def expand_web_angles(subject: str, narration: str = "", query: str = "", issue:
 
 
 def search_all(subject: str, queries: list[str], niche: str = "", n_per: int = 4, ladder: dict | None = None) -> list[dict]:
-    """Fan out by niche. ~10-25 HTTP calls; every source fails soft to []."""
+    """Fan out by niche across verified stock + institutional archives (Commons, Pexels, Pixabay, Coverr, NASA, DVIDS, Archive, Europeana, ESO)."""
     lad = ladder or query_ladder(subject, queries)
     qs = list(dict.fromkeys([q for q in (queries or []) if q] + lad["archive"]))[:4]
     jobs = [(commons_videos, subject, qs, n_per * 2, lad)]
@@ -698,16 +919,228 @@ def search_all(subject: str, queries: list[str], niche: str = "", n_per: int = 4
     for q in qs[:2]:
         jobs.append((nasa_videos, q, n_per))
         jobs.append((dvids_videos, q, n_per))
+        jobs.append((archive_videos, q, max(2, n_per - 1)))
         if niche in ("history", "mystery", "engineering", "general", ""):
             jobs.append((europeana_videos, q, n_per))
     if niche in ("space", "astronomy", "science"):
         jobs.append((djangoplicity_videos, qs[0], "ESO", 3))
-    with ThreadPoolExecutor(max_workers=4) as ex:
+    with ThreadPoolExecutor(max_workers=6) as ex:
         res = list(ex.map(lambda j: _safe(j[0], *j[1:]), jobs))
     seen, out = set(), []
     for c in (x for r in res for x in r):
         if c["id"] not in seen and c["url"]:
             seen.add(c["id"])
+            out.append(c)
+    return out
+
+
+_IMG_BAN_RE = re.compile(r"\b(logo|flag|icon|map|chart|diagram|graph|screenshot|portrait_of|statue|monument|bust|"
+                         r"herbarium|specimen_sheet|stamp|coin|coat_of_arms|signature|vector)\b|\.svg(\?|$)", re.I)
+
+
+def commons_images(q: str, n: int = 5) -> list[dict]:
+    """Wikimedia Commons high-res photographic bitmaps (NC/ND/SA strictly rejected via licence_ok)."""
+    if time.monotonic() < _COMMONS_OFF["until"]:
+        return []
+    clean_q = _clean_stock_query(q) or _clean(q, 80)
+    if not clean_q:
+        return []
+    js = _get_json(
+        _COMMONS,
+        {"action": "query", "format": "json", "generator": "search",
+         "gsrsearch": f"{clean_q} filetype:bitmap", "gsrnamespace": "6", "gsrlimit": str(max(10, n * 3)),
+         "prop": "imageinfo", "iiprop": "url|size|mime|extmetadata",
+         "iiurlwidth": "1400",
+         "iiextmetadatafilter": "LicenseShortName|LicenseUrl|Artist|Credit|ImageDescription"},
+        timeout=12,
+    )
+    out = []
+    for pg in (((js or {}).get("query") or {}).get("pages") or {}).values():
+        if len(out) >= n:
+            break
+        ii = (pg.get("imageinfo") or [{}])[0]
+        mime = str(ii.get("mime") or "").lower()
+        if "image" not in mime or "svg" in mime or "gif" in mime:
+            continue
+        em = {k: (v or {}).get("value", "") for k, v in (ii.get("extmetadata") or {}).items()}
+        ok, lic, lic_url = licence_ok(_clean(em.get("LicenseShortName"), 60), str(em.get("LicenseUrl") or ""))
+        if not ok:
+            continue
+        title = _clean(str(pg.get("title") or "").replace("File:", ""), 140)
+        u = str(ii.get("thumburl") or ii.get("url") or "").split("?")[0]
+        if not u or _IMG_BAN_RE.search(f"{title} {u}"):
+            continue
+        w, h = int(ii.get("width") or 0), int(ii.get("height") or 0)
+        if w and h and max(w, h) < 720:
+            continue
+        out.append(_cand(
+            id=f"wmi_{pg.get('pageid')}", source="Wikimedia Commons", title=title,
+            author=_clean(em.get("Artist") or em.get("Credit") or "Wikimedia Commons", 60),
+            license=lic, license_url=lic_url, page_url=str(ii.get("descriptionurl") or u),
+            url=u, thumb_url=u, width=w, height=h, preview_frames=[(None, u)],
+        ))
+    return out
+
+
+def openverse_images(q: str, n: int = 5) -> list[dict]:
+    """Openverse CC0 / CC-BY open photographic search (verified HTTP 200 on Oracle VM)."""
+    clean_q = _clean_stock_query(q) or _clean(q, 80)
+    if not clean_q:
+        return []
+    js = _get_json("https://api.openverse.org/v1/images/",
+                   {"q": clean_q, "license": "cc0,by", "page_size": max(10, n * 3)}, timeout=12)
+    out = []
+    for it in (js or {}).get("results") or []:
+        if len(out) >= n:
+            break
+        u = str(it.get("url") or "")
+        th = str(it.get("thumbnail") or u)
+        title = _clean(it.get("title") or clean_q, 140)
+        if not u.startswith("http") or _IMG_BAN_RE.search(f"{title} {u}"):
+            continue
+        w, h = int(it.get("width") or 0), int(it.get("height") or 0)
+        if w and h and max(w, h) < 720:
+            continue
+        lic_code = str(it.get("license") or "by").upper()
+        lic_ver = str(it.get("license_version") or "4.0")
+        lic_name = "CC0" if lic_code == "CC0" else f"CC BY {lic_ver}"
+        out.append(_cand(
+            id=f"ov_{str(it.get('id') or '')[:40]}", source="Openverse", title=title,
+            author=_clean(it.get("creator") or "Openverse", 60),
+            license=lic_name, license_url=str(it.get("license_url") or ""),
+            page_url=str(it.get("foreign_landing_url") or u), url=u, thumb_url=th,
+            width=w, height=h, preview_frames=[(None, th)],
+        ))
+    return out
+
+
+def inaturalist_images(q: str, n: int = 5) -> list[dict]:
+    """iNaturalist Research-Grade CC0 / CC-BY wildlife & biology photography (zero key, verified HTTP 200)."""
+    clean_q = _clean_stock_query(q) or _clean(q, 80)
+    if not clean_q:
+        return []
+    js = _get_json("https://api.inaturalist.org/v1/observations",
+                   {"q": clean_q, "photos": "true", "quality_grade": "research",
+                    "license": "cc0,cc-by", "per_page": max(8, n * 2)}, timeout=12)
+    out = []
+    for obs in (js or {}).get("results") or []:
+        if len(out) >= n:
+            break
+        taxon = obs.get("taxon") or {}
+        t_name = _clean(taxon.get("preferred_common_name") or taxon.get("name") or clean_q, 100)
+        for ph in (obs.get("photos") or [])[:1]:
+            sq_u = str(ph.get("url") or "")
+            if not sq_u.startswith("http"):
+                continue
+            hi_u = re.sub(r"/(square|thumb|small)\.", "/large.", sq_u)
+            med_u = re.sub(r"/(square|thumb)\.", "/medium.", sq_u)
+            lc = str(ph.get("license_code") or "cc-by").lower()
+            ok, lic, lic_url = licence_ok(lc)
+            if not ok:
+                continue
+            out.append(_cand(
+                id=f"inat_{ph.get('id') or obs.get('id')}", source="iNaturalist",
+                title=f"{t_name} ({taxon.get('name', '')})".strip(),
+                author=_clean(ph.get("attribution") or (obs.get("user") or {}).get("login") or "iNaturalist", 60),
+                license=lic, license_url=lic_url, page_url=str(obs.get("uri") or hi_u),
+                url=hi_u, thumb_url=med_u, width=1024, height=768, preview_frames=[(None, med_u)],
+            ))
+            break
+    return out
+
+
+def pexels_images(q: str, n: int = 5, orientation: str = "portrait") -> list[dict]:
+    key = os.environ.get("PEXELS_API_KEY", "").strip()
+    clean_q = _clean_stock_query(q) or _clean(q, 70)
+    if not key or not clean_q:
+        return []
+    try:
+        r = _S.get("https://api.pexels.com/v1/search", headers={"Authorization": key},
+                   params={"query": clean_q, "per_page": max(8, n * 2), "orientation": orientation}, timeout=12)
+        photos = r.json().get("photos", []) if r.status_code == 200 else []
+    except Exception:
+        return []
+    out = []
+    for p in photos:
+        if len(out) >= n:
+            break
+        src = p.get("src") or {}
+        u = str(src.get("large2x") or src.get("original") or src.get("large") or "")
+        th = str(src.get("medium") or src.get("small") or u)
+        alt = _clean(p.get("alt") or clean_q, 140)
+        if not u or _IMG_BAN_RE.search(alt):
+            continue
+        out.append(_cand(
+            id=f"pxi_{p.get('id')}", source="Pexels Photo", title=alt,
+            author=_clean(p.get("photographer") or "Pexels", 60),
+            license="Pexels License", license_url="https://www.pexels.com/license/",
+            page_url=str(p.get("url") or u), url=u, thumb_url=th,
+            width=int(p.get("width") or 0), height=int(p.get("height") or 0),
+            preview_frames=[(None, th)],
+        ))
+    return out
+
+
+def pixabay_images(q: str, n: int = 5) -> list[dict]:
+    key = os.environ.get("PIXABAY_API_KEY", "").strip()
+    clean_q = _clean_stock_query(q) or _clean(q, 70)
+    if not key or not clean_q:
+        return []
+    try:
+        r = _S.get("https://pixabay.com/api/",
+                   params={"key": key, "q": clean_q, "image_type": "photo", "safesearch": "true",
+                           "per_page": max(8, n * 2)}, timeout=12)
+        hits = r.json().get("hits", []) if r.status_code == 200 else []
+    except Exception:
+        return []
+    out = []
+    for h in hits:
+        if len(out) >= n:
+            break
+        u = str(h.get("largeImageURL") or h.get("fullHDURL") or "")
+        th = str(h.get("webformatURL") or u)
+        tags = _clean(h.get("tags") or clean_q, 140)
+        if not u or _IMG_BAN_RE.search(tags):
+            continue
+        out.append(_cand(
+            id=f"pbi_{h.get('id')}", source="Pixabay Photo", title=tags,
+            author=_clean(h.get("user") or "Pixabay", 60),
+            license="Pixabay Content License", license_url="https://pixabay.com/service/license-summary/",
+            page_url=str(h.get("pageURL") or u), url=u, thumb_url=th,
+            width=int(h.get("imageWidth") or 0), height=int(h.get("imageHeight") or 0),
+            preview_frames=[(None, th)],
+        ))
+    return out
+
+
+def search_open_images(query: str, subject: str = "", niche: str = "", n_per: int = 4,
+                       exclude_urls: set[str] | None = None, orientation: str = "portrait") -> list[dict]:
+    """V11.5 parallel free open-web & stock photo search across Wikimedia, Openverse, iNaturalist, Pexels, Pixabay."""
+    q_primary = _clean_stock_query(query) or _clean(query, 80)
+    q_subj = _clean_stock_query(subject) or _stock_anchor_fallback(query)
+    qs = list(dict.fromkeys([x for x in (q_primary, q_subj) if x]))
+    if not qs:
+        return []
+    jobs = []
+    for sq in qs[:2]:
+        jobs.append((commons_images, sq, n_per))
+        jobs.append((openverse_images, sq, n_per))
+        jobs.append((pexels_images, sq, n_per, orientation))
+        jobs.append((pixabay_images, sq, n_per))
+    if niche.lower() in ("nature", "biology", "wildlife", "science", "") or re.search(
+        r"bird|falcon|shark|squid|octopus|whale|fish|insect|beetle|snake|frog|animal|species", f"{query} {subject}", re.I
+    ):
+        jobs.append((inaturalist_images, qs[0], n_per))
+        if len(qs) > 1:
+            jobs.append((inaturalist_images, qs[1], n_per))
+    with ThreadPoolExecutor(max_workers=5) as ex:
+        res = list(ex.map(lambda j: _safe(j[0], *j[1:]), jobs))
+    ex_set = exclude_urls or set()
+    seen, out = set(), []
+    for c in (x for r in res for x in r):
+        u = c.get("url") or ""
+        if u and u not in seen and u not in ex_set:
+            seen.add(u)
             out.append(c)
     return out
 

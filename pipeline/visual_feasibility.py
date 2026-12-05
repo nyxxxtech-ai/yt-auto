@@ -88,11 +88,15 @@ def _nasa_hits(q: str, words: list[str]) -> int:
 def _commons_hits(q: str, words: list[str]) -> int:
     """Wikimedia Commons CirrusSearch hit count (strictly zero extra downloads)."""
     try:
+        from pipeline.open_sources import UA as _OSRC_UA
+    except Exception:
+        _OSRC_UA = "yt-auto-bot/2.0 (https://github.com/nyxxxtech-ai/yt-auto)"
+    try:
         r = requests.get(
             "https://commons.wikimedia.org/w/api.php",
             params={"action": "query", "format": "json", "list": "search", "srnamespace": 6,
                     "srsearch": f"filetype:video {q}", "srlimit": 6},
-            headers={"User-Agent": "yt-auto-bot/2.0"}, timeout=10,
+            headers={"User-Agent": _OSRC_UA}, timeout=10,
         )
         hits = ((r.json().get("query") or {}).get("search") or []) if r.status_code == 200 else []
         return sum(1 for h in hits if _relevant(str(h.get("title", "")), words))

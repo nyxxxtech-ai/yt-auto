@@ -67,13 +67,49 @@ def _topic_meta() -> dict:
         return {}
 
 
+def _osrc_vid_search(kind: str, q: str, n: int = 4) -> list[dict]:
+    """Unified adapter calling open_sources stock/institutional engines in precision_broll schema."""
+    try:
+        from pipeline import open_sources as osrc
+        fn = {
+            "coverr": osrc.coverr_videos,
+            "dvids": osrc.dvids_videos,
+            "archive": osrc.archive_videos,
+            "commons": lambda query, cnt: osrc.commons_videos(query, [query], n=cnt),
+        }.get(kind)
+        if not fn:
+            return []
+        rows = fn(q, n) or []
+        out = []
+        for c in rows:
+            u = c.get("url") or c.get("video_url") or ""
+            if not u:
+                continue
+            pfs = [pu for _, pu in (c.get("preview_frames") or []) if pu]
+            th = c.get("thumb_url") or (pfs[0] if pfs else "")
+            if not th and not pfs:
+                continue
+            out.append({
+                "video_url": u, "thumb_url": th, "preview_pics": pfs,
+                "width": c.get("width") or 1280, "height": c.get("height") or 720,
+                "duration": c.get("duration") or 0.0, "page_url": c.get("page_url") or "",
+                "title": c.get("title") or q, "tags": c.get("tags") or [],
+                "source": c.get("source") or kind.title(), "license": c.get("license") or "",
+                "uploader_name": c.get("author") or c.get("source") or "",
+            })
+        return out
+    except Exception:
+        return []
+
+
 def _search(fn, *args):
-    key = (fn.__name__,) + tuple(args)
+    fname = getattr(fn, "__name__", repr(fn))
+    key = (fname,) + tuple(args)
     if key not in _SEARCH_CACHE:
         try:
             _SEARCH_CACHE[key] = fn(*args) or []
         except Exception as e:
-            print(f"[Precision] search {fn.__name__}{args[:1]} failed: {e}")
+            print(f"[Precision] search {fname}{args[:1]} failed: {e}")
             _SEARCH_CACHE[key] = []
     return _SEARCH_CACHE[key]
 
@@ -369,12 +405,19 @@ def fetch(query: str, format_type: str, segment_index, duration: float, narratio
         if orientation == "portrait":
             jobs.append((pb._pexels_candidates, q, "landscape", 6))  # landscape crops well to 9:16 centre
         jobs.append((pb._pixabay_candidates, q, 8))
+        if os.environ.get("COVERR_API_KEY", "").strip():
+            jobs.append((_osrc_vid_search, "coverr", q, 4))
         if space:
             jobs.append((pb._nasa_candidates, q, 4, topic, channel))
+    # Always probe free institutional web archives on primary/2nd query so non-stock subjects never starve
+    for q in queries[:2]:
+        jobs.append((_osrc_vid_search, "commons", q, 4))
+        jobs.append((_osrc_vid_search, "dvids", q, 3))
+        jobs.append((_osrc_vid_search, "archive", q, 3))
     if space:
         for q in queries[:2]:
             jobs.append((_svs_candidates, q, 3))
-    with ThreadPoolExecutor(max_workers=3) as ex:
+    with ThreadPoolExecutor(max_workers=5) as ex:
         results = list(ex.map(lambda j: _search(j[0], *j[1:]), jobs))
 
     ledger = pb._ledger_load()
@@ -388,8 +431,8 @@ def fetch(query: str, format_type: str, segment_index, duration: float, narratio
             seen.add(fp)
             pool.append(c)
     if not pool:
-        print(f"[Precision] Segment {segment_index}: no stock candidates for {queries[:2]}")
-        return _hold(pb, segment_index, out_path, w, h, duration, channel, used_urls, query, narration, topic)
+        print(f"[Precision] Segment {segment_index}: no stock/archive video candidates for {queries[:2]}")
+        return _hold(pb, segment_index, out_path, w, h, duration, channel, used_urls, query, narration, topic) if broad else None
 
     line = _stems(narration)
     qwords = _stems(" ".join(queries[:2]))
@@ -440,7 +483,7 @@ def fetch(query: str, format_type: str, segment_index, duration: float, narratio
         except Exception as _ce:
             print(f"[Precision] CLIP pre-rank skipped: {_ce}")
     if not cands:
-        return _hold(pb, segment_index, out_path, w, h, duration, channel, used_urls, query, narration, topic)
+        return _hold(pb, segment_index, out_path, w, h, duration, channel, used_urls, query, narration, topic) if broad else None
 
     best_idx, ok, scores = vision_rank_broll_detailed(thumbs, narration, query, topic=topic)
     for c, s in zip(cands, scores or []):
@@ -477,7 +520,12 @@ def fetch(query: str, format_type: str, segment_index, duration: float, narratio
     for r in ranked:
         if HOLD_MIN <= r.get("_vscore", 0) < amin:
             _RESERVE.append(r)
-    return _hold(pb, segment_index, out_path, w, h, duration, channel, used_urls, query, narration, topic)
+    # Only fall straight to _hold during explicit broad reserve retry; otherwise return None so phase4_broll
+    # can run full archival web video/photo search (Wikimedia, Openverse, iNaturalist, Pexels/Pixabay Photos).
+    if broad:
+        return _hold(pb, segment_index, out_path, w, h, duration, channel, used_urls, query, narration, topic)
+    print(f"[Precision] Segment {segment_index}: stock/archive clips below bar ({amin}); deferring to open-web & photo search.")
+    return None
 
 
 def _second_shot(pb, winner, ranked, segment_index, w, h, duration, channel, used_urls, query, narration, topic, amin):

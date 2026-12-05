@@ -94,6 +94,7 @@ _BAN = re.compile(r"\b(podcast|lecture|explained|explains|reaction|reacts|review
                   r"wwe|smackdown|wrestlemania|roman reigns|ufc|mma|"
                   r"audio article|wikipedia|text to speech|tts|slideshow|"
                   r"all sounds?|bird ?calls?|sound effects?|smartlav|lavalier|microphone|earbud|headphone|hoax|"
+                  r"remaster(ed)?|sound ?stage|album|tracklist|acoustic (cover|version|session)|live session|"
                   r"animation|animated|3d|cgi|blender|render|cartoon|meme|asmr|music video|lyrics|"
                   r"trailer|full movie|movie scenes?|movie clip|film scene|hollywood|re-?enactment|recreation|reconstruction|simulation|vloggers?|vlog|unboxing|top 10|top ten|compilation|ai generated|original mix|remix|mix|"
                   r"official|song|music|beats?|lofi|meditation|consciousness|spiritual|healing|frequency|"
