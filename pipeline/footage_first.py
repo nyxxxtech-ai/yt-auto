@@ -30,7 +30,7 @@ _GENERIC_STEMS = {"liquid", "fluid", "water", "light", "metal", "gas", "smoke", 
                   "red", "blue", "green", "close", "macro", "experiment", "science", "nature", "animal", "magnet",
                   "magnetic", "slow", "motion", "time", "lapse", "video", "footage", "abstract", "pattern", "texture",
                   "flow", "wave", "cloud", "sky", "ice", "oil", "paint", "ink", "drop", "bubble", "glow"}
-MIN_SCORE = int(os.environ.get("FOOTAGE_MIN_SCORE", "75"))
+MIN_SCORE = int(os.environ.get("FOOTAGE_MIN_SCORE", "72"))
 TOPIC_MATCH_MIN = int(os.environ.get("FOOTAGE_TOPIC_MATCH_MIN", "70"))
 MONTAGE_CUTS = int(os.environ.get("FOOTAGE_MONTAGE_CUTS", "3"))
 SAME_SHOT_GAP_S = float(os.environ.get("FOOTAGE_SAME_SHOT_GAP_S", "20"))
@@ -89,13 +89,17 @@ def _gather(topic: dict, subject: str, t0: float, exclude: set | None = None) ->
     _n_named = sum(1 for x in found.values() if _names_it(x)) if _proper else 0
     _spec_st = ym._stems(" ".join(_topic_spec[:4])) if subj_st <= _GENERIC_STEMS else set()
     ranked = []
+    _non_space_astro = os.environ.get("CHANNEL_NICHE", "").lower() in ("nature", "biology", "wildlife", "history", "engineering", "business")
+    _ASTRO_HOMONYM_RE = re.compile(r"\b(nebula|astrobin|astronomy picture|constellation|deep sky|telescope photo)\b", re.I)
     for r in found.values():
         tst = ym._stems(r["title"])
         if _proper and _n_named >= int(os.environ.get("NAMED_FILTER_MIN", "3")) and not _names_it(r):
             continue  # enough results name the topic's place/thing: drop the ones that don't
         if not (subj_st & tst) or ym._BAN.search(r["title"]) or ym._STOCK.search(r["title"]) or not (15 <= r["duration"] <= 1500):
             continue
-        sc = 30 * min(len(subj_st & tst), 3) + 35 * min(len(_spec_st & tst), 2) + 25 * min(len(_proper & {w.lower() for w in re.findall(r"[A-Za-z]{4,}", r["title"])}), 2) + (15 if 25 <= r["duration"] <= 600 else 0) + \
+        if _non_space_astro and _ASTRO_HOMONYM_RE.search(r["title"]):
+            continue
+        sc = 30 * min(len(subj_st & tst), 3) + 35 * min(len(_spec_st & tst), 2) + 25 * min(len(_proper & {w.lower() for w in re.findall(r"[A-Za-z]{4,}", r["title"])}), 2) + (25 if 25 <= r["duration"] <= 420 else (10 if r["duration"] <= 720 else 0)) + \
             (10 if re.search(r"slow ?mo|experiment|close|macro|test|footage|timelapse|time-lapse", r["title"], re.I) else 0)
         ranked.append((sc, r))
     ranked.sort(key=lambda x: -x[0])
@@ -126,8 +130,9 @@ def _gather(topic: dict, subject: str, t0: float, exclude: set | None = None) ->
             f"{'' if r.get('_hd') is not False else ' sub-HD'}" for r in _top[:5]))
         ranked = [(_tsc.get(r["id"], 0), r) for r in _top]
     vids: list[dict] = []
+    _max_yt_dl = int(os.environ.get("FOOTAGE_MAX_YT_DL", "2"))
     for _, r in ranked[:6]:
-        if len(vids) >= 3 or time.monotonic() - t0 > 420 or ym.yt_blocked():
+        if len(vids) >= _max_yt_dl or time.monotonic() - t0 > 300 or ym.yt_blocked():
             break
         m = ym._download_analysis(r["id"]) if os.environ.get("FOOTAGE_LAZY_HIRES", "1") == "1" else ym._download(r["id"])
         if m:
@@ -409,7 +414,10 @@ def _viewer_softness(m: dict, tt: float, cb: str, sx: float = 0.5):
 # dropped, killing the topic. Hard-edged subjects (the upscaled shuttle film kept 0.59-0.67) keep the strict bar.
 _SOFT_SUBJ = re.compile(r"\b(steam|vapou?r|clouds?|fog|mist|haze|smoke|aurora|nebula|ocean|sea|waves?|surf|underwater|"
                         r"waterfall|river|rain|snow|blizzard|flames?|fire|lava|magma|dust|sand|bubbles?|ink|milk|liquid|"
-                        r"jellyfish|coral|plasma|glow|sunset|sunrise|twilight)\b", re.I)
+                        r"jellyfish|coral|plasma|glow|sunset|sunrise|twilight|"
+                        r"whales?|sharks?|squids?|octopus\w*|dolphins?|turtles?|fish\w*|eels?|rays?|mantis|reefs?|"
+                        r"kelp|plankton|bioluminesc\w*|marine|aquatic|swim\w*|diving|falcons?|eagles?|hawks?|birds?|"
+                        r"feathers?|wings?|wildlife|deep sea)\b", re.I)
 _HARD_SUBJ = re.compile(r"\b(rocket|shuttle|launch|plane|aircraft|jet|car|truck|train|ship|boat|machine|engine|robot|"
                         r"building|tower|bridge|crane|person|people|man|woman|face|hands?|text|sign)\b", re.I)
 SOFT_KEPT_SOFT_SUBJ = float(os.environ.get("SOFT_DETAIL_KEPT_SOFT_SUBJECT", "0.70"))
@@ -470,8 +478,9 @@ def _enforce_process(sb: dict) -> dict:
     return sb
 
 
-def _soft_subject(shows: str) -> bool:
-    return bool(shows) and bool(_SOFT_SUBJ.search(shows)) and not _HARD_SUBJ.search(shows)
+def _soft_subject(shows: str, extra: str = "") -> bool:
+    txt = f"{shows or ''} {extra or ''}".strip()
+    return bool(txt) and bool(_SOFT_SUBJ.search(txt)) and not _HARD_SUBJ.search(shows or "")
 
 
 _DROP: dict = {}  # V10: why the last _shot_ok said no ("soft" / "frame" / "montage") -> source taint
@@ -501,8 +510,10 @@ def _shot_ok(m: dict, t: float, win: tuple | None = None, sx: float = 0.5, shows
             _DROP["why"] = "frame"
             return False
         _sv = _viewer_softness(m, pts[0], _cb, sx)
-        _kept_max = SOFT_KEPT_SOFT_SUBJ if _soft_subject(shows) else SOFT_KEPT
-        if _sv and _sv[1] >= _kept_max and _sv[0] < SOFT_LAP:
+        _is_soft_subj = _soft_subject(shows, str(m.get("title") or ""))
+        _native_fhd = min(int(m.get("width") or 0), int(m.get("height") or 0)) >= 1000
+        _kept_max = (SOFT_KEPT_SOFT_SUBJ + (0.08 if _native_fhd else 0.0)) if _is_soft_subj else SOFT_KEPT
+        if _sv and _sv[1] >= _kept_max and _sv[0] < (1.4 if (_is_soft_subj and _native_fhd) else SOFT_LAP):
             print(f"[Footage] shot @{t:.1f}s dropped: soft/upscaled in the viewer's crop "
                   f"(edge {_sv[0]:.2f}, detail kept {_sv[1]:.2f}) - would read as blurry/pixelated")
             _DROP["why"] = "soft"

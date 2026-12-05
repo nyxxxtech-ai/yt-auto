@@ -212,7 +212,12 @@ def main():
             except Exception as _le:
                 print(f"[Ledger] check skipped: {_le}")
             _fp = None
-            for _att in range(int(os.environ.get("FOOTAGE_TOPIC_TRIES", "5"))):
+            _scout_t0 = time.time()
+            _scout_budget_s = float(os.environ.get("FOOTAGE_SCOUT_BUDGET_S", "1800"))
+            for _att in range(int(os.environ.get("FOOTAGE_TOPIC_TRIES", "4"))):
+                if _att > 0 and time.time() - _scout_t0 > _scout_budget_s:
+                    print(f"[Footage] Scout time budget ({int(_scout_budget_s)}s) reached; stopping topic search early.")
+                    break
                 try:
                     _fp = footage_first.scout(topic)
                 except Exception as _fe:

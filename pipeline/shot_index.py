@@ -91,7 +91,7 @@ def _keyframes_av(path: str, lo: float, hi: float, cap: int) -> list[tuple[float
 def all_keyframes(path: str, duration: float, cap: int = 400) -> list[tuple[float, bytes]]:
     """Every codec keyframe (time, 320 px JPEG), intro/outro trimmed. Same decode cost as the old sampler."""
     if _codec(path) in ("vp9", "vp8", "av1"):
-        _cap = min(cap, int(os.environ.get("KF_CAP", "80")), max(32, int(duration / 1.5)))
+        _cap = min(cap, int(os.environ.get("KF_CAP", "42")), max(24, int(duration / 1.5)))
         _t = time.monotonic()
         r = _keyframes_av(path, duration * 0.03, duration * 0.95, _cap)
         if r:
@@ -117,7 +117,7 @@ def all_keyframes(path: str, duration: float, cap: int = 400) -> list[tuple[floa
         # V9.42: one keyframe per ~1.5 s, at most 150 per source. A Wikimedia source still sent 400 keyframes through
         # CLIP (356 s of an 882 s storyboard). Shots < MIN_WIN_S (3 s) are discarded anyway and the exact in/out come
         # from the native-video fine pass + ffmpeg scene bounds, so this finds the same usable shots.
-        cap = min(cap, int(os.environ.get("KF_CAP", "80")), max(32, int(duration / 1.5)))
+        cap = min(cap, int(os.environ.get("KF_CAP", "42")), max(24, int(duration / 1.5)))
         if len(out) > cap:
             step = len(out) / cap
             out = [out[int(i * step)] for i in range(cap)]

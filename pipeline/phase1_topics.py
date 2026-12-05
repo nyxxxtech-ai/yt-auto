@@ -18,6 +18,13 @@ def get_keywords(text: str) -> set:
         "the", "and", "for", "with", "from", "that", "this", "these", "those",
         "how", "why", "what", "who", "whom", "which", "where", "when", "actually",
         "about", "would", "could", "should", "your", "them", "they", "their",
+        "into", "than", "more", "most", "over", "under", "uses", "used", "using",
+        "make", "makes", "making", "made", "just", "only", "even", "every", "other",
+        "real", "true", "inside", "outside", "around", "without", "during", "through",
+        "against", "before", "after", "within", "across", "between", "its", "his", "her",
+        "out", "off", "are", "was", "were", "can", "will", "not", "all", "one", "two",
+        "very", "such", "like", "then", "also", "extreme", "faster", "slower", "tiny",
+        "huge", "giant", "force", "forces", "forcing", "turn", "turns", "turning",
         "reveals", "bizarre", "counterinteractive", "counterintuitive", "little-known", "fact", "science",
         "people", "scientists", "discovered", "discovery", "reveal", "unlocks",
         "unlocked", "unlocking", "understanding", "mechanism", "theory", "phenomenon"
