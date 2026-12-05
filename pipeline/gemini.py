@@ -202,12 +202,16 @@ class _KeyPool:
         chosen = None
         with self._lock:
             now = time.time()
+            _base = model[len("grounding:"):] if model.startswith("grounding:") else ""
             for i in range(len(self._keys)):
                 candidate_idx = (self._idx + i) % len(self._keys)
                 if (
                     self._statuses[candidate_idx] != "disabled"
                     and now >= self._cooldowns[candidate_idx]
-                    and (not model or now >= self._model_cooldowns.get((model, candidate_idx), 0.0))
+                    and (not model or (
+                        now >= self._model_cooldowns.get((model, candidate_idx), 0.0)
+                        and (not _base or now >= self._model_cooldowns.get((_base, candidate_idx), 0.0))
+                    ))
                 ):
                     # V10.25: advance _idx immediately so parallel workers fan out across distinct keys
                     self._idx = (candidate_idx + 1) % len(self._keys)
@@ -220,7 +224,10 @@ class _KeyPool:
                 candidate_idx = (self._idx + i) % len(self._keys)
                 if self._statuses[candidate_idx] == "disabled":
                     continue
-                if model and now < self._model_cooldowns.get((model, candidate_idx), 0.0):
+                if model and (
+                    now < self._model_cooldowns.get((model, candidate_idx), 0.0)
+                    or (_base and now < self._model_cooldowns.get((_base, candidate_idx), 0.0))
+                ):
                     continue
                 if self._statuses[candidate_idx] == "daily_exhausted" and now < self._cooldowns[candidate_idx]:
                     continue
@@ -241,6 +248,23 @@ class _KeyPool:
         if wait_sleep > 0.0:
             time.sleep(wait_sleep)
         return chosen
+
+    def has_model_capacity(self, model: str = "") -> bool:
+        """Pure non-mutating check whether at least one key is unblocked for `model` (checks base model too)."""
+        with self._lock:
+            now = time.time()
+            _base = model[len("grounding:"):] if model.startswith("grounding:") else ""
+            for i in range(len(self._keys)):
+                if self._statuses[i] == "disabled":
+                    continue
+                if model and now < self._model_cooldowns.get((model, i), 0.0):
+                    continue
+                if _base and now < self._model_cooldowns.get((_base, i), 0.0):
+                    continue
+                if self._statuses[i] == "daily_exhausted" and now < self._cooldowns[i]:
+                    continue
+                return True
+            return False
 
     def mark_model_unavailable(self, key: str, model: str, seconds: float = 3600.0):
         with self._lock:
@@ -496,13 +520,15 @@ def _post_with_rotation(
     POST using the shared key pool with per-(model, key) exhaustion tracking.
     """
     model_name = _extract_model_name(url_template)
+    is_grounded = bool(isinstance(payload, dict) and payload.get("tools"))
+    pool_model = f"grounding:{model_name}" if (is_grounded and model_name) else model_name
     if model_name and _MODEL_OVERLOAD.get(model_name, 0) > time.time():
         raise RuntimeError(f"Server overload cooling on model {model_name} (skipping, rotating to next model)")
     max_attempts = len(_shared_pool)
     server_error_count = 0
     notfound_count = 0
     for attempt in range(max_attempts):
-        key = _shared_pool.get_available_key(model_name, quick=quick)
+        key = _shared_pool.get_available_key(pool_model, quick=quick)
         if not key:
             all_disabled = all(s == "disabled" for s in _shared_pool._statuses)
             if all_disabled:
@@ -510,7 +536,7 @@ def _post_with_rotation(
                     "Gemini: all keys permanently disabled (HTTP 403/invalid credentials). "
                     "Pipeline cannot proceed."
                 )
-            raise RuntimeError(f"Gemini: all keys exhausted for model {model_name or 'unknown'}.")
+            raise RuntimeError(f"Gemini: all keys exhausted for model {pool_model or 'unknown'}.")
 
         url = url_template.format(key=key)
         slot = _shared_pool._keys.index(key) + 1
@@ -543,13 +569,15 @@ def _post_with_rotation(
                         print(f"[GeminiClient] 429 on slot {slot}: raw={resp.text[:200]}")
 
                     is_daily = _is_daily_exhaustion(resp)
-                    # Isolate daily/billing 429s to the specific model when model_name is known so other flash models keep using the key
-                    per_model_daily = bool(is_daily and model_name) if not _is_per_model else bool(is_daily and _is_per_model and model_name)
+                    # Isolate 429s to pool_model (`grounding:<m>` when google_search tools attached) so grounding
+                    # 0-quota never poisons base `<m>` for normal requests or triggers false pool lockouts.
+                    _target_model = pool_model or model_name
+                    per_model_daily = bool(is_daily and _target_model)
                     transient_fail = True if (_is_per_model and not is_daily) else (not is_daily)
-                    print(f"[GeminiClient] 429 on slot {slot} for model (daily_exhausted={is_daily}, per_model={_is_per_model}). Rotating key...")
+                    print(f"[GeminiClient] 429 on slot {slot} for {_target_model or 'model'} (daily_exhausted={is_daily}, per_model={_is_per_model}). Rotating key...")
                     _shared_pool.mark_failed(
                         key, 429, transient=transient_fail,
-                        model=model_name, per_model_daily=per_model_daily,
+                        model=_target_model, per_model_daily=per_model_daily,
                     )
                     break
 
@@ -626,7 +654,7 @@ def _post_with_rotation(
                     _shared_pool.mark_failed(key, 0, transient=True, model=model_name)
                     break
 
-    raise RuntimeError(f"Gemini: all keys exhausted for model {model_name or 'unknown'}.")
+    raise RuntimeError(f"Gemini: all keys exhausted for model {pool_model or 'unknown'}.")
 
 
 class GeminiClient:
@@ -706,44 +734,49 @@ class GeminiClient:
         # V7.5.1: a model whose daily quota is gone on every key is skipped for the rest of this process
         # (each doomed attempt used to burn the whole key rotation before the cascade moved on).
         _live = [m for m in models_to_try if m not in _EXHAUSTED_MODELS] or models_to_try
+        if use_grounding and not self._pinned:
+            _live = [m for m in _live if _shared_pool.has_model_capacity(f"grounding:{m}")]
+
+        def _call_model(url: str, m: str, base_payload: dict) -> str:
+            _req_payload = {**base_payload, "generationConfig": dict(base_payload["generationConfig"])}
+            if "thinkingConfig" not in _req_payload["generationConfig"] and any(v in m for v in ("gemini-3", "gemini-2.5")):
+                _out_max = int(_req_payload["generationConfig"].get("maxOutputTokens") or 8192)
+                _tb_cap = int(os.environ.get("GEMINI_DEFAULT_THINKING", "1536"))
+                _req_payload["generationConfig"]["thinkingConfig"] = {
+                    "thinkingBudget": max(512, min(_tb_cap, _out_max // 2))
+                }
+            resp = self._post(url, _req_payload)
+            _js = resp.json()
+            text = _reply_text(_js)
+            try:
+                _fin = str((_js.get("candidates") or [{}])[0].get("finishReason") or "")
+            except Exception:
+                _fin = ""
+            if _fin == "MAX_TOKENS" or not text:
+                _gc = dict(base_payload["generationConfig"])
+                _gc["maxOutputTokens"] = min(65536, int(_gc.get("maxOutputTokens") or 8192) * 2)
+                _gc["thinkingConfig"] = {"thinkingBudget": int(os.environ.get("GEMINI_RETRY_THINKING", "2048"))}
+                print(f"[GeminiClient] {m} reply cut off ({_fin or 'empty'}); retrying with "
+                      f"{_gc['maxOutputTokens']} output tokens, thinking capped")
+                try:
+                    _js = self._post(url, {**base_payload, "generationConfig": _gc}).json()
+                    text = _reply_text(_js) or text
+                except Exception as _te:
+                    print(f"[GeminiClient] cut-off retry failed: {_te}")
+            if not text:
+                raise RuntimeError("empty reply (thinking budget consumed output)")
+            return _clean_json_output(text)
+
         for m in _live:
             try:
                 url = f"{GEMINI_API_BASE}/models/{m}:generateContent?key={{key}}"
-                _req_payload = {**payload, "generationConfig": dict(payload["generationConfig"])}
-                if "thinkingConfig" not in _req_payload["generationConfig"] and any(v in m for v in ("gemini-3", "gemini-2.5")):
-                    _out_max = int(_req_payload["generationConfig"].get("maxOutputTokens") or 8192)
-                    _tb_cap = int(os.environ.get("GEMINI_DEFAULT_THINKING", "1536"))
-                    _req_payload["generationConfig"]["thinkingConfig"] = {
-                        "thinkingBudget": max(512, min(_tb_cap, _out_max // 2))
-                    }
-                resp = self._post(url, _req_payload)
-                _js = resp.json()
-                text = _reply_text(_js)
-                try:
-                    _fin = str((_js.get("candidates") or [{}])[0].get("finishReason") or "")
-                except Exception:
-                    _fin = ""
-                if _fin == "MAX_TOKENS" or not text:
-                    # V10.8: thinking tokens count against maxOutputTokens; a long JSON reply (the script) was cut
-                    # mid-string 3x in a row (12-03 business run lost after 19 min). Retry ONCE on the same model
-                    # with double the budget and a capped thinking budget.
-                    _gc = dict(payload["generationConfig"])
-                    _gc["maxOutputTokens"] = min(65536, int(_gc.get("maxOutputTokens") or 8192) * 2)
-                    _gc["thinkingConfig"] = {"thinkingBudget": int(os.environ.get("GEMINI_RETRY_THINKING", "2048"))}
-                    print(f"[GeminiClient] {m} reply cut off ({_fin or 'empty'}); retrying with "
-                          f"{_gc['maxOutputTokens']} output tokens, thinking capped")
-                    try:
-                        _js = self._post(url, {**payload, "generationConfig": _gc}).json()
-                        text = _reply_text(_js) or text
-                    except Exception as _te:
-                        print(f"[GeminiClient] cut-off retry failed: {_te}")
-                if not text:
-                    raise RuntimeError("empty reply (thinking budget consumed output)")
-                return _clean_json_output(text)
+                return _call_model(url, m, payload)
             except Exception as e:
                 _err_l = str(e).lower()
+                _is_grounding_err = "grounding:" in _err_l
                 _model_dead = (
-                    "all keys exhausted" in _err_l
+                    _is_grounding_err
+                    or "all keys exhausted" in _err_l
                     or "overload cooling" in _err_l
                     or "permanently disabled" in _err_l
                     or "server " in _err_l
@@ -757,13 +790,11 @@ class GeminiClient:
                         "generationConfig": {**payload["generationConfig"], "responseMimeType": "application/json"},
                     }
                     try:
-                        resp = self._post(url, fallback_payload)
-                        text = _reply_text(resp.json())
-                        if text:
-                            return _clean_json_output(text)
+                        return _call_model(url, m, fallback_payload)
                     except Exception as e2:
                         e = e2
-                if "all keys exhausted" in str(e):
+                        _is_grounding_err = False
+                if "all keys exhausted" in str(e) and not _is_grounding_err:
                     _EXHAUSTED_MODELS.add(m)
                 print(f"[GeminiClient] Model {m} failed: {e}. Trying fallback model...")
                 continue
@@ -772,13 +803,11 @@ class GeminiClient:
                 "contents": payload["contents"],
                 "generationConfig": {**payload["generationConfig"], "responseMimeType": "application/json"},
             }
-            for m in [x for x in rotate_models([GEMINI_FLASH]) if x not in _EXHAUSTED_MODELS]:
+            for m in [x for x in rotate_models([GEMINI_FLASH])
+                      if x not in _EXHAUSTED_MODELS and (self._pinned or _shared_pool.has_model_capacity(x))]:
                 try:
                     url = f"{GEMINI_API_BASE}/models/{m}:generateContent?key={{key}}"
-                    resp = self._post(url, _no_tool)
-                    text = _reply_text(resp.json())
-                    if text:
-                        return _clean_json_output(text)
+                    return _call_model(url, m, _no_tool)
                 except Exception:
                     continue
         raise RuntimeError("All Gemini models exhausted across all key slots.")
