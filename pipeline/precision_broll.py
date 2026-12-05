@@ -302,6 +302,16 @@ def fetch(query: str, format_type: str, segment_index, duration: float, narratio
             if ok_cut:
                 break
             print(f"[YTMoments] Segment {segment_index} cut rejected by frame inspection: {why_cut}")
+            _ln = yt_moments.LAST_USED.get(str(segment_index)) or {}
+            _bad_vid = str(_ln.get("id") or "")
+            if _bad_vid and re.search(
+                r"anachronism|wristwatch|digital watch|blue (?:plastic )?tarps?|green (?:mesh|plastic)|"
+                r"mesh fenc|plastic fenc|backyard|hobbyist|re-?enact(?:ment|or)?|"
+                r"watermark|baked[- ]in subtitles?|hardcoded subtitles?",
+                str(why_cut or ""), re.I,
+            ):
+                yt_moments.ban_sources([_bad_vid])
+                print(f"[YTMoments] Segment {segment_index}: banned systemic source {_bad_vid} after frame rejection")
             # drop the rejected clip AND its credit/winner sidecars (else the description credits a clip we never used)
             for _f in (yp, f"output/broll_{segment_index}_credit.json", f"output/broll_{segment_index}_winner.json"):
                 try:
