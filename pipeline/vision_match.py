@@ -195,6 +195,12 @@ def _parse_vision_json(raw: str) -> dict:
         res["is_valid"] = m_valid.group(1).lower() == "true"
     return res
 
+def _cand_text(cand: dict) -> str:
+    """Concatenate non-thought text parts from a Gemini candidate payload."""
+    parts = cand.get("content", {}).get("parts", []) if isinstance(cand, dict) else []
+    return "".join(p.get("text", "") for p in parts if isinstance(p, dict) and not p.get("thought")).strip()
+
+
 def vision_rank_broll_detailed(
     thumbnails: list[bytes],
     narration: str,
@@ -301,7 +307,7 @@ def vision_rank_broll_detailed(
             resp = _post_with_rotation(url, payload, timeout=20)
             if resp and resp.status_code == 200:
                 cand = resp.json().get("candidates", [{}])[0]
-                text_val = cand.get("content", {}).get("parts", [{}])[0].get("text", "")
+                text_val = _cand_text(cand)
                 if text_val:
                     break
         except Exception as e:
@@ -314,7 +320,7 @@ def vision_rank_broll_detailed(
 
     try:
         cand = resp.json().get("candidates", [{}])[0]
-        raw = cand.get("content", {}).get("parts", [{}])[0].get("text", "")
+        raw = _cand_text(cand)
         if not raw:
             return None, False, []
         data = _parse_vision_json(raw)
@@ -361,6 +367,10 @@ def vision_rank_broll_detailed(
 
         # Check model's best_index if confidence is valid
         if found and isinstance(idx, int) and 0 <= idx < len(thumbnails) and confidence >= 70:
+            while len(norm_scores) < len(thumbnails):
+                norm_scores.append(0)
+            if norm_scores[idx] < confidence:
+                norm_scores[idx] = confidence
             quality = "flawless" if confidence >= 85 else "strong"
             print(f"[VisionMatch] Accepted {quality} index {idx} (confidence={confidence})")
             return idx, True, norm_scores
@@ -498,7 +508,7 @@ def verify_video_frames(
             resp = _post_with_rotation(url, payload, timeout=20)
             if resp and resp.status_code == 200:
                 cand = resp.json().get("candidates", [{}])[0]
-                text_val = cand.get("content", {}).get("parts", [{}])[0].get("text", "")
+                text_val = _cand_text(cand)
                 if text_val:
                     break
         except Exception as e:
@@ -514,7 +524,7 @@ def verify_video_frames(
 
     try:
         cand = resp.json().get("candidates", [{}])[0]
-        raw = cand.get("content", {}).get("parts", [{}])[0].get("text", "")
+        raw = _cand_text(cand)
         if not raw:
             return False, "Vision model returned empty response parts"
         data = _parse_vision_json(raw)

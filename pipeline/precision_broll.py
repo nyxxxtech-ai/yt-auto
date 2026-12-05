@@ -414,6 +414,8 @@ def fetch(query: str, format_type: str, segment_index, duration: float, narratio
     best_idx, ok, scores = vision_rank_broll_detailed(thumbs, narration, query, topic=topic)
     for c, s in zip(cands, scores or []):
         c["_vscore"] = int(s or 0)
+    if ok and isinstance(best_idx, int) and 0 <= best_idx < len(cands) and cands[best_idx].get("_vscore", 0) < amin:
+        cands[best_idx]["_vscore"] = amin
     ranked = sorted(cands, key=lambda c: (c.get("_vscore", 0), c["_tscore"]), reverse=True)
     print(f"[Precision] Segment {segment_index}: vision scores " +
           ", ".join(f"{c.get('source')}:{c.get('_vscore', 0)}" for c in ranked[:6]))
