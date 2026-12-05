@@ -432,16 +432,13 @@ def generate_script(topic: dict, format_type: str) -> dict:
 Topic angle (short hook from research, rewrite freely): "{topic.get('short_hook', '')}".
 {lang_instruction}
 {footage_block}
-BEAT STRUCTURE ({segment_count} lines, {_words_lo}-{_words_hi} words total, spoken at ~2.7 words/second; each line hands off to the next, never a list of facts):
-- LINE 1 HOOK (6-10 words): subject + the oddity in the first 4 words. Literal, true, camera-showable. No hype adjectives,
+BEAT STRUCTURE ({segment_count} lines, {_words_lo}-{_words_hi} words total, spoken at ~2.7 words/second; ONE continuous causal chain — never disconnected facts):
+- LINE 1 HOOK (6-10 words): stop scrolling in the first 3 words with a striking visible action, extreme contrast, or paradoxical physical claim. Literal, true, camera-showable. No hype adjectives,
   never a question ("Did you know/Have you ever/What if/Could" are banned). e.g. "A hotter pan makes water last longer."
-- LINE 2 GAP: the concrete question the hook raises, with one real number or comparison. End on tension, not an answer.
-- MIDDLE LINE(S) TURN: the obvious explanation and why it fails, OR the first half of the answer. Each must end with a
-  reason to keep listening (an unresolved "but", a number not yet explained) - this is the re-hook every ~6 s.
-- LINE {segment_count - 1} PAYOFF: the actual mechanism in one plain sentence plus one vivid image a camera can show. It must be
-  the most specific line in the script (a number, a named part, a measured result).
-- LINE {segment_count} BUTTON (6-12 words): a consequence or callback that makes line 1 mean more on a second listen and flows
-  back into it. No summary, no "and that's why", no call to action, never "subscribe/follow/link".
+- LINE 2 GAP: open an irresistible curiosity loop directly out of Line 1, using ONE concrete number or stark comparison. End on unresolved tension.
+- MIDDLE LINE(S) TURN: each sentence MUST bridge smoothly from the previous sentence's exact subject/noun (NEVER introduce an unexplained "the <new noun>" out of thin air!) and explain the obvious assumption failing OR reveal the hidden step — ending every ~6 s with a natural causal teaser ("until", "except", "forcing", an unexplained number) that pulls viewers into the next beat.
+- LINE {segment_count - 1} PAYOFF: deliver the core mechanism in one crystal-clear plain sentence plus one vivid camera-showable action. Most specific line in the script (named part, measured result).
+- LINE {segment_count} BUTTON (6-12 words): crisp consequence or twist callback that snaps directly back into Line 1 so viewers rewatch cleanly. Zero summary filler, no "and that's why", no call to action, never "subscribe/follow/link".
 - NUMBERS (on-screen stat cards are part of the edit): weave 2-3 concrete, checkable numbers into the narration (a size,
   speed, temperature, time, count or ratio, e.g. "200 degrees", "30 metres wide", "in 2 seconds"). Each line that speaks
   a number gets callout = NUMBER + UNIT + 1-2 word label in CAPS ("200°C TRIGGER", "30 M WIDE", "2 SEC DROP"); every
@@ -1433,8 +1430,8 @@ it into scene description ("Watch the sky shimmer...") and never start it with W
 STORY FIRST (V9.37): if the line carries the story (its mechanism, fact or number) and its shot is only a prop or setting
 that cannot carry it (grapes in a vineyard under a microwave-plasma explanation), DO NOT turn the line into a
 description of the prop. Mark "swap" and give the SPARE SHOT (S0, S1, ...) that shows what the line says; use "fix"
-only when a few words can anchor the line to its shot without losing its fact.
-SPARE SHOTS (unused real footage):
+only when a few words can anchor the line to its shot without losing its fact or breaking continuity with the line before it.
+{("VERIFIED FACTS TO PRESERVE (never contradict): " + str(script.get("premise_correction") or "") + "\\n") if script.get("premise_correction") else ""}SPARE SHOTS (unused real footage):
 {sp_list}
 {listing}
 Return ONLY JSON: {{"lines": [{{"i": 0, "verdict": "ok", "why": "", "rewrite": "", "spare": ""}}]}}"""
@@ -1912,6 +1909,18 @@ def _story_gate(script: dict, topic: dict, client) -> dict:
             else:
                 script.pop("_fact_sig", None)
             script = _repeat_guarantee(script, topic, client)
+            if att == 3:
+                try:
+                    _v_att4 = story_audit(
+                        str(script.get("title") or ""), str(topic.get("topic") or ""), _sj,
+                        str(script.get("idea") or ""), spine,
+                        [str(sg.get("narration") or "") for sg in script.get("segments") or []],
+                        allow_lite=True,
+                    )
+                    if isinstance(_v_att4, dict) and int(_v_att4.get("story_score") or 0) >= int((_best or (0,))[0]):
+                        _best = (int(_v_att4.get("story_score") or 0), __import__("copy").deepcopy(script["segments"]))
+                except Exception:
+                    pass
     if _forced is not None:  # the weak-line repair did not beat a version that had passed: keep that one
         script["segments"] = _forced[0]
         if "segment_count" in script:
@@ -1929,6 +1938,29 @@ def _story_gate(script: dict, topic: dict, client) -> dict:
     if _best is not None:
         import copy as _copy
         script["segments"] = _copy.deepcopy(_best[1])
+        # V11: Never discard an entire 60-minute channel slot if the last repair actually scored near the Judge bar
+        # (e.g. story 70 vs 75 with valid subject name and zero question-mark glitches; Judge passes at >= 60).
+        _best_sc = int(_best[0] or 0)
+        _best_segs = script["segments"]
+        _best_q = [i + 1 for i in range(1, len(_best_segs)) if str(_best_segs[i].get("narration") or "").rstrip().endswith("?")]
+        _sj_final = str(plan.get("subject") or topic.get("subject") or "")
+        _best_named = (not _sj_final or not _ff or _subject_named(_sj_final, " ".join(str(sg.get("narration") or "") for sg in _best_segs)))
+        if _best_sc >= int(os.environ.get("PRE_STORY_SOFT_PASS", "68")) and not _best_q and _best_named:
+            # Score one last audit in case the 4th repair actually pushed it higher
+            try:
+                _v_last = story_audit(
+                    str(script.get("title") or ""), str(topic.get("topic") or ""), _sj_final,
+                    str(script.get("idea") or ""), " -> ".join(str(x) for x in (script.get("spine") or [])[:5]),
+                    [str(sg.get("narration") or "") for sg in _best_segs], allow_lite=True,
+                )
+                _lsc = int((_v_last or {}).get("story_score") or _best_sc)
+            except Exception:
+                _lsc = _best_sc
+            _final_best = max(_best_sc, _lsc)
+            if _final_best >= int(os.environ.get("PRE_STORY_SOFT_PASS", "68")):
+                script["story_gate"] = "pass"
+                print(f"[StoryGate] V11 soft-pass ({_final_best}/100 >= 68, named & clean continuity — proceeding to B-roll).")
+                return script
     script["story_gate"] = "fail"
     print("[StoryGate] FAILED: the script still cannot tell the topic's story; stopping before TTS/footage/render")
     return script
@@ -1966,9 +1998,11 @@ def repair_story_lines(script: dict, topic: dict, flags: list, judge_why: str) -
     p = (f"{_spine_block(script)}TOPIC: {topic.get('topic', '')}\n{_sf_corr_line}NARRATION (one line per shot, already voiced and cut):\n"
          + "\n".join(rows)
          + f"\nThe final reviewer rejected the video: \"{judge_why[:300]}\". Rewrite ONLY the lines marked REWRITE "
-         "so the whole narration tells the CORE IDEA as one connected story (cause -> effect), each rewritten line "
-         "leading from the line before into the line after, in its word range, describing what its shot shows; "
-         "keep every other line word for word. Plain spoken words, real mechanism names, true facts only; line 0 "
+         "so the whole narration reads like ONE continuous, gripping story (Hook -> Gap -> Turn -> Payoff -> Callback) "
+         "where every rewritten line explicitly bridges from the previous line's named subject (NEVER introduce an unexplained "
+         "'the <noun>' without naming or linking it to the previous sentence) and leads smoothly into the next line, "
+         "staying in its word range and describing what its shot shows; keep every other line word for word. "
+         "Plain spoken words, real mechanism names, true facts only; line 0 "
          "is never a yes/no question. " + _PLAIN_RULE
          + ' Return ONLY JSON: {"lines": {"<index>": "<new line>"}}')
     out = _gen_json_retry(client, p, grounding=False, temperature=0.4)

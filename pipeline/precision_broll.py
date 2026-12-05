@@ -245,9 +245,9 @@ def fetch(query: str, format_type: str, segment_index, duration: float, narratio
         _sp = {}
     shows = _sp.get("shows", "")
     must = _sp.get("must", [])
-    if shows:
-        narration = f"{narration} || SHOT MUST LITERALLY SHOW: {shows}"  # vision + inspection judge against the shot
     repair = os.environ.get("BROLL_REPAIR_MODE") == "1"  # judge rejected the planned shot: honour repair queries
+    if shows and not repair and not broad:
+        narration = f"{narration} || SHOT MUST LITERALLY SHOW: {shows}"  # vision + inspection judge against the shot
     if _sp.get("query") and not broad and not repair:
         alt_queries = [query] + list(alt_queries or [])
         query = _sp["query"]
@@ -397,25 +397,31 @@ def fetch(query: str, format_type: str, segment_index, duration: float, narratio
             sc -= 20
         c["_tscore"] = sc
     pool.sort(key=lambda c: c["_tscore"], reverse=True)
-    if subject and any(subject & _stems(f"{c.get('title', '')} {' '.join(c.get('tags') or [])}") for c in pool):
-        pool = [c for c in pool if c["_tscore"] >= 40] or pool
-    short = pool[:8]
+    if not repair and subject and any(subject & _stems(f"{c.get('title', '')} {' '.join(c.get('tags') or [])}") for c in pool):
+        # Keep top subject-literal hits + diverse high-scoring open/stock clips so semantic stock is never starved
+        _sub_ok = [c for c in pool if c["_tscore"] >= 40]
+        if len(_sub_ok) >= 4:
+            pool = _sub_ok
+    short = pool[:12]
 
     with ThreadPoolExecutor(max_workers=4) as ex:
         strips = list(ex.map(_strip, short))
     cands = [c for c, s in zip(short, strips) if s]
     thumbs = [s for s in strips if s]
-    # V7.3 local CLIP pre-rank: Gemini (quota-limited) only sees the 5 most plausible clips
-    if len(cands) > 5:
+    # V7.3 local CLIP pre-rank: Gemini (quota-limited) only sees the 6 most plausible clips
+    if len(cands) > 6:
         try:
             from pipeline import clip_rank
-            sim = clip_rank.similarity(thumbs, [shows or narration[:200], meta.get("subject") or query, query])
+            _q_hints = [narration[:200], query] + ([shows] if shows and not repair and not broad else [])
+            if meta.get("subject"):
+                _q_hints.append(meta["subject"])
+            sim = clip_rank.similarity(thumbs, [h for h in _q_hints if h])
             if sim is not None:
                 cs = sim.max(axis=1)
                 order = sorted(range(len(cands)), key=lambda i: -(float(cs[i]) * 300 + cands[i]["_tscore"] * 0.3))
-                cands = [cands[i] for i in order[:5]]
-                thumbs = [thumbs[i] for i in order[:5]]
-                print(f"[Precision] Segment {segment_index}: CLIP pre-rank kept 5/{len(order)} (top sim {float(cs.max()):.3f})")
+                cands = [cands[i] for i in order[:6]]
+                thumbs = [thumbs[i] for i in order[:6]]
+                print(f"[Precision] Segment {segment_index}: CLIP pre-rank kept 6/{len(order)} (top sim {float(cs.max()):.3f})")
         except Exception as _ce:
             print(f"[Precision] CLIP pre-rank skipped: {_ce}")
     if not cands:
@@ -430,11 +436,23 @@ def fetch(query: str, format_type: str, segment_index, duration: float, narratio
     print(f"[Precision] Segment {segment_index}: vision scores " +
           ", ".join(f"{c.get('source')}:{c.get('_vscore', 0)}" for c in ranked[:6]))
 
-    for c in ranked[:3]:
+    for c in ranked[:4]:
         if c.get("_vscore", 0) < amin:
             break
         if _finalize(pb, c, segment_index, out_path, w, h, duration, channel, used_urls, "MATCH",
                      query, narration, topic):
+            try:
+                from pipeline import visual_dedup as _vd
+                _is_dup, _dup_i, _dup_d = _vd.is_visual_duplicate(out_path, segment_index)
+                if _is_dup:
+                    print(f"[Precision] Segment {segment_index}: rejected visual duplicate of Seg {_dup_i + 1} (diff={_dup_d:.1f})")
+                    try:
+                        os.remove(out_path)
+                    except OSError:
+                        pass
+                    continue
+            except Exception:
+                pass
             sb = _second_shot(pb, c, ranked, segment_index, w, h, duration, channel, used_urls, query, narration, topic, amin)
             for r in ranked:
                 if r is not c and r is not sb and r.get("_vscore", 0) >= HOLD_MIN:

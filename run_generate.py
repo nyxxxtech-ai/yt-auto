@@ -421,6 +421,91 @@ def main():
                     idx, bpath = fut.result()
                     broll_files[idx] = bpath
             
+        from pipeline.judge import JudgeClient
+        judge = JudgeClient()
+
+        def _resolved_broll_target(idx_seg: int, seg_obj: dict) -> str:
+            base_q = (
+                seg_obj.get("broll_query")
+                or (seg_obj.get("broll_queries")[0] if seg_obj.get("broll_queries") else "")
+                or seg_obj.get("query")
+                or seg_obj.get("visual")
+                or seg_obj.get("narration", "")
+            )
+            win_p = f"output/broll_{idx_seg}_winner.json"
+            if os.path.exists(win_p):
+                try:
+                    wobj = json.load(open(win_p, "r"))
+                    mq = str(wobj.get("matched_query") or "").strip()
+                    if mq and wobj.get("engine") != "yt_moments" and not mq.startswith("hold from segment"):
+                        return f"{base_q} ({mq[:70]})" if base_q and mq.lower() != base_q.lower() else (base_q or mq)
+                except Exception:
+                    pass
+            return base_q
+
+        def _build_review_metadata() -> dict:
+            return {
+                "title": script.get("title", ""),
+                "segments": [
+                    {
+                        "id": seg.get("id", idx + 1),
+                        "narration": seg.get("narration", ""),
+                        "broll_query": _resolved_broll_target(idx, seg),
+                    }
+                    for idx, seg in enumerate(script.get("segments", []))
+                ]
+            }
+
+        # ── V11 Pre-Render Visual & Duplicate Gate (BEFORE expensive Phase 5/6/7 FFmpeg assembly) ──
+        if os.environ.get("PRE_RENDER_CLIP_GATE", "1") == "1" and broll_files:
+            from pipeline import surgical_repair as _sr
+            _pre_passes = int(os.environ.get("PRE_RENDER_SWAP_PASSES", "2"))
+            _check_idx = None
+            _pre_budget = float(os.environ.get("PRE_RENDER_GATE_BUDGET_S", "360"))
+            _t_pre = time.time()
+            for _pp_i in range(1, _pre_passes + 1):
+                if time.time() - _t_pre > _pre_budget:
+                    break
+                try:
+                    _pre_rep = judge.audit_pre_render_clips(_build_review_metadata(), only_indices=_check_idx)
+                except Exception as _pre_err:
+                    print(f"[Pre-Render Clip Gate] audit note (proceeding to render): {_pre_err}")
+                    break
+                _pre_fail = (_pre_rep or {}).get("failed_segments") or []
+                if not _pre_fail:
+                    print(f"✅ [Pre-Render Clip Gate] All {len(script['segments'])} raw B-roll clips verified unique & clean before FFmpeg assembly!")
+                    break
+                print(f"[Pre-Render Clip Gate] Pass {_pp_i}/{_pre_passes}: replacing failing clip(s) {_pre_fail} BEFORE assembly...")
+                # Ban systemic slop/anachronism/cartoon YouTube sources found before wasting render time
+                try:
+                    from pipeline import yt_moments as _ym_pre
+                    _bad_slop_ids = []
+                    _iss_txt = " ".join(_pre_rep.get("issues") or []).lower()
+                    for _fi in _pre_fail:
+                        _sp_p = f"output/broll_{_fi}_source.json"
+                        if os.path.exists(_sp_p):
+                            _so = json.load(open(_sp_p, "r"))
+                            _su = str(_so.get("source_url") or "")
+                            if _su:
+                                used_urls.add(_su)
+                            if "youtube.com" in _su and any(k in _iss_txt for k in ("slop", "backyard", "domestic", "anachron", "cgi", "cartoon", "blur")):
+                                _bad_slop_ids.append(_su.split("v=")[-1].split("&")[0])
+                    if _bad_slop_ids:
+                        _ym_pre.ban_sources(_bad_slop_ids, f"Pre-render gate slop/mismatch: {_iss_txt[:120]}")
+                except Exception:
+                    pass
+                _swapped = _sr.repair_segments_batch(
+                    _pre_fail, script, format_type=args.format, topic=topic.get("topic", ""),
+                    channel=channel_niche, report=_pre_rep, used_urls=used_urls,
+                    total_budget_seconds=max(90.0, _pre_budget - (time.time() - _t_pre)),
+                )
+                for _si in _swapped:
+                    if os.path.exists(f"output/broll_{_si}.mp4"):
+                        broll_files[_si] = f"output/broll_{_si}.mp4"
+                if not _swapped:
+                    break
+                _check_idx = list(_swapped)
+
         try:
             from pipeline import clip_rank as _cr
             _cr.release()  # V7.3: free local CLIP (~250 MB) before captions/music/render
@@ -446,42 +531,6 @@ def main():
         final_video = phase7.assemble_video(broll_files, audio_files, captions_ass, music_path, script, args.format)
         
         # ── Judge AI Quality Review Loop ──────────────────────────────────────
-        from pipeline.judge import JudgeClient
-        judge = JudgeClient()
-        
-        def _resolved_broll_target(idx_seg: int, seg_obj: dict) -> str:
-            base_q = (
-                seg_obj.get("broll_query")
-                or (seg_obj.get("broll_queries")[0] if seg_obj.get("broll_queries") else "")
-                or seg_obj.get("query")
-                or seg_obj.get("visual")
-                or seg_obj.get("narration", "")
-            )
-            win_p = f"output/broll_{idx_seg}_winner.json"
-            if os.path.exists(win_p):
-                try:
-                    wobj = json.load(open(win_p, "r"))
-                    mq = str(wobj.get("matched_query") or "").strip()
-                    # V10.25: never let a broad YouTube compilation/video title override the script's target entity
-                    if mq and wobj.get("engine") != "yt_moments" and not mq.startswith("hold from segment"):
-                        return f"{base_q} ({mq[:70]})" if base_q and mq.lower() != base_q.lower() else (base_q or mq)
-                except Exception:
-                    pass
-            return base_q
-
-        def _build_review_metadata() -> dict:
-            return {
-                "title": script.get("title", ""),
-                "segments": [
-                    {
-                        "id": seg.get("id", idx + 1),
-                        "narration": seg.get("narration", ""),
-                        "broll_query": _resolved_broll_target(idx, seg),
-                    }
-                    for idx, seg in enumerate(script.get("segments", []))
-                ]
-            }
-
         review_metadata = _build_review_metadata()
         
         max_attempts = int(os.environ.get("JUDGE_MAX_ATTEMPTS", "3"))

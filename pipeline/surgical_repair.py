@@ -263,6 +263,273 @@ def _apply_donor_frame_fallback(
     return True
 
 
+def _remove_stale_segment_files(seg_idx: int) -> None:
+    """Clear stale clip and metadata artifacts for `seg_idx` prior to replacement."""
+    for f_old in (
+        f"output/broll_{seg_idx}.mp4", f"output/broll_{seg_idx}_b.mp4", f"output/broll_{seg_idx}_b_src.jpg",
+        f"output/broll_{seg_idx}.jpg", f"output/broll_{seg_idx}_norm.mp4",
+        f"output/broll_{seg_idx}_normalized.mp4", f"output/broll_{seg_idx}_temp.mp4",
+        f"output/broll_{seg_idx}_credit.json", f"output/broll_{seg_idx}_source.json",
+        f"output/broll_{seg_idx}_winner.json", f"output/broll_{seg_idx}_card.flag",
+    ):
+        if os.path.exists(f_old):
+            try:
+                os.remove(f_old)
+            except OSError:
+                pass
+
+
+def _resolve_seg_duration(seg_idx: int, seg: Dict[str, Any]) -> float:
+    seg_id = seg.get("id", seg_idx + 1)
+    for cand in (f"output/tts_{seg_idx}.wav", f"output/tts_segment_{seg_id}.wav", f"output/tts_{seg_id}.wav"):
+        if os.path.exists(cand):
+            return get_wav_duration(cand)
+    return float(seg.get("duration_target") or 6.0)
+
+
+def _passes_visual_dedup(media_path: str, seg_idx: int, label: str = "") -> bool:
+    try:
+        from pipeline import visual_dedup as _vd
+        is_dup, dup_i, dup_d = _vd.is_visual_duplicate(media_path, seg_idx)
+        if is_dup:
+            print(f"  [Surgical Dedup] Rejected {label or 'candidate'} for Seg {seg_idx + 1}: duplicate of Seg {dup_i + 1} (diff={dup_d:.1f})")
+            return False
+    except Exception:
+        pass
+    return True
+
+
+def _extract_issue_for_segment(seg_idx: int, report: Optional[Dict[str, Any]]) -> str:
+    if not report:
+        return ""
+    for iss in (report.get("issues") or []):
+        s = str(iss or "")
+        if f"Segment {seg_idx + 1}" in s or f"segment {seg_idx + 1}" in s:
+            return s
+    return str(report.get("reason") or "")[:240]
+
+
+def replace_single_segment(
+    seg_idx: int,
+    script: Dict[str, Any],
+    format_type: str = "short",
+    topic: str = "",
+    channel: str = "general",
+    report: Optional[Dict[str, Any]] = None,
+    used_urls: Optional[set] = None,
+    budget_seconds: float = 135.0,
+    allow_donor_fallback: bool = True,
+) -> bool:
+    """
+    V11 single-segment surgical swap using diverse multi-angle web sources
+    (Pexels, Pixabay, Coverr, Wikimedia, NASA, DVIDS, Europeana, ESO, YouTube CC, HD archives)
+    plus mandatory frame inspection & cross-segment pixel-diff deduplication.
+    """
+    segments = script.get("segments") or []
+    if seg_idx < 0 or seg_idx >= len(segments):
+        return False
+    if used_urls is None:
+        used_urls = set()
+
+    seg = segments[seg_idx]
+    narration = seg.get("narration") or seg.get("text") or ""
+    dur = _resolve_seg_duration(seg_idx, seg)
+    w, h = (1080, 1920) if format_type == "short" else (1920, 1080)
+    out_path = f"output/broll_{seg_idx}.mp4"
+    t_seg_start = time.time()
+
+    # Preserve old URL/source fingerprint before deleting stale winner metadata so we never re-pick the failed clip
+    for meta_p in (f"output/broll_{seg_idx}_source.json", f"output/broll_{seg_idx}_credit.json"):
+        if os.path.exists(meta_p):
+            try:
+                with open(meta_p, "r") as mf:
+                    mobj = json.load(mf)
+                for u_k in ("source_url", "video_url"):
+                    if mobj.get(u_k):
+                        used_urls.add(str(mobj[u_k]))
+            except Exception:
+                pass
+
+    _remove_stale_segment_files(seg_idx)
+
+    issue = _extract_issue_for_segment(seg_idx, report)
+    surgical_queries = _generate_surgical_queries(seg, topic, channel, report)
+    print(f"\n[Surgical Action] Segment {seg_idx + 1}: diverse web scan...")
+    print(f"  Queries: {surgical_queries[:4]}" + (f" | Fix: {issue[:120]}" if issue else ""))
+
+    from pipeline.phase4_broll import (
+        fetch_broll,
+        _score_candidate,
+        _save_broll_source_meta,
+    )
+
+    repaired = False
+    # Step 1: Multi-angle open/stock diverse scan (Coverr + Pexels + Pixabay + Wikimedia + NASA + DVIDS + Europeana + ESO)
+    try:
+        from pipeline import open_sources as _osrc
+        from pipeline.vision_match import vision_rank_broll_detailed
+        import requests as _req
+
+        angles, web_cands = _osrc.diverse_web_broll_scan(
+            subject=topic or surgical_queries[0],
+            narration=narration,
+            query=surgical_queries[0],
+            niche=channel,
+            issue=issue,
+            exclude_ids=used_urls,
+            n_per=4,
+        )
+        for aq in angles:
+            if aq not in surgical_queries:
+                surgical_queries.append(aq)
+
+        if web_cands:
+            web_cands = _osrc.prescreen(
+                web_cands[:28], [narration[:180], surgical_queries[0], topic or surgical_queries[0]], keep=10
+            )
+        # Fetch multi-frame thumbnails/collages and rank in one batch via Gemini Vision
+        thumbs, scored_cands = [], []
+        for cand in web_cands:
+            if cand.get("url") in used_urls:
+                continue
+            pfs = [u for _, u in (cand.get("preview_frames") or []) if u]
+            if not pfs:
+                continue
+            try:
+                resp = _req.get(pfs[len(pfs) // 2], timeout=8, headers={"User-Agent": "yt-auto-fleet/2.0"})
+                if resp.status_code == 200 and len(resp.content) > 2000:
+                    thumbs.append(resp.content)
+                    scored_cands.append(cand)
+            except Exception:
+                continue
+            if len(thumbs) >= 8:
+                break
+
+        if scored_cands:
+            best_idx, match_ok, cand_scores = vision_rank_broll_detailed(
+                thumbs, narration, surgical_queries[0], topic=topic
+            )
+            order = sorted(
+                range(len(scored_cands)),
+                key=lambda idx: (
+                    (cand_scores[idx] if cand_scores and idx < len(cand_scores) else 0),
+                    1 if idx == best_idx else 0,
+                ),
+                reverse=True,
+            )
+            for idx in order[:4]:
+                if time.time() - t_seg_start > budget_seconds * 0.55:
+                    break
+                vscore = cand_scores[idx] if cand_scores and idx < len(cand_scores) else 0
+                if not match_ok and vscore < 60:
+                    break
+                cand = scored_cands[idx]
+                v_url = cand.get("url")
+                if not v_url or v_url in used_urls:
+                    continue
+                temp_v = f"output/surgical_temp_web_{seg_idx}.mp4"
+                try:
+                    if _download_video_robust(v_url, temp_v, f"surg_web_{seg_idx}", candidate_info=cand,
+                                              query=surgical_queries[0], narration=narration, topic=topic):
+                        passed, rsn = _deep_inspect_video_frames(
+                            temp_v, query=surgical_queries[0], narration=narration, topic=topic
+                        )
+                        if passed and _passes_visual_dedup(temp_v, seg_idx, cand.get("source", "web")):
+                            _image_to_ken_burns_video(temp_v, out_path, w, h, dur, niche=channel)
+                            used_urls.add(v_url)
+                            _save_broll_source_meta(seg_idx, f"{str(cand.get('source', 'WEB')).upper()} // FOOTAGE", v_url)
+                            with open(f"output/broll_{seg_idx}_winner.json", "w") as wf:
+                                json.dump({"matched_query": cand.get("title") or surgical_queries[0], "source": cand.get("source", "")}, wf)
+                            print(f"  ✅ [Surgical Diverse Web Match] Seg {seg_idx + 1} <- {cand.get('source')} (vscore={vscore})")
+                            repaired = True
+                            break
+                        else:
+                            used_urls.add(v_url)
+                finally:
+                    if os.path.exists(temp_v):
+                        try:
+                            os.remove(temp_v)
+                        except OSError:
+                            pass
+    except Exception as _web_err:
+        print(f"  [Surgical Diverse Web Note] Seg {seg_idx + 1}: {_web_err}")
+
+    # Step 2: Full unified Phase 4 fetch_broll in REPAIR mode (skips stale shot_plan.shows, tries YouTube CC + Wikipedia/Openverse/Smithsonian + _passes_dedup)
+    if not repaired and time.time() - t_seg_start < budget_seconds:
+        prev_repair_env = os.environ.get("BROLL_REPAIR_MODE")
+        prev_issue_env = os.environ.get(f"BROLL_ISSUE_{seg_idx}")
+        os.environ["BROLL_REPAIR_MODE"] = "1"
+        if issue:
+            os.environ[f"BROLL_ISSUE_{seg_idx}"] = issue
+        try:
+            got_path = fetch_broll(
+                surgical_queries[0],
+                format_type,
+                seg_idx,
+                duration=dur,
+                narration=narration,
+                alt_queries=surgical_queries[1:5],
+                used_urls=used_urls,
+                channel=channel,
+                topic=topic,
+            )
+            if got_path and os.path.exists(got_path) and os.path.getsize(got_path) > 10_000:
+                if _passes_visual_dedup(got_path, seg_idx, "phase4_repair"):
+                    repaired = True
+                else:
+                    _remove_stale_segment_files(seg_idx)
+        except Exception as _f_err:
+            print(f"  [Surgical Phase4 Repair Note] Seg {seg_idx + 1}: {_f_err}")
+        finally:
+            if prev_repair_env is None:
+                os.environ.pop("BROLL_REPAIR_MODE", None)
+            else:
+                os.environ["BROLL_REPAIR_MODE"] = prev_repair_env
+            if prev_issue_env is None:
+                os.environ.pop(f"BROLL_ISSUE_{seg_idx}", None)
+            else:
+                os.environ[f"BROLL_ISSUE_{seg_idx}"] = prev_issue_env
+
+    # Step 3: Optional donor/archival fallback if requested
+    if not repaired and allow_donor_fallback:
+        print(f"  [Surgical Fallback] Web scans exhausted for Seg {seg_idx + 1}; applying archival/donor fallback...")
+        repaired = _apply_donor_frame_fallback(
+            seg_idx, script, out_path, w, h, dur, channel,
+            topic=topic, extra_queries=surgical_queries, used_urls=used_urls, allow_donor_crop=True,
+        )
+    return bool(repaired and os.path.exists(out_path) and os.path.getsize(out_path) > 10_000)
+
+
+def repair_segments_batch(
+    failed_segs: List[int],
+    script: Dict[str, Any],
+    format_type: str = "short",
+    topic: str = "",
+    channel: str = "general",
+    report: Optional[Dict[str, Any]] = None,
+    used_urls: Optional[set] = None,
+    total_budget_seconds: float = 360.0,
+) -> List[int]:
+    """V11 batch wrapper replacing only failing segments in-place before or between renders."""
+    if used_urls is None:
+        used_urls = set()
+    t0 = time.time()
+    replaced = []
+    for idx in failed_segs:
+        if time.time() - t0 > total_budget_seconds:
+            print(f"[Surgical Batch] Budget {total_budget_seconds:.0f}s reached; replaced {replaced}.")
+            break
+        ok = replace_single_segment(
+            idx, script, format_type=format_type, topic=topic, channel=channel,
+            report=report, used_urls=used_urls,
+            budget_seconds=max(60.0, min(140.0, (total_budget_seconds - (time.time() - t0)))),
+            allow_donor_fallback=True,
+        )
+        if ok:
+            replaced.append(idx)
+    return replaced
+
+
 def surgical_repair_and_reverify(
     video_path: str = "output/final_short.mp4",
     report: Optional[Dict[str, Any]] = None,
@@ -334,12 +601,16 @@ def surgical_repair_and_reverify(
         if not isinstance(failed_segs, list):
             failed_segs = []
 
-        # Parse from issues or reason if empty
+        # Parse 1-based "Segment N" mentions from issues/reason if failed_segments wasn't supplied
         if not failed_segs:
             issues_text = " ".join(report.get("issues", [])) + " " + report.get("reason", "")
             found_indices = re.findall(r'[Ss]egment\s*(\d+)', issues_text)
             if found_indices:
-                failed_segs = list(set(int(x) for x in found_indices if int(x) < num_segs))
+                failed_segs = sorted({
+                    int(x) - 1 if 1 <= int(x) <= num_segs else int(x)
+                    for x in found_indices
+                    if 0 <= (int(x) - 1 if 1 <= int(x) <= num_segs else int(x)) < num_segs
+                })
 
         # Check for static synthetic images
         if not failed_segs:
@@ -351,220 +622,19 @@ def surgical_repair_and_reverify(
             print("[Surgical Action] No specific failed segments flagged. Auditing all segments for weak matches.")
             failed_segs = list(range(num_segs))
 
-        print(f"[Surgical Action] Targeting failed segments: {failed_segs}")
+        print(f"[Surgical Action] Targeting failed segments (0-based): {failed_segs}")
 
-        # 2. Surgically replace each failed segment
-        for seg_idx in failed_segs:
-            if seg_idx < 0 or seg_idx >= num_segs:
-                continue
-
-            seg = segments[seg_idx]
-            narration = seg.get("narration") or seg.get("text") or ""
-            base_query = seg.get("broll_query") or ""
-            tts_path = f"output/tts_{seg_idx}.wav"
-            dur = get_wav_duration(tts_path) if os.path.exists(tts_path) else 6.0
-            out_path = f"output/broll_{seg_idx}.mp4"
-
-            if time.time() - repair_start_time > 8 * 60:
-                print(f"  [Surgical Action] Runtime budget reached 8m. Fast-fallback to authentic donor frame for Segment {seg_idx}.")
-                _apply_donor_frame_fallback(seg_idx, script, out_path, w, h, dur, channel, topic=topic)
-                continue
-
-            # Remove previous bad files
-            for f_old in [
-                out_path, f"output/broll_{seg_idx}_b.mp4", f"output/broll_{seg_idx}_b_src.jpg",
-                f"output/broll_{seg_idx}.jpg", f"output/broll_{seg_idx}_norm.mp4",
-                f"output/broll_{seg_idx}_normalized.mp4", f"output/broll_{seg_idx}_temp.mp4",
-                f"output/broll_{seg_idx}_credit.json", f"output/broll_{seg_idx}_source.json",
-                f"output/broll_{seg_idx}_winner.json"
-            ]:
-                if os.path.exists(f_old):
-                    try: os.remove(f_old)
-                    except Exception: pass
-
-            surgical_queries = _generate_surgical_queries(seg, topic, channel, report)
-            print(f"\n[Surgical Action] Segment {seg_idx}: Sourcing replacement footage...")
-            print(f"  Queries to try: {surgical_queries[:4]}")
-
-            repaired = False
-            try:
-                from pipeline.phase4_broll import (
-                    is_youtube_dl_disabled as _yt_dl_off,
-                    _score_candidate,
-                    _verify_image_file_with_vision,
-                    _validate_and_normalize_image,
-                    _save_broll_source_meta,
-                )
-                yt_off = _yt_dl_off()
-            except Exception:
-                yt_off = False
-                _score_candidate = None
-                _verify_image_file_with_vision = None
-                _validate_and_normalize_image = None
-                _save_broll_source_meta = None
-
-            def _try_commercial_stock_repair(src_label: str, cands_fn, temp_prefix: str) -> bool:
-                import requests as _req
-                downloads_done = 0
-                for sq in surgical_queries[:2]:
-                    if time.time() - repair_start_time > 150:
-                        return False
-                    try:
-                        cands = cands_fn(sq) or []
-                        scored = []
-                        for cand in cands:
-                            sc = _score_candidate(cand, sq, topic=topic, channel=channel) if _score_candidate else 100.0
-                            if sc >= 55.0:
-                                scored.append((sc, cand))
-                        scored.sort(key=lambda x: x[0], reverse=True)
-                        for sc, cand in scored[:3]:
-                            v_url = cand.get("video_url")
-                            if not v_url or v_url in used_urls or downloads_done >= 2:
-                                continue
-                            # Pre-screen tiny thumbnail with vision before burning CPU/bandwidth on MP4 download
-                            thumb_u = cand.get("thumb_url")
-                            if thumb_u and _verify_image_file_with_vision and _validate_and_normalize_image:
-                                tmp_th = f"output/surgical_thumb_{seg_idx}.jpg"
-                                try:
-                                    rt = _req.get(thumb_u, timeout=10, headers={"User-Agent": "yt-auto-fleet/2.0"})
-                                    if rt.status_code == 200 and len(rt.content) > 2000:
-                                        with open(tmp_th, "wb") as tf:
-                                            tf.write(rt.content)
-                                        if _validate_and_normalize_image(tmp_th):
-                                            ok_th, _ = _verify_image_file_with_vision(tmp_th, narration=narration, query=sq, topic=topic)
-                                            if not ok_th:
-                                                used_urls.add(v_url)
-                                                continue
-                                except Exception:
-                                    pass
-                                finally:
-                                    if os.path.exists(tmp_th):
-                                        try: os.remove(tmp_th)
-                                        except Exception: pass
-                            temp_v = f"output/surgical_temp_{temp_prefix}_{seg_idx}.mp4"
-                            downloads_done += 1
-                            if _download_video_robust(v_url, temp_v, f"surg_{temp_prefix}_{seg_idx}", candidate_info=cand):
-                                passed, rsn = _deep_inspect_video_frames(temp_v, query=sq, narration=narration, topic=topic)
-                                if passed:
-                                    print(f"  ✅ [Surgical {src_label} Match] Segment {seg_idx} verified!")
-                                    _image_to_ken_burns_video(temp_v, out_path, w, h, dur, niche=channel)
-                                    used_urls.add(v_url)
-                                    if _save_broll_source_meta:
-                                        _save_broll_source_meta(seg_idx, f"{src_label.upper()} // FOOTAGE", v_url)
-                                    if os.path.exists(temp_v):
-                                        try: os.remove(temp_v)
-                                        except Exception: pass
-                                    return True
-                                if os.path.exists(temp_v):
-                                    try: os.remove(temp_v)
-                                    except Exception: pass
-                    except Exception as e:
-                        print(f"  [Surgical {src_label} Error]: {e}")
-                return False
-
-            # Search priority 1: Wikimedia Commons video (max 2 queries)
-            if not repaired:
-                for sq in surgical_queries[:2]:
-                    if time.time() - repair_start_time > 150:
-                        break
-                    try:
-                        wm_url = _wikimedia_video(sq, used_urls=used_urls)
-                        if wm_url and wm_url not in used_urls:
-                            temp_v = f"output/surgical_temp_wm_{seg_idx}.mp4"
-                            if _download_video_robust(wm_url, temp_v, f"surg_wm_{seg_idx}"):
-                                passed, rsn = _deep_inspect_video_frames(temp_v, query=sq, narration=narration, topic=topic)
-                                if passed:
-                                    print(f"  ✅ [Surgical Wikimedia Match] Segment {seg_idx} verified via Wikimedia!")
-                                    _image_to_ken_burns_video(temp_v, out_path, w, h, dur, niche=channel)
-                                    used_urls.add(wm_url)
-                                    repaired = True
-                                    if os.path.exists(temp_v):
-                                        try: os.remove(temp_v)
-                                        except Exception: pass
-                                    break
-                    except Exception as e:
-                        print(f"  [Surgical Wikimedia Error]: {e}")
-
-            # Search priority 2: Pre-scored & thumbnail-verified Pexels / Pixabay video (capped 2 downloads each)
-            orient = "portrait" if format_type == "short" else "landscape"
-            if not repaired:
-                repaired = _try_commercial_stock_repair(
-                    "Pexels", lambda sq: _pexels_candidates(sq, orientation=orient, n=4), "pex"
-                )
-            if not repaired:
-                repaired = _try_commercial_stock_repair(
-                    "Pixabay", lambda sq: _pixabay_candidates(sq, n=4), "pix"
-                )
-
-            # Search priority 3: Fast Curated Documentary & Archival Photography (2.5D Print-Lift) before slow scrapers
-            if not repaired:
-                repaired = _apply_donor_frame_fallback(
-                    seg_idx, script, out_path, w, h, dur, channel,
-                    topic=topic, extra_queries=surgical_queries, used_urls=used_urls, allow_donor_crop=False,
-                )
-
-            # Search priority 4: Archive.org moving image video (1 query, bounded budget)
-            if not repaired and time.time() - repair_start_time <= 150:
-                for sq in surgical_queries[:1]:
-                    try:
-                        arch_url = _archive_video(sq, used_urls=used_urls)
-                        if arch_url and arch_url not in used_urls:
-                            temp_v = f"output/surgical_temp_arch_{seg_idx}.mp4"
-                            if _download_video_robust(arch_url, temp_v, f"surg_arch_{seg_idx}"):
-                                passed, rsn = _deep_inspect_video_frames(temp_v, query=sq, narration=narration, topic=topic)
-                                if passed:
-                                    print(f"  ✅ [Surgical Archive.org Match] Segment {seg_idx} verified via Archive.org!")
-                                    _image_to_ken_burns_video(temp_v, out_path, w, h, dur, niche=channel)
-                                    used_urls.add(arch_url)
-                                    repaired = True
-                                    if os.path.exists(temp_v):
-                                        try: os.remove(temp_v)
-                                        except Exception: pass
-                                    break
-                    except Exception as e:
-                        print(f"  [Surgical Archive Error]: {e}")
-
-            # Search priority 5: YouTube authentic footage (skipped if runner transport blocked or >150s budget)
-            if not repaired and not yt_off:
-                for sq in surgical_queries[:2]:
-                    if time.time() - repair_start_time > 150:
-                        print(f"  [Surgical Action] Reached 150s search budget. Final fallback for Segment {seg_idx}.")
-                        break
-                    try:
-                        cands = _youtube_candidates(sq, n=2)
-                        for cand in cands:
-                            v_url = cand.get("video_url")
-                            if not v_url or v_url in used_urls:
-                                continue
-                            temp_v = f"output/surgical_temp_{seg_idx}.mp4"
-                            if _download_video_robust(v_url, temp_v, f"surg_{seg_idx}", candidate_info=cand):
-                                passed, rsn = _deep_inspect_video_frames(temp_v, query=sq, narration=narration, topic=topic)
-                                if passed:
-                                    print(f"  ✅ [Surgical YouTube Match] Segment {seg_idx} verified with '{cand.get('title', '')}'!")
-                                    _image_to_ken_burns_video(temp_v, out_path, w, h, dur, niche=channel)
-                                    used_urls.add(v_url)
-                                    repaired = True
-                                    if os.path.exists(temp_v):
-                                        try: os.remove(temp_v)
-                                        except Exception: pass
-                                    break
-                                else:
-                                    print(f"  ❌ Candidate rejected by vision inspection: {rsn}")
-                                    if os.path.exists(temp_v):
-                                        try: os.remove(temp_v)
-                                        except Exception: pass
-                        if repaired:
-                            break
-                    except Exception as e:
-                        print(f"  [Surgical YouTube Error]: {e}")
-
-            # Final Fail-safe: Adjacent donor angle / documentary evidence plate
-            if not repaired:
-                print(f"  [Surgical Fallback] External search exhausted for Segment {seg_idx}. Applying donor/evidence failsafe...")
-                _apply_donor_frame_fallback(
-                    seg_idx, script, out_path, w, h, dur, channel,
-                    topic=topic, extra_queries=surgical_queries, used_urls=used_urls, allow_donor_crop=True,
-                )
+        # 2. Surgically replace ONLY failing segments via unified V11 diverse web engine
+        repair_segments_batch(
+            failed_segs,
+            script,
+            format_type=format_type,
+            topic=topic,
+            channel=channel,
+            report=report,
+            used_urls=used_urls,
+            total_budget_seconds=max(120.0, 600.0 - (time.time() - repair_start_time)),
+        )
 
         # 3. Surgical Re-Assembly
         broll_files = []

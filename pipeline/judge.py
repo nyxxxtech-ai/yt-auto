@@ -312,30 +312,43 @@ class JudgeClient:
     def __init__(self):
         self.base_url = GEMINI_API_BASE
 
-    def _forensic_review_segments(self, video_path: str, metadata: dict) -> dict | None:
+    def audit_pre_render_clips(self, metadata: dict, only_indices: list[int] | None = None) -> dict | None:
+        """
+        V11 Pre-Render Visual & Duplicate Gate:
+        Audits raw output/broll_{i}.mp4 clips (luminance, cross-segment duplicates, multi-frame Vision slop/mismatch)
+        BEFORE expensive Phase 5/6/7 FFmpeg assembly so bad clips swap surgically in seconds.
+        """
+        return self._forensic_review_segments(None, metadata, pre_render=True, only_indices=only_indices)
+
+    def _forensic_review_segments(self, video_path: str | None, metadata: dict,
+                                  pre_render: bool = False, only_indices: list[int] | None = None) -> dict | None:
         """
         Forensic Per-Segment Quality Gate:
         1. Checks for visual duplicates across all segments (deterministic pixel diff).
-        2. Extracts mid-frame of each segment.
+        2. Extracts mid-frame (or multi-point filmstrip in pre-render mode) of each segment.
         3. Scrutinizes each segment frame with Gemini Flash Vision against domain rules.
         """
         import numpy as np
         from PIL import Image
+        from pipeline import visual_dedup as _vd
 
         segments = metadata.get("segments", [])
         if not segments:
             return None
 
-        # Determine video duration
-        try:
-            dur_cmd = ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", video_path]
-            total_dur = float(subprocess.check_output(dur_cmd).decode().strip())
-        except Exception:
-            total_dur = 30.0
+        # Determine video duration only when auditing an assembled file
+        total_dur = 30.0
+        if video_path and os.path.exists(video_path):
+            try:
+                dur_cmd = ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", video_path]
+                total_dur = float(subprocess.check_output(dur_cmd).decode().strip())
+            except Exception:
+                total_dur = 30.0
 
         num_segs = len(segments)
         seg_dur = total_dur / num_segs
         os.makedirs("output", exist_ok=True)
+        audit_set = set(only_indices) if only_indices is not None else set(range(num_segs))
 
         frames_data = []
         frame_arrays = []
@@ -344,7 +357,7 @@ class JudgeClient:
         issues = []
         seg_scores = [0] * num_segs
 
-        # Step 1: Extract middle frame of each segment
+        # Step 1: Extract middle frame (plus pre-render filmstrip bytes for multi-point inspection)
         for idx in range(num_segs):
             broll_file = f"output/broll_{idx}.mp4"
             broll_img = f"output/broll_{idx}.jpg"
@@ -352,23 +365,30 @@ class JudgeClient:
 
             extracted = False
             if os.path.exists(broll_file) and os.path.getsize(broll_file) > 10_000:
-                try:
-                    b_dur_cmd = ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", broll_file]
-                    b_dur = float(subprocess.check_output(b_dur_cmd, timeout=5).decode().strip())
-                    ss = max(0.5, min(b_dur - 0.5, b_dur * 0.5))
-                except Exception:
-                    ss = 1.0
-                cmd = ["ffmpeg", "-y", "-threads", "2", "-ss", f"{ss:.2f}", "-i", broll_file, "-vf", "scale=-2:720", "-vframes", "1", "-q:v", "2", out_frame]
-                subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=25)
-                if os.path.exists(out_frame) and os.path.getsize(out_frame) > 1000:
-                    extracted = True
+                if pre_render and idx in audit_set:
+                    strip_bytes = _vd.extract_filmstrip_bytes(broll_file)
+                    if strip_bytes:
+                        with open(out_frame, "wb") as sf:
+                            sf.write(strip_bytes)
+                        extracted = True
+                if not extracted:
+                    try:
+                        b_dur_cmd = ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", broll_file]
+                        b_dur = float(subprocess.check_output(b_dur_cmd, timeout=5).decode().strip())
+                        ss = max(0.5, min(b_dur - 0.5, b_dur * 0.5))
+                    except Exception:
+                        ss = 1.0
+                    cmd = ["ffmpeg", "-y", "-threads", "2", "-ss", f"{ss:.2f}", "-i", broll_file, "-vf", "scale=-2:720", "-vframes", "1", "-q:v", "2", out_frame]
+                    subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=25)
+                    if os.path.exists(out_frame) and os.path.getsize(out_frame) > 1000:
+                        extracted = True
 
             if not extracted and os.path.exists(broll_img) and os.path.getsize(broll_img) > 1000:
                 import shutil
                 shutil.copy(broll_img, out_frame)
                 extracted = True
 
-            if not extracted:
+            if not extracted and video_path and os.path.exists(video_path):
                 ss = idx * seg_dur + seg_dur * 0.5
                 cmd = ["ffmpeg", "-y", "-threads", "2", "-ss", f"{ss:.2f}", "-i", video_path, "-vf", "scale=-2:720", "-vframes", "1", "-q:v", "2", out_frame]
                 subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=25)
@@ -382,27 +402,27 @@ class JudgeClient:
                 frame_arrays.append(None)
                 continue
 
-            # Check black/blank featureless screen locally
+            # Check black/blank featureless screen locally + compute dedup array on true mid-frame
             try:
-                with Image.open(out_frame) as im:
-                    gray = np.array(im.convert("L"))
-                    mean_lum = float(np.mean(gray))
-                    std_lum = float(np.std(gray))
-                    if std_lum < 12.0 or (mean_lum < 48.0 and std_lum < 14.0):
+                if os.path.exists(broll_file) and os.path.getsize(broll_file) > 10_000:
+                    thumb = _vd.thumb_array(broll_file, ratio=0.5)
+                    im_mid = _vd.extract_frame_image(broll_file, ratio=0.5)
+                else:
+                    im_mid = Image.open(out_frame)
+                    thumb = _vd.thumb_array_from_image(im_mid)
+                if im_mid is not None:
+                    ok_lum, lum_reason = _vd.check_blank_image(im_mid)
+                    if not ok_lum:
                         failed_segments.append(idx)
-                        issues.append(f"Segment {idx+1}: Dark or flat featureless screen (mean={mean_lum:.1f}, std={std_lum:.1f})")
-                    elif mean_lum > 225.0 and std_lum < 20.0:
-                        failed_segments.append(idx)
-                        issues.append(f"Segment {idx+1}: Blank white screen (mean={mean_lum:.1f})")
-
-                    thumb = np.array(im.convert("L").resize((64, 64)), dtype=float)[12:52, :]
-                    frame_arrays.append(thumb)
+                        issues.append(f"Segment {idx+1}: {lum_reason}")
+                frame_arrays.append(thumb)
             except Exception:
                 frame_arrays.append(None)
 
             frames_data.append(out_frame)
 
-        # Step 2: Deterministic Duplicate Detection across all segment pairs
+        # Step 2: Deterministic Duplicate Detection across all segment pairs (slightly stricter pre-render margin)
+        dup_threshold = 24.5 if pre_render else 22.0
         for i in range(num_segs):
             if frame_arrays[i] is None:
                 continue
@@ -410,72 +430,78 @@ class JudgeClient:
                 if frame_arrays[j] is None:
                     continue
                 diff = float(np.mean(np.abs(frame_arrays[i] - frame_arrays[j])))
-                if diff < 22.0:
+                if diff < dup_threshold:
                     print(f"[Judge AI] DUPLICATE DETECTED between Segment {i+1} and Segment {j+1} (pixel diff: {diff:.2f})!")
-                    if j not in failed_segments:
-                        failed_segments.append(j)
-                        issues.append(f"Segment {j+1}: Visual duplicate of Segment {i+1} (pixel diff {diff:.1f})")
+                    dup_victim = j if j in audit_set or i not in audit_set else i
+                    if dup_victim not in failed_segments:
+                        failed_segments.append(dup_victim)
+                        other = i if dup_victim == j else j
+                        issues.append(f"Segment {dup_victim+1}: Visual duplicate of Segment {other+1} (pixel diff {diff:.1f})")
 
-        # Step 2b: Forensic Script Narration Audit (Detect Inter-Segment Repetition & Qualifying Rut Loops)
-        stop_words = {
-            "the", "and", "for", "with", "that", "this", "from", "into", "they", "them", "their",
-            "have", "been", "were", "will", "would", "could", "should", "about", "more", "most",
-            "some", "what", "when", "where", "which", "while", "because", "also", "just", "only",
-            "very", "even", "then", "than", "over", "each", "every", "these", "those", "such"
-        }
-        for i in range(num_segs):
-            narr_i = segments[i].get("narration", "").strip()
-            words_i = [w for w in re.findall(r'\b[a-zA-Z]{4,}\b', narr_i.lower()) if w not in stop_words]
-            tokens_i = narr_i.lower().split()
-            clause_i = " ".join(tokens_i[:4]) if len(tokens_i) >= 4 else ""
+        # Step 2b & 2c skipped in pre_render incremental audit unless inspecting whole script
+        if not pre_render:
+            # Step 2b: Forensic Script Narration Audit (Detect Inter-Segment Repetition & Qualifying Rut Loops)
+            stop_words = {
+                "the", "and", "for", "with", "that", "this", "from", "into", "they", "them", "their",
+                "have", "been", "were", "will", "would", "could", "should", "about", "more", "most",
+                "some", "what", "when", "where", "which", "while", "because", "also", "just", "only",
+                "very", "even", "then", "than", "over", "each", "every", "these", "those", "such"
+            }
+            for i in range(num_segs):
+                narr_i = segments[i].get("narration", "").strip()
+                words_i = [w for w in re.findall(r'\b[a-zA-Z]{4,}\b', narr_i.lower()) if w not in stop_words]
+                tokens_i = narr_i.lower().split()
+                clause_i = " ".join(tokens_i[:4]) if len(tokens_i) >= 4 else ""
 
-            for j in range(i + 1, num_segs):
-                narr_j = segments[j].get("narration", "").strip()
-                words_j = [w for w in re.findall(r'\b[a-zA-Z]{4,}\b', narr_j.lower()) if w not in stop_words]
-                tokens_j = narr_j.lower().split()
-                clause_j = " ".join(tokens_j[:4]) if len(tokens_j) >= 4 else ""
+                for j in range(i + 1, num_segs):
+                    narr_j = segments[j].get("narration", "").strip()
+                    words_j = [w for w in re.findall(r'\b[a-zA-Z]{4,}\b', narr_j.lower()) if w not in stop_words]
+                    tokens_j = narr_j.lower().split()
+                    clause_j = " ".join(tokens_j[:4]) if len(tokens_j) >= 4 else ""
 
-                common_prefix = (clause_i == clause_j) and len(clause_i) > 8
+                    common_prefix = (clause_i == clause_j) and len(clause_i) > 8
 
-                has_4gram = False
-                for k in range(len(tokens_i) - 3):
-                    ngram = " ".join(tokens_i[k:k+4])
-                    if ngram in narr_j.lower():
-                        has_4gram = True
-                        break
+                    has_4gram = False
+                    for k in range(len(tokens_i) - 3):
+                        ngram = " ".join(tokens_i[k:k+4])
+                        if ngram in narr_j.lower():
+                            has_4gram = True
+                            break
 
-                overlap = set(words_i) & set(words_j)
-                min_w = min(len(set(words_i)), len(set(words_j))) if (words_i and words_j) else 0
-                overlap_ratio = len(overlap) / min_w if min_w > 0 else 0.0
+                    overlap = set(words_i) & set(words_j)
+                    min_w = min(len(set(words_i)), len(set(words_j))) if (words_i and words_j) else 0
+                    overlap_ratio = len(overlap) / min_w if min_w > 0 else 0.0
 
-                if common_prefix or has_4gram or (len(overlap) >= 3 and overlap_ratio >= 0.35):
-                    print(f"[Judge AI] SCRIPT REPETITION DETECTED between Seg {i+1} and Seg {j+1}! Overlap: {overlap}, 4-gram: {has_4gram}, prefix: {common_prefix}")
-                    # V6: script issues are logged, never routed to B-roll refetch (new footage cannot fix narration)
-                    script_flags.append(j)
-                    issues.append(f"Segment {j+1}: Script narration repeats phrasing/claims from Segment {i+1} ('{narr_j[:40]}...')")
+                    if common_prefix or has_4gram or (len(overlap) >= 3 and overlap_ratio >= 0.35):
+                        print(f"[Judge AI] SCRIPT REPETITION DETECTED between Seg {i+1} and Seg {j+1}! Overlap: {overlap}, 4-gram: {has_4gram}, prefix: {common_prefix}")
+                        # V6: script issues are logged, never routed to B-roll refetch (new footage cannot fix narration)
+                        script_flags.append(j)
+                        issues.append(f"Segment {j+1}: Script narration repeats phrasing/claims from Segment {i+1} ('{narr_j[:40]}...')")
 
-        # Step 2c: Dopamine Loop & Narrative Tension Scrutiny
-        if num_segs >= 3:
-            first_narr = segments[0].get("narration", "").strip().lower()
-            forbidden_starts = ("did you know", "have you ever", "what if", "could it be", "imagine if", "can you believe")
-            if any(first_narr.startswith(fs) for fs in forbidden_starts):
-                print(f"[Judge AI] NARRATIVE VIOLATION: Segment 1 starts with forbidden rhetorical question ('{first_narr[:30]}...')!")
-                script_flags.append(0)
-                issues.append("Segment 1: Starts with passive rhetorical question instead of immediate high-stakes physical fact.")
+            # Step 2c: Dopamine Loop & Narrative Tension Scrutiny
+            if num_segs >= 3:
+                first_narr = segments[0].get("narration", "").strip().lower()
+                forbidden_starts = ("did you know", "have you ever", "what if", "could it be", "imagine if", "can you believe")
+                if any(first_narr.startswith(fs) for fs in forbidden_starts):
+                    print(f"[Judge AI] NARRATIVE VIOLATION: Segment 1 starts with forbidden rhetorical question ('{first_narr[:30]}...')!")
+                    script_flags.append(0)
+                    issues.append("Segment 1: Starts with passive rhetorical question instead of immediate high-stakes physical fact.")
 
-            last_narr = segments[-1].get("narration", "").lower()
-            spam_triggers = ("link in bio", "subscribe", "follow for more", "check bio", "link in description")
-            if any(st in last_narr for st in spam_triggers):
-                print(f"[Judge AI] NARRATIVE VIOLATION: Final segment contains spoken social spam ('{last_narr[:40]}...')!")
-                last_idx = num_segs - 1
-                script_flags.append(last_idx)
-                issues.append("Final Segment: Contains forbidden spoken social spam ('link in bio' / 'subscribe').")
+                last_narr = segments[-1].get("narration", "").lower()
+                spam_triggers = ("link in bio", "subscribe", "follow for more", "check bio", "link in description")
+                if any(st in last_narr for st in spam_triggers):
+                    print(f"[Judge AI] NARRATIVE VIOLATION: Final segment contains spoken social spam ('{last_narr[:40]}...')!")
+                    last_idx = num_segs - 1
+                    script_flags.append(last_idx)
+                    issues.append("Final Segment: Contains forbidden spoken social spam ('link in bio' / 'subscribe').")
 
         # Step 3: Per-segment forensic audit with Gemini Vision
         title = metadata.get("title", "")
 
         def audit_single_segment(seg_tuple):
             idx, seg = seg_tuple
+            if idx not in audit_set:
+                return idx, 88, False, False, "", ""
             out_frame = frames_data[idx]
             if not out_frame or not os.path.exists(out_frame) or idx in failed_segments:
                 return idx, 20, False, False, "Duplicate, repetitive, or unextractable frame", ""
@@ -575,7 +601,7 @@ Return JSON ONLY:
         # "grape vine rows in a sunny vineyard" over vineyard shots: every frame matched its line, the video never
         # explained the topic. One text call reads the narration as ONE story; a failure cannot be fixed by footage.
         story_rejected, story_note = False, ""
-        if os.environ.get("JUDGE_STORY_AUDIT", "1") == "1" and num_segs >= 2:
+        if (not pre_render) and os.environ.get("JUDGE_STORY_AUDIT", "1") == "1" and num_segs >= 2:
             try:
                 _topic_txt, _subj, _idea, _spine = "", "", "", ""
                 try:

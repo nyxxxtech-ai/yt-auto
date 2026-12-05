@@ -145,9 +145,23 @@ def _gather(topic: dict, subject: str, t0: float, exclude: set | None = None) ->
             # V9.36: generic alias words ("liquid", "fluid", "light") let stand-ins in: "a close up of a red liquid"
             # and "mesmerizing fluid dynamics experiment" became ferrofluid shots. Match on specific words only.
             _spec = {x for x in names if x not in _GENERIC_STEMS} or names
-            alt = [c for c in alt if not ym._BAN.search(c["title"]) and not ym._STOCK.search(c["title"]) and
-                   (_spec & ym._stems(f"{c['title']} {' '.join(map(str, c.get('tags') or []))}")
-                    or (c.get("source") == "Wikimedia Commons" and lad["commons_cats"]))]
+            _shot_qs = list(dict.fromkeys(list(topic.get("verified_shots") or []) + list(queries or [])))
+            _shot_stems = ym._stems(" ".join(_shot_qs))
+            _alt_clean = [c for c in alt if not ym._BAN.search(c["title"]) and not ym._STOCK.search(c["title"])]
+            _stem_hits = [c for c in _alt_clean if
+                          (_spec & ym._stems(f"{c['title']} {' '.join(map(str, c.get('tags') or []))}"))
+                          or (c.get("source") == "Wikimedia Commons" and lad["commons_cats"])]
+            _web_rescue = [c for c in _alt_clean if c not in _stem_hits and
+                           ((_shot_stems & ym._stems(f"{c['title']} {' '.join(map(str, c.get('tags') or []))}"))
+                            or c.get("source") in ("Pexels", "Pixabay", "Coverr", "NASA", "DVIDS", "Europeana"))]
+            _hconf = head_confusers(subject)
+            if _web_rescue:
+                _res_pos = [subject] + [s for s in _shot_qs if s][:3]
+                _web_rescue = osrc.prescreen(_web_rescue[:20], _res_pos, _hconf, keep=10)
+            alt = _stem_hits + [c for c in _web_rescue if c not in _stem_hits]
+            if _web_rescue:
+                print(f"[Gather] semantic web rescue retained {len(_web_rescue)}/{len(_alt_clean) - len(_stem_hits)} "
+                      f"diverse open/stock clip(s) (stem_hits={len(_stem_hits)})")
             print(f"[Footage] open-licence candidates: {len(alt)} ({', '.join(sorted({c.get('source', '?') for c in alt}))})")
             # V9.32 thin-footage fail-fast (12-02: Kaye effect 1 on-subject CC video, Saffman-Taylor 0 -> 3-11 min
             # each before the storyboard said no). Only when YouTube search actually ran.
@@ -160,9 +174,9 @@ def _gather(topic: dict, subject: str, t0: float, exclude: set | None = None) ->
                 for v in vids:
                     v["_thin"] = True
                 return []
-            for c in osrc.prescreen(alt, [subject, f"{subject} close up"], head_confusers(subject), keep=8):
-                # short single-shot stock clips (Pexels/Pixabay) are cheap to index: up to 2 beyond the usual 4
-                _stock = c.get("source") in ("Pexels", "Pixabay")
+            for c in osrc.prescreen(alt, [subject, f"{subject} close up"] + _shot_qs[:2], _hconf, keep=8):
+                # short single-shot stock clips (Pexels/Pixabay/Coverr) are cheap to index: up to 2 beyond the usual 4
+                _stock = c.get("source") in ("Pexels", "Pixabay", "Coverr")
                 if time.monotonic() - t0 > 540 or len(vids) >= 6:
                     break
                 if len(vids) >= 4 and not _stock:
@@ -1273,8 +1287,38 @@ def rehunt(failed: list, script: dict, topic: dict, issues: str = "") -> set:
             qs.append(q)
     print(f"[Rehunt] judge rejected {len(targets)} segment(s): fresh hunt for '{subject}' on YouTube CC + open archives, "
           f"excluding {len(exclude)} used/rejected source(s)")
-    vids = [v for v in _gather(dict(topic, verified_shots=qs[:3]), subject, time.monotonic(), exclude=exclude)
+    vids = [v for v in _gather(dict(topic, verified_shots=qs[:4]), subject, time.monotonic(), exclude=exclude)
             if v.get("id") not in exclude]
+    if len(vids) < max(2, len(targets)):
+        try:
+            from pipeline import open_sources as _osrc
+            _seen_ids = {v.get("id") for v in vids} | set(exclude or ())
+            _niche = str(topic.get("niche") or os.environ.get("CHANNEL_NICHE") or "")
+            _extra_q = []
+            _extra_raw = []
+            for _tg in targets[:3]:
+                _ang, _ws = _osrc.diverse_web_broll_scan(
+                    subject, _tg.get("line", ""), _tg.get("shows", "") or subject,
+                    niche=_niche, issue=_tg.get("why", ""), exclude_ids=_seen_ids, n_per=4,
+                )
+                _extra_q.extend(_ang)
+                for _c in _ws:
+                    if _c.get("id") not in _seen_ids:
+                        _seen_ids.add(_c.get("id"))
+                        _extra_raw.append(_c)
+            if _extra_raw:
+                _kept_w = _osrc.prescreen(_extra_raw[:24], [subject] + [tg.get("shows") or tg.get("line", "")[:60] for tg in targets[:3]],
+                                          head_confusers(subject), keep=8)
+                for _c in _kept_w:
+                    vids.append({
+                        "id": _c["id"], "url": _c["url"], "title": _c.get("title", ""),
+                        "source": _c.get("source", "open"), "duration": float(_c.get("duration") or 0),
+                        "width": int(_c.get("width") or 0), "height": int(_c.get("height") or 0),
+                        "open": _c, "lazy": True, "url_hi": _c.get("url_hi") or _c["url"],
+                    })
+                print(f"[Rehunt] diverse web scan added {len(_kept_w)} multi-angle clip(s) from {sorted({c.get('source') for c in _kept_w})}")
+        except Exception as _we:
+            print(f"[Rehunt] diverse web scan note: {_we}")
     if not vids:
         print(f"[Rehunt] no new source found ({time.monotonic() - t0:.0f}s)")
         return set()
@@ -1307,6 +1351,10 @@ def rehunt(failed: list, script: dict, topic: dict, issues: str = "") -> set:
             metas.pop(vid, None)
     by_slot: dict = {}
     per: dict = {}
+    _used_timestamps: dict[str, list[float]] = {}
+    for _k_ln, _v_ln in (ymp.get("lines") or {}).items():
+        if _k_ln.isdigit() and int(_k_ln) not in tset and _v_ln.get("id"):
+            _used_timestamps.setdefault(_v_ln["id"], []).append(float(_v_ln.get("t") or 0.0))
     n_sh = len(sb.get("shots") or [])
     _rh_min = int(os.environ.get("REHUNT_MIN_SCORE", "70"))
     _rh_rej = []
@@ -1332,11 +1380,26 @@ def rehunt(failed: list, script: dict, topic: dict, issues: str = "") -> set:
         if per.get(vid, 0) >= MAX_PER_SOURCE:
             _rh_rej.append(f"{tile}:per_src")
             continue
+        _ts_t = float(index[tile].get("t") or 0.0)
+        if any(abs(_ts_t - _prev_t) < 18.0 for _prev_t in _used_timestamps.get(vid, [])):
+            _rh_rej.append(f"{tile}:too_close(<18s)")
+            continue
+        _tile_img = index[tile].get("img")
+        if _tile_img:
+            try:
+                from pipeline import visual_dedup as _vd
+                _is_dup, _dup_i, _dup_d = _vd.is_visual_duplicate(_tile_img, targets[ti]["i"])
+                if _is_dup:
+                    _rh_rej.append(f"{tile}:dup_seg{_dup_i}(diff={_dup_d:.1f})")
+                    continue
+            except Exception:
+                pass
         if not _shot_ok(metas[vid], index[tile]["t"], _win(index[tile]),
                         float(x.get("subject_x") if x.get("subject_x") is not None else 0.5), shows=str(x.get("shows") or "")):
             _rh_rej.append(f"{tile}:shot_ok({_DROP.get('why') or 'fail'})")
             continue
         per[vid] = per.get(vid, 0) + 1
+        _used_timestamps.setdefault(vid, []).append(_ts_t)
         by_slot[ti] = {"id": vid, "t": index[tile]["t"], "tile": f"R{tile}", "score": _score(x),
                        "shows": re.sub(r"\s+", " ", str(x.get("shows") or "")).strip()[:160],
                        "subject_x": max(0.0, min(1.0, float(x.get("subject_x") if x.get("subject_x") is not None else 0.5))),

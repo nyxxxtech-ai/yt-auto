@@ -589,15 +589,112 @@ def pixabay_videos(q: str, n: int = 4) -> list[dict]:
     return out
 
 
+def coverr_videos(q: str, n: int = 4) -> list[dict]:
+    """V11 Coverr curated high-craft footage (requires COVERR_API_KEY, commercial-safe stock)."""
+    key = os.environ.get("COVERR_API_KEY", "").strip()
+    if not key or not q:
+        return []
+    auth = key if key.startswith("Bearer") else f"Bearer {key}"
+    try:
+        r = _S.get(
+            "https://api.coverr.co/videos",
+            headers={"Authorization": auth, "User-Agent": "Mozilla/5.0"},
+            params={"query": q[:80], "page": 0, "size": min(30, max(n * 3, 12)), "urls": "true", "sort": "popular"},
+            timeout=20,
+        )
+        hits = r.json().get("hits", []) if r.status_code == 200 else []
+    except Exception:
+        return []
+    out = []
+    for it in hits:
+        urls = it.get("urls") or {}
+        vurl = ""
+        if isinstance(urls, dict):
+            for rk in ("1080p", "4k", "2160p", "hd", "mp4_download", "mp4"):
+                val = urls.get(rk)
+                if isinstance(val, str) and val.startswith("http"):
+                    vurl = val
+                    break
+                if isinstance(val, dict):
+                    vurl = next((str(val[s]) for s in ("1080p", "4k", "hd", "sd") if isinstance(val.get(s), str) and str(val[s]).startswith("http")), "")
+                    if vurl:
+                        break
+        thumb = str(it.get("thumbnail") or "")
+        if not vurl:
+            continue
+        dur = float(it.get("duration") or 0)
+        if dur and not (4 <= dur <= 120):
+            continue
+        title = _clean(it.get("title") or q, 140)
+        if CGI.search(title):
+            continue
+        out.append(_cand(
+            id=f"cv_{it.get('id') or abs(hash(vurl))}", source="Coverr", title=title,
+            author="Coverr", license="Coverr License", license_url="https://coverr.co/license",
+            page_url=str(it.get("url") or vurl), url=vurl,
+            width=int(it.get("max_width") or it.get("width") or 1920),
+            height=int(it.get("max_height") or it.get("height") or 1080),
+            duration=dur, preview_frames=[(None, thumb)] if thumb else [],
+            tags=[str(t) for t in (it.get("tags") or []) if t],
+        ))
+        if len(out) >= n:
+            break
+    return out
+
+
+def expand_web_angles(subject: str, narration: str = "", query: str = "", issue: str = "", n: int = 4) -> list[str]:
+    """V11 generate n diverse, clean, camera-showable search angles spanning stock & institutional web archives."""
+    base = [x for x in dict.fromkeys([
+        _clean(query, 60),
+        _clean(subject, 50),
+    ]) if x]
+    try:
+        from pipeline.gemini import GeminiClient
+        import json as _json
+        prompt = (
+            f"Find {n} distinct REAL, FILMABLE stock/archival video search queries (2-4 plain nouns/verbs each) "
+            f"showing this documentary beat WITHOUT repeating failed imagery.\n"
+            f"Subject: {subject or query}\n"
+            f"Narration: {narration[:180]}\n"
+            f"Primary query: {query}\n"
+            + (f"Previous clip FAILED because: {issue[:180]}\n" if issue else "")
+            + "Include varied scales: (1) exact mechanical/natural closeup, (2) industrial/lab/field process in action, "
+              "(3) contrasting scale or aftermath, (4) clean stock-friendly visual equivalent (e.g. molten steel sparks, "
+              "railroad track welding, foundry pour — NEVER DIY, backyard, tutorial, CGI, or screens).\n"
+            'Return JSON array of strings ONLY: ["query 1", ...]'
+        )
+        raw = GeminiClient().generate_text(prompt, use_grounding=False, temperature=0.35, max_tokens=180)
+        m = re.search(r"\[.*\]", str(raw or ""), re.S)
+        arr = _json.loads(m.group(0)) if m else []
+        if isinstance(arr, list):
+            for it in arr:
+                s = _clean(it, 60)
+                if s and not CGI.search(s) and s.lower() not in {b.lower() for b in base}:
+                    base.append(s)
+    except Exception:
+        pass
+    # Deterministic multi-word fallback if LLM offline
+    words = [w for w in re.findall(r"[A-Za-z]{3,}", f"{subject} {query}".lower())
+             if w not in {"the", "and", "with", "for", "from", "into", "this", "that"}]
+    if len(words) >= 2 and len(base) < n:
+        pair = f"{words[0]} {words[-1]}"
+        if pair.lower() not in {b.lower() for b in base}:
+            base.append(pair)
+    return base[: max(n + 2, 4)]
+
+
 def search_all(subject: str, queries: list[str], niche: str = "", n_per: int = 4, ladder: dict | None = None) -> list[dict]:
     """Fan out by niche. ~10-25 HTTP calls; every source fails soft to []."""
     lad = ladder or query_ladder(subject, queries)
-    qs = list(dict.fromkeys([q for q in (queries or []) if q] + lad["archive"]))[:3]
+    qs = list(dict.fromkeys([q for q in (queries or []) if q] + lad["archive"]))[:4]
     jobs = [(commons_videos, subject, qs, n_per * 2, lad)]
     if os.environ.get("FOOTAGE_STOCK", "1") == "1":   # PROJECT.md: licensed stock ranked ahead of YouTube
-        for q in dict.fromkeys([subject] + qs[:1]):
+        for q in dict.fromkeys(([subject] if subject else []) + qs[:3]):
+            if not q:
+                continue
             jobs.append((pexels_videos, q, n_per + 2))
             jobs.append((pixabay_videos, q, n_per))
+            jobs.append((coverr_videos, q, n_per))
     for q in qs[:2]:
         jobs.append((nasa_videos, q, n_per))
         jobs.append((dvids_videos, q, n_per))
@@ -605,7 +702,7 @@ def search_all(subject: str, queries: list[str], niche: str = "", n_per: int = 4
             jobs.append((europeana_videos, q, n_per))
     if niche in ("space", "astronomy", "science"):
         jobs.append((djangoplicity_videos, qs[0], "ESO", 3))
-    with ThreadPoolExecutor(max_workers=3) as ex:
+    with ThreadPoolExecutor(max_workers=4) as ex:
         res = list(ex.map(lambda j: _safe(j[0], *j[1:]), jobs))
     seen, out = set(), []
     for c in (x for r in res for x in r):
@@ -613,6 +710,19 @@ def search_all(subject: str, queries: list[str], niche: str = "", n_per: int = 4
             seen.add(c["id"])
             out.append(c)
     return out
+
+
+def diverse_web_broll_scan(subject: str, narration: str, query: str, niche: str = "",
+                           issue: str = "", exclude_ids: set[str] | None = None,
+                           n_per: int = 4) -> tuple[list[str], list[dict]]:
+    """V11 diverse multi-angle web + institutional archive scan for single-segment surgical replacement."""
+    angles = expand_web_angles(subject or query, narration=narration, query=query, issue=issue, n=4)
+    lad = query_ladder(subject or query, angles)
+    cands = search_all(subject or query, angles, niche=niche, n_per=n_per, ladder=lad)
+    ex = exclude_ids or set()
+    if ex:
+        cands = [c for c in cands if c.get("id") not in ex and c.get("url") not in ex]
+    return angles, cands
 
 
 def _safe(fn, *a):

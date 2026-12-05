@@ -3407,11 +3407,57 @@ def _fetch_broll_core(query: str, format_type: str, segment_index: int, duration
         q_tri = " ".join(core_nouns[:3])
         if q_tri not in queries_to_try: queries_to_try.insert(0, q_tri)
 
+    def _passes_dedup(media_path: str, src_lbl: str = "") -> bool:
+        try:
+            from pipeline import visual_dedup as _vd
+            _is_dup, _dup_i, _dup_d = _vd.is_visual_duplicate(media_path, segment_index)
+            if _is_dup:
+                print(f"[B-roll] Segment {segment_index}: rejected {src_lbl or 'candidate'} — visual duplicate of Seg {_dup_i + 1} (diff={_dup_d:.1f})")
+                return False
+        except Exception:
+            pass
+        return True
+
     if not budget_exceeded():
         expanded = _expand_query(sanitized_q or query, channel=channel, n=4, narration=narration, topic=topic)
         queries_to_try.extend(expanded)
 
     candidates = []
+
+    if os.environ.get("BROLL_REPAIR_MODE") == "1" and not budget_exceeded():
+        try:
+            from pipeline import open_sources as _osrc
+            _issue_hint = os.environ.get(f"BROLL_ISSUE_{segment_index}", "")
+            _angles, _web_cands = _osrc.diverse_web_broll_scan(
+                subject=topic or query, narration=narration, query=sanitized_q or query,
+                niche=channel, issue=_issue_hint, exclude_ids=used_urls, n_per=4,
+            )
+            for _aq in _angles:
+                _saq = _sanitize_broll_query(_aq)
+                if _saq and _saq not in queries_to_try:
+                    queries_to_try.insert(0, _saq)
+            for _wc in _web_cands:
+                if not _wc.get("url"):
+                    continue
+                _pfs = [u for _, u in (_wc.get("preview_frames") or []) if u]
+                candidates.append({
+                    "source": _wc.get("source", "Archive"),
+                    "video_url": _wc["url"],
+                    "thumb_url": _pfs[0] if _pfs else "",
+                    "preview_pics": _pfs,
+                    "title": _wc.get("title", ""),
+                    "tags": _wc.get("tags") or [],
+                    "width": _wc.get("width"),
+                    "height": _wc.get("height"),
+                    "duration": _wc.get("duration") or 0.0,
+                    "page_url": _wc.get("page_url") or "",
+                    "license": _wc.get("license") or "",
+                    "uploader_name": _wc.get("author") or _wc.get("source", ""),
+                })
+            if _web_cands:
+                print(f"[B-roll] Segment {segment_index}: diverse web scan pre-loaded {len(_web_cands)} candidates ({sorted({c.get('source') for c in _web_cands})}).")
+        except Exception as _dwe:
+            print(f"[B-roll] Diverse web scan note: {_dwe}")
 
     # ── Phase 4.1: High-Precision Semantic Entity & Multi-Platform Harvester ──
     try:
@@ -3598,22 +3644,25 @@ def _fetch_broll_core(query: str, format_type: str, segment_index: int, duration
                 _tj = json.load(_tf)
         _subj = set(_vk(str(_tj.get("subject") or "")))
         _vshots = [v for v in (_tj.get("verified_shots") or []) if isinstance(v, str)]
-        _qwords = _vk(query)
-        _shot_hit = next((v for v in _vshots if set(_vk(v)) & set(_qwords)), None)
-        if _subj:
+        _qwords = set(_vk(query)) | {w for aq in (alt_queries or []) for w in _vk(str(aq or ""))}
+        _shot_hit = next((v for v in _vshots if set(_vk(v)) & _qwords), None)
+        _is_repair_now = os.environ.get("BROLL_REPAIR_MODE") == "1"
+        if _subj or _qwords:
             for c in candidates:
                 src = str(c.get("source", "")).lower()
                 if src not in ("pexels", "pixabay", "coverr"):
                     continue
                 tags = c.get("tags")
                 meta = f"{c.get('title', '')} {' '.join(map(str, tags)) if isinstance(tags, list) else tags or ''}"
-                if _vr(meta, sorted(_subj)):
+                if _subj and _vr(meta, sorted(_subj)):
                     c["_score"] = c.get("_score", 0.0) + 45.0
                     if _shot_hit and _vr(meta, _vk(_shot_hit)):
                         c["_score"] += 25.0
+                elif _qwords and _vr(meta, sorted(_qwords)):
+                    c["_score"] = c.get("_score", 0.0) + (25.0 if _is_repair_now else 18.0)
                 else:
-                    c["_score"] = c.get("_score", 0.0) - 45.0
-            print(f"[B-roll] Subject-literal ranking applied (subject={sorted(_subj)}, verified_shot={_shot_hit!r}).")
+                    c["_score"] = c.get("_score", 0.0) - (12.0 if _is_repair_now else 20.0)
+            print(f"[B-roll] Subject+visual ranking applied (subject={sorted(_subj)}, verified_shot={_shot_hit!r}).")
             candidates = [c for c in candidates if c.get("_score", 0.0) > 0.0]
     except Exception as _sl_err:
         print(f"[B-roll] subject-literal ranking note: {_sl_err}")
@@ -3637,33 +3686,38 @@ def _fetch_broll_core(query: str, format_type: str, segment_index: int, duration
     for src in platform_buckets:
         platform_buckets[src].sort(key=lambda x: x.get("_score", 0.0), reverse=True)
 
-    # Round-robin interleave from distinct platforms to guarantee multi-source coverage
+    # Multi-platform diversity interleaving: cap <= 3 per source so commercial stock never saturates all vision slots
     interleaved_candidates = []
-    source_priority_order = (["nasa"] if is_space_active else []) + ["wikimedia", "archive", "dvids", "pexels", "pixabay", "coverr", "youtube"]
+    _src_pick_counts: dict[str, int] = {}
+    source_priority_order = (["nasa"] if is_space_active else []) + ["wikimedia", "europeana", "archive", "dvids", "eso", "coverr", "pexels", "pixabay", "youtube"]
     try:
         from pipeline.media_policy import reddit_enabled as _reddit_ok
         if _reddit_ok():
             source_priority_order.insert(-1, "reddit")
     except Exception:
         pass
-    for sp in source_priority_order:
-        if sp in platform_buckets and platform_buckets[sp]:
-            interleaved_candidates.append(platform_buckets[sp].pop(0))
-            if len(interleaved_candidates) >= 8:
+    for _round in range(3):
+        for sp in source_priority_order:
+            if len(interleaved_candidates) >= 12:
                 break
+            if sp in platform_buckets and platform_buckets[sp]:
+                interleaved_candidates.append(platform_buckets[sp].pop(0))
+                _src_pick_counts[sp] = _src_pick_counts.get(sp, 0) + 1
 
-    # Fill remaining slots with highest remaining scores across all platforms
+    # Fill remaining slots (up to 12) respecting <= 3 per single commercial source when alternatives exist
     remaining_all = []
     for src, clist in platform_buckets.items():
         remaining_all.extend(clist)
     remaining_all.sort(key=lambda x: x.get("_score", 0.0), reverse=True)
     for rc in remaining_all:
-        if len(interleaved_candidates) >= 8:
+        if len(interleaved_candidates) >= 12:
             break
-        if rc not in interleaved_candidates:
+        _rsrc = str(rc.get("source", "Other")).lower()
+        if rc not in interleaved_candidates and _src_pick_counts.get(_rsrc, 0) < 3:
             interleaved_candidates.append(rc)
+            _src_pick_counts[_rsrc] = _src_pick_counts.get(_rsrc, 0) + 1
 
-    candidates = interleaved_candidates if interleaved_candidates else candidates[:8]
+    candidates = interleaved_candidates if interleaved_candidates else candidates[:12]
 
     # Print the top sources in order so the log shows ranking
     if candidates:
@@ -3783,8 +3837,8 @@ def _fetch_broll_core(query: str, format_type: str, segment_index: int, duration
                     if _download_video_robust(chosen["video_url"], temp_video_path, segment_index, candidate_info=chosen, query=query, narration=narration, topic=topic):
                         # Deep frame-by-frame inspection before accepting into video
                         passed, reason = _deep_inspect_video_frames(temp_video_path, query=query, narration=narration, topic=topic)
-                        if not passed:
-                            print(f"[B-roll] Candidate {try_idx} REJECTED by frame inspection: {reason}. Trying next candidate...")
+                        if not passed or not _passes_dedup(temp_video_path, chosen.get("source", "")):
+                            print(f"[B-roll] Candidate {try_idx} REJECTED: {reason if not passed else 'visual duplicate'}. Trying next candidate...")
                             if os.path.exists(temp_video_path):
                                 try:
                                     os.remove(temp_video_path)
@@ -3844,8 +3898,8 @@ def _fetch_broll_core(query: str, format_type: str, segment_index: int, duration
                     temp_video_path = f"output/temp_video_{segment_index}.mp4"
                     if _download_video_robust(chosen["video_url"], temp_video_path, segment_index, candidate_info=chosen, query=query, narration=narration, topic=topic):
                         passed, reason = _deep_inspect_video_frames(temp_video_path, query=query, narration=narration, topic=topic)
-                        if not passed:
-                            print(f"[B-roll] Heuristic candidate {try_idx} REJECTED by frame inspection: {reason}. Trying next candidate...")
+                        if not passed or not _passes_dedup(temp_video_path, chosen.get("source", "")):
+                            print(f"[B-roll] Heuristic candidate {try_idx} REJECTED: {reason if not passed else 'visual duplicate'}. Trying next candidate...")
                             if os.path.exists(temp_video_path):
                                 try:
                                     os.remove(temp_video_path)
@@ -3890,8 +3944,8 @@ def _fetch_broll_core(query: str, format_type: str, segment_index: int, duration
                     temp_video_path = f"output/temp_video_{segment_index}.mp4"
                     if _download_video_robust(chosen["video_url"], temp_video_path, segment_index, candidate_info=chosen, query=query, narration=narration, topic=topic):
                         passed, reason = _deep_inspect_video_frames(temp_video_path, query=query, narration=narration, topic=topic)
-                        if not passed:
-                            print(f"[B-roll] Candidate {try_idx} REJECTED by frame inspection: {reason}. Trying next...")
+                        if not passed or not _passes_dedup(temp_video_path, chosen.get("source", "")):
+                            print(f"[B-roll] Candidate {try_idx} REJECTED: {reason if not passed else 'visual duplicate'}. Trying next...")
                             if os.path.exists(temp_video_path):
                                 try: os.remove(temp_video_path)
                                 except Exception: pass
@@ -3922,38 +3976,47 @@ def _fetch_broll_core(query: str, format_type: str, segment_index: int, duration
         other_videos = []
     else:
         print(f"[B-roll] Segment {segment_index}: falling back to parallel waterfall search...")
+        _wf_q1 = sanitized_q or clean_fallback
+        _wf_q2 = clean_fallback if (clean_fallback and clean_fallback.lower() != _wf_q1.lower()) else ""
         other_videos = [
-            ("Wikimedia video (main)", lambda: _wikimedia_video(sanitized_q or clean_fallback, used_urls=used_urls)),
-            ("Wikimedia video (fallback)", lambda: _wikimedia_video(clean_fallback, used_urls=used_urls)),
-            ("Archive video (main)", lambda: _archive_video(sanitized_q or clean_fallback, used_urls=used_urls)),
-            ("Archive video (fallback)", lambda: _archive_video(clean_fallback, used_urls=used_urls)),
+            ("Wikimedia video (main)", lambda q=_wf_q1: _wikimedia_video(q, used_urls=used_urls)),
+            ("Archive video (main)", lambda q=_wf_q1: _archive_video(q, used_urls=used_urls)),
         ]
-        # NASA strictly for space, astronomy, planetary topics (never terrestrial quantum, materials, biology, civil engineering)
-        if is_space_active and NASA_BROLL_ENABLED:
+        if _wf_q2:
             other_videos.extend([
-                ("NASA video (main)", lambda: _nasa_video(sanitized_q or clean_fallback, topic=topic, channel=channel)),
-                ("NASA video (fallback)", lambda: _nasa_video(clean_fallback, topic=topic, channel=channel)),
+                ("Wikimedia video (fallback)", lambda q=_wf_q2: _wikimedia_video(q, used_urls=used_urls)),
+                ("Archive video (fallback)", lambda q=_wf_q2: _archive_video(q, used_urls=used_urls)),
             ])
-        # DVIDS for military/defense topics
+        # NASA strictly for space, astronomy, planetary topics
+        if is_space_active and NASA_BROLL_ENABLED:
+            other_videos.append(("NASA video (main)", lambda q=_wf_q1: _nasa_video(q, topic=topic, channel=channel)))
+            if _wf_q2:
+                other_videos.append(("NASA video (fallback)", lambda q=_wf_q2: _nasa_video(q, topic=topic, channel=channel)))
+        # DVIDS for military/defense/aviation topics
         is_military_topic = channel in ["military", "defense", "aviation", "geopolitics"] or any(w in query.lower() for w in ["military", "warfare", "army", "navy", "warship", "fighter jet", "weapon"])
         if is_military_topic:
-            other_videos.extend([
-                ("DVIDS video (main)", lambda: _dvids_video(sanitized_q or clean_fallback)),
-                ("DVIDS video (fallback)", lambda: _dvids_video(clean_fallback)),
-            ])
-        # 2. YouTube CC (secondary - skipped if runner blocks yt-dlp)
+            other_videos.append(("DVIDS video (main)", lambda q=_wf_q1: _dvids_video(q)))
+            if _wf_q2:
+                other_videos.append(("DVIDS video (fallback)", lambda q=_wf_q2: _dvids_video(q)))
+        # 2. YouTube CC (single call — never evaluate _youtube_candidates twice!)
         if not _YOUTUBE_DL_DISABLED:
-            other_videos.extend([
-                ("YouTube CC (main)", lambda: _youtube_candidates(sanitized_q or clean_fallback, n=1)[0]["video_url"] if _youtube_candidates(sanitized_q or clean_fallback, n=1) else None),
-                ("YouTube CC (fallback)", lambda: _youtube_candidates(clean_fallback, n=1)[0]["video_url"] if _youtube_candidates(clean_fallback, n=1) else None),
-            ])
-        # 3. Direct HD stock fallbacks (never skip due to YouTube timeout)
+            other_videos.append((
+                "YouTube CC (main)",
+                lambda q=_wf_q1: (_youtube_candidates(q, n=1, topic=topic, narration=narration) or [{}])[0].get("video_url"),
+            ))
+            if _wf_q2:
+                other_videos.append((
+                    "YouTube CC (fallback)",
+                    lambda q=_wf_q2: (_youtube_candidates(q, n=1, topic=topic, narration=narration) or [{}])[0].get("video_url"),
+                ))
+        # 3. Direct HD stock fallbacks (Coverr + Pexels + Pixabay, never skip due to YouTube timeout)
         other_videos.extend([
-            ("Pexels (main)", lambda: (_pexels_candidates(sanitized_q or clean_fallback, orientation, n=1) or [{}])[0].get("video_url")),
-            ("Pixabay (main)", lambda: _pixabay_video(sanitized_q or clean_fallback)),
-            ("Pixabay (fallback)", lambda: _pixabay_video(clean_fallback)),
-            ("Coverr (main)", lambda: _coverr_video(sanitized_q or clean_fallback)),
+            ("Coverr (main)", lambda q=_wf_q1: _coverr_video(q, orientation=orientation)),
+            ("Pexels (main)", lambda q=_wf_q1: (_pexels_candidates(q, orientation, n=1) or [{}])[0].get("video_url")),
+            ("Pixabay (main)", lambda q=_wf_q1: _pixabay_video(q)),
         ])
+        if _wf_q2:
+            other_videos.append(("Pixabay (fallback)", lambda q=_wf_q2: _pixabay_video(q)))
 
     # Gather candidate URLs to download in parallel (up to 4) within the segment hard cap
     candidates_to_download = []
@@ -3995,8 +4058,8 @@ def _fetch_broll_core(query: str, format_type: str, segment_index: int, duration
         print(f"[B-roll] Downloading video from {lbl} in parallel...")
         if _download_video_robust(vurl, temp_v, f"{segment_index}_{idx}", query=query, narration=narration, topic=topic):
             passed, reason = _deep_inspect_video_frames(temp_v, query=query, narration=narration, topic=topic)
-            if not passed:
-                print(f"[B-roll] Skipping candidate '{lbl}' due to frame inspection: {reason}")
+            if not passed or not _passes_dedup(temp_v, lbl):
+                print(f"[B-roll] Skipping candidate '{lbl}': {reason if not passed else 'visual duplicate'}")
             elif _extract_collage_to_file(temp_v, temp_f):
                 with open(temp_f, "rb") as fh:
                     f_data = fh.read()
@@ -4166,8 +4229,8 @@ def _fetch_broll_core(query: str, format_type: str, segment_index: int, duration
                 t_frm = f"output/broll_s2_{segment_index}_{len(stage2_results)}.jpg"
                 if _download_video_robust(cand["video_url"], t_vid, segment_index, candidate_info=cand, query=query, narration=narration, topic=topic):
                     passed, rsn = _deep_inspect_video_frames(t_vid, query=query, narration=narration, topic=topic)
-                    if not passed:
-                        print(f"[B-roll] Stage 2 candidate rejected by frame inspection: {rsn}")
+                    if not passed or not _passes_dedup(t_vid, cand.get("source", "stage2")):
+                        print(f"[B-roll] Stage 2 candidate rejected: {rsn if not passed else 'visual duplicate'}")
                         for p in [t_vid, t_frm]:
                             if os.path.exists(p):
                                 try: os.remove(p)
@@ -4240,7 +4303,7 @@ def _fetch_broll_core(query: str, format_type: str, segment_index: int, duration
                 if r_n.status_code == 200 and len(r_n.content) > 10_000:
                     with open(img_path, "wb") as f:
                         f.write(r_n.content)
-                    if _validate_and_normalize_image(img_path):
+                    if _validate_and_normalize_image(img_path) and _passes_dedup(img_path, "NASA"):
                         if used_urls is not None:
                             used_urls.add(nasa_img_url)
                         _save_broll_source_meta(segment_index, "NASA // PUBLIC ARCHIVE", nasa_img_url)
@@ -4260,7 +4323,7 @@ def _fetch_broll_core(query: str, format_type: str, segment_index: int, duration
 
     # Direct official Wikipedia / Wikimedia Commons HD photograph (fast recovery budget)
     fast_img_deadline = max(deadline, time.monotonic() + 26.0)
-    if time.monotonic() <= fast_img_deadline and _wikipedia_hd_image(sanitized_q or topic or query, img_path, used_urls=used_urls, topic=topic, narration=narration):
+    if time.monotonic() <= fast_img_deadline and _wikipedia_hd_image(sanitized_q or topic or query, img_path, used_urls=used_urls, topic=topic, narration=narration) and _passes_dedup(img_path, "Wikipedia HD"):
         _save_broll_source_meta(segment_index, "WIKIMEDIA // ARCHIVE", "")
         try:
             with open(f"output/broll_{segment_index}_winner.json", "w") as wf:
@@ -4305,7 +4368,7 @@ def _fetch_broll_core(query: str, format_type: str, segment_index: int, duration
                 if r.status_code == 200 and len(r.content) > 10_000:
                     with open(img_path, "wb") as f:
                         f.write(r.content)
-                    if _validate_and_normalize_image(img_path):
+                    if _validate_and_normalize_image(img_path) and _passes_dedup(img_path, src_badge_lbl):
                         if narration:
                             fb2_vision_tries += 1
                             is_v, v_reason = _verify_image_file_with_vision(img_path, narration=narration, query=query, topic=topic)
@@ -4448,13 +4511,14 @@ def _fetch_broll_core(query: str, format_type: str, segment_index: int, duration
         all_fallback_queries.extend([_sanitize_broll_query(aq) for aq in alt_queries])
     if topic:
         all_fallback_queries.append(topic)
-    
+    seen_fq = set()
     for fq in all_fallback_queries:
-        if not fq or time.monotonic() > fast_img_deadline:
+        if not fq or fq.lower() in seen_fq or time.monotonic() > fast_img_deadline:
             continue
+        seen_fq.add(fq.lower())
         try:
             print(f"[B-roll] Segment {segment_index}: Attempting targeted Wikipedia HD photo for '{fq}'...")
-            if _wikipedia_hd_image(fq, img_path, used_urls=used_urls, topic=topic, narration=narration):
+            if _wikipedia_hd_image(fq, img_path, used_urls=used_urls, topic=topic, narration=narration) and _passes_dedup(img_path, "Wikipedia HD"):
                 print(f"[B-roll] Segment {segment_index}: Authentic Wikipedia photo secured for '{fq}'. Applying Ken Burns...")
                 _image_to_ken_burns_video(img_path, out_path, w, h, duration, niche=channel, caption="")
                 _maybe_extract_shot_b(segment_index, img_path, w, h, duration, channel, budget_fn=budget_exceeded, used_urls=used_urls, alt_queries=alt_queries, topic=topic)

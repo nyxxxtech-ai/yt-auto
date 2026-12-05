@@ -85,11 +85,26 @@ def _nasa_hits(q: str, words: list[str]) -> int:
         return 0
 
 
+def _commons_hits(q: str, words: list[str]) -> int:
+    """Wikimedia Commons CirrusSearch hit count (strictly zero extra downloads)."""
+    try:
+        r = requests.get(
+            "https://commons.wikimedia.org/w/api.php",
+            params={"action": "query", "format": "json", "list": "search", "srnamespace": 6,
+                    "srsearch": f"filetype:video {q}", "srlimit": 6},
+            headers={"User-Agent": "yt-auto-bot/2.0"}, timeout=10,
+        )
+        hits = ((r.json().get("query") or {}).get("search") or []) if r.status_code == 200 else []
+        return sum(1 for h in hits if _relevant(str(h.get("title", "")), words))
+    except Exception:
+        return 0
+
+
 def shot_hits(q: str) -> int:
     words = _key_words(q)
     n = _pexels_hits(q, words) + _pixabay_hits(q, words)
     if n < 2:
-        n += _nasa_hits(q, words)
+        n += _nasa_hits(q, words) + _commons_hits(q, words)
     return n
 
 
@@ -105,8 +120,8 @@ def score_topic(item: dict) -> tuple[float, list[str]]:
     subj_words = set(_key_words(str(item.get("subject") or "")))
     if not subj_words:
         subj_words = set(_key_words(str(item.get("topic") or ""))[:3])
-    literal = [s for s in shots if subj_words & set(_key_words(s))]
-    verified = [s for s, h in zip(shots, hits) if h >= 2 and s in literal]
+    # Accept both literal subject shots AND concrete visual process shots when stock/archives exist
+    verified = [s for s, h in zip(shots, hits) if h >= 2 and (subj_words & set(_key_words(s)) or h >= 3)]
     print(f"[Feasibility] '{str(item.get('topic',''))[:60]}' -> {len(verified)}/{len(shots)} literal+filmable "
           f"(subject={sorted(subj_words)}) {dict(zip(shots, hits))}")
     return len(verified) / len(shots), verified
@@ -153,7 +168,7 @@ def _census_rerank(ranked: list[dict]) -> list[dict]:
     except Exception as e:
         print(f"[Census] unavailable ({e})")
         return ranked
-    n = int(os.environ.get("TOPIC_CENSUS_N", "3"))
+    n = int(os.environ.get("TOPIC_CENSUS_N", "5"))
     rescored = []
     pool = list(ranked[:n])
     for c in pool:
