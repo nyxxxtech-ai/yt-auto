@@ -362,8 +362,8 @@ def _concat_clips_copy(clip_paths: list[str], out_path: str) -> None:
     )
 
 
-_ENC = ["-r", "30", "-video_track_timescale", "30000", "-c:v", "libx264", "-preset", "superfast",
-        "-x264-params", "rc-lookahead=8:ref=1:bframes=0", "-crf", "17", "-pix_fmt", "yuv420p", "-threads", "2", "-an"]
+_ENC = ["-r", "30", "-video_track_timescale", "30000", "-c:v", "libx264", "-preset", "ultrafast",
+        "-x264-params", "rc-lookahead=8:ref=1:bframes=0", "-crf", "15", "-pix_fmt", "yuv420p", "-threads", "2", "-an"]
 
 
 def _dur(path: str) -> float:
@@ -458,7 +458,7 @@ def _stitch_batch_xfade(batch: list[dict], batch_out: str, td: float = 0.16) -> 
         "-filter_complex", fc_str,
         "-map", "[v_batch]",
         "-r", "30", "-video_track_timescale", "30000",
-        "-c:v", "libx264", "-preset", "superfast", "-x264-params", "rc-lookahead=8:ref=1:bframes=0", "-crf", "17", "-pix_fmt", "yuv420p",
+        "-c:v", "libx264", "-preset", "ultrafast", "-x264-params", "rc-lookahead=8:ref=1:bframes=0", "-crf", "15", "-pix_fmt", "yuv420p",
         "-threads", "2", "-an", batch_out,
     ])
     try:
@@ -476,7 +476,7 @@ def _stitch_batch_xfade(batch: list[dict], batch_out: str, td: float = 0.16) -> 
             "-ss", f"{sp['pad_left']:.3f}", "-i", sp["norm_path"],
             "-t", f"{sp['logical_dur']:.3f}",
             "-r", "30", "-video_track_timescale", "30000",
-            "-c:v", "libx264", "-preset", "superfast", "-x264-params", "rc-lookahead=8:ref=1:bframes=0", "-crf", "17", "-pix_fmt", "yuv420p", "-threads", "2", "-an", trim_p,
+            "-c:v", "libx264", "-preset", "ultrafast", "-x264-params", "rc-lookahead=8:ref=1:bframes=0", "-crf", "15", "-pix_fmt", "yuv420p", "-threads", "2", "-an", trim_p,
         ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         trimmed.append(trim_p)
     _concat_clips_copy(trimmed, batch_out)
@@ -805,7 +805,7 @@ def assemble_video(broll_files: list[str], tts_files: list[str], captions_ass: s
                 "-t", f"{render_dur:.3f}",
                 "-vf", vf_chain, *_fk_args,
                 "-r", "30", "-video_track_timescale", "30000",
-                "-c:v", "libx264", "-preset", "superfast", "-x264-params", "rc-lookahead=8:ref=1:bframes=0", "-crf", "17", "-pix_fmt", "yuv420p", "-threads", "2", "-an", sp["norm_path"],
+                "-c:v", "libx264", "-preset", "ultrafast", "-x264-params", "rc-lookahead=8:ref=1:bframes=0", "-crf", "15", "-pix_fmt", "yuv420p", "-threads", "2", "-an", sp["norm_path"],
             ]
             try:
                 subprocess.run(cmd, check=True, capture_output=True)
@@ -819,7 +819,7 @@ def assemble_video(broll_files: list[str], tts_files: list[str], captions_ass: s
                     "-t", f"{render_dur:.3f}",
                     "-vf", f"scale=trunc({w}/2)*2:trunc({h}/2)*2:force_original_aspect_ratio=increase,crop={w}:{h},fps=30,setsar=1,format=yuv420p",
                     *_fk_args, "-r", "30", "-video_track_timescale", "30000",
-                    "-c:v", "libx264", "-preset", "superfast", "-x264-params", "rc-lookahead=8:ref=1:bframes=0", "-crf", "17", "-pix_fmt", "yuv420p", "-threads", "2", "-an", sp["norm_path"],
+                    "-c:v", "libx264", "-preset", "ultrafast", "-x264-params", "rc-lookahead=8:ref=1:bframes=0", "-crf", "15", "-pix_fmt", "yuv420p", "-threads", "2", "-an", sp["norm_path"],
                 ]
                 subprocess.run(safe_cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
@@ -861,7 +861,7 @@ def assemble_video(broll_files: list[str], tts_files: list[str], captions_ass: s
                         "-t", f"{render_dur:.3f}",
                         "-vf", vf_chain,
                         "-r", "30", "-video_track_timescale", "30000",
-                        "-c:v", "libx264", "-preset", "superfast", "-x264-params", "rc-lookahead=8:ref=1:bframes=0", "-crf", "17", "-pix_fmt", "yuv420p", "-threads", "2", "-an", sp["norm_path"],
+                        "-c:v", "libx264", "-preset", "ultrafast", "-x264-params", "rc-lookahead=8:ref=1:bframes=0", "-crf", "15", "-pix_fmt", "yuv420p", "-threads", "2", "-an", sp["norm_path"],
                     ]
                     subprocess.run(cmd_shift, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                     res_shift_chk = subprocess.run(cmd_chk, stderr=subprocess.PIPE, stdout=subprocess.DEVNULL, text=True, errors="ignore")

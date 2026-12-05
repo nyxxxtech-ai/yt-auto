@@ -709,7 +709,14 @@ class GeminiClient:
         for m in _live:
             try:
                 url = f"{GEMINI_API_BASE}/models/{m}:generateContent?key={{key}}"
-                resp = self._post(url, payload)
+                _req_payload = {**payload, "generationConfig": dict(payload["generationConfig"])}
+                if "thinkingConfig" not in _req_payload["generationConfig"] and any(v in m for v in ("gemini-3", "gemini-2.5")):
+                    _out_max = int(_req_payload["generationConfig"].get("maxOutputTokens") or 8192)
+                    _tb_cap = int(os.environ.get("GEMINI_DEFAULT_THINKING", "1536"))
+                    _req_payload["generationConfig"]["thinkingConfig"] = {
+                        "thinkingBudget": max(512, min(_tb_cap, _out_max // 2))
+                    }
+                resp = self._post(url, _req_payload)
                 _js = resp.json()
                 text = _reply_text(_js)
                 try:

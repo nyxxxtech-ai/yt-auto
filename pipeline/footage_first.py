@@ -116,8 +116,7 @@ def _gather(topic: dict, subject: str, t0: float, exclude: set | None = None) ->
         # concepts: on 12-03 the 3 real 'Snow Roller' videos scored vis 0.00-0.33 while cars driving on snow scored
         # 1.00 -> the cars were downloaded and the real footage was never looked at.
         _full = {r["id"] for r in _top if subject_hit(subject, r["title"])}
-        _seen = [r for r in _top if r.get("_vis") is not None and r["id"] not in _full]
-        if len([r for r in _seen if r["_vis"] > 0]) >= 3:  # enough real candidates: skip all-junk PARTIAL matches
+        if any(r["id"] in _full or (r.get("_vis") or 0) > 0 for r in _top):
             _top = [r for r in _top if r["id"] in _full or r.get("_vis") is None or r["_vis"] > 0]
         _top.sort(key=lambda r: (-(r["id"] in _full),
                                  -((r["_vis"] if r.get("_vis") is not None else 0.4) + 0.5 * r.get("_vmargin", 0.0)
@@ -576,7 +575,7 @@ def _clip_prio(kfs: list, texts: list[str], cap: int = 200):
     try:
         import numpy as np
         from pipeline import clip_rank
-        ns = int(os.environ.get("CLIP_SAMPLE_BIG", "120"))  # >cap: 400 kf cost 326 s on the box; 120 is enough
+        ns = int(os.environ.get("CLIP_SAMPLE_BIG", "64"))  # V10.25.4: 64 kf cuts CLIP CPU nearly in half vs 120
         idx = list(range(len(kfs))) if len(kfs) <= cap else \
             sorted({int(i * (len(kfs) - 1) / (ns - 1)) for i in range(ns)})
         E = clip_rank.embed_images([kfs[i][1] for i in idx])
@@ -644,6 +643,15 @@ def _junk_gate(vids: list[dict], texts: list[str], pre: dict) -> list[dict]:
             kfs = _keyframes_or_samples(m)
             if len(kfs) < 2:
                 print(f"[Footage] gate {str(m.get('id'))[:24]}: no keyframes decoded in {time.monotonic() - _t:.0f}s")
+            if len(kfs) > 28:
+                _pidx = [int(i * (len(kfs) - 1) / 15) for i in range(16)]
+                _, _, _pst = _clip_prio([kfs[i] for i in _pidx], texts)
+                if _pst and _pst["on"] < 0.08 and _pst["pos"] < 0.20:
+                    pre[m["id"]] = (kfs, None, None)
+                    print(f"[Footage] fast-gate {str(m.get('id'))[:24]}: on-subject {_pst['on']:.0%}, best {_pst['pos']:.2f} "
+                          f"(16/{len(kfs)} kf, {time.monotonic() - _t:.0f}s)")
+                    bad.append((m, _pst))
+                    continue
             prio, emb, st = _clip_prio(kfs, texts)
         except Exception as e:
             print(f"[Footage] gate skipped {m.get('id')}: {e}")
@@ -678,6 +686,7 @@ def _shot_tiles(vi: int, m: dict, texts: list[str], index: dict, keep: int = 8,
     kfs, prio, emb = (pre or {}).pop(m["id"], None) or (None, None, None)
     if kfs is None:
         kfs = _keyframes_or_samples(m)
+    if prio is None and len(kfs) >= 2:
         prio, emb, _ = _clip_prio(kfs, texts)
     if len(kfs) < 2:
         return None

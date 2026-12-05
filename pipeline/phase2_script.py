@@ -230,6 +230,17 @@ def _final_fact_gate(script: dict, topic: dict, client, max_rounds: int = 4) -> 
     (repetition fixes, hook/title tournaments). Rewrites in place. fact_gate: pass | fixed | fail | unchecked."""
     if os.environ.get("FACT_GATE", "1") != "1":
         return script
+    import hashlib as _hl
+
+    def _fg_sig(sc: dict) -> str:
+        raw = "\n".join(
+            [str(sc.get("title") or "").strip(), str(sc.get("hook_text") or "").strip()]
+            + [str(s.get("narration") or "").strip() for s in (sc.get("segments") or [])]
+        )
+        return _hl.sha1(raw.encode("utf-8", errors="ignore")).hexdigest()
+
+    if script.get("_fact_sig") == _fg_sig(script) and script.get("fact_gate") in ("pass", "fixed"):
+        return script
     fixed_any = False
     _pending: dict = {}
     for rnd in range(max_rounds):
@@ -305,6 +316,7 @@ Return ONLY JSON: {{"title": {{"verdict": "ok", "rewrite": ""}}, "hook_text": {{
         print(f"[FactGate] round {rnd + 1}: {fixes} fix(es)")
         if fixes == 0:
             script["fact_gate"] = "fixed" if fixed_any else "pass"
+            script["_fact_sig"] = _fg_sig(script)
             return script
         fixed_any = True
     # V9.49: rounds ran out with claims still flagged. The octopus Short passed judge 96 / story 92 and was then
@@ -341,6 +353,7 @@ Return ONLY JSON: {{"title": {{"verdict": "ok", "rewrite": ""}}, "hook_text": {{
     # reserved for a false claim that is still in the script. (Octopus: round 2 APPLIED a correction, nothing was
     # left unresolved, yet the gate said "fail" only because no 3rd round re-confirmed it -> QC refused the video.)
     script["fact_gate"] = "fixed"
+    script["_fact_sig"] = _fg_sig(script)
     print("[FactGate] rounds used up; every flagged claim carries its correction")
     return script
 
@@ -1282,12 +1295,11 @@ Return ONLY raw JSON:
         except Exception as _cd_err:
             print(f"[CreativeDirector] Post-pass skipped: {_cd_err}")
         script = _slop_pass(script, client)
+        script = _repeat_repair(script, client)  # V10.25.4: deduplicate before grounded check (one FactGate sweep)
         script = _final_fact_gate(script, topic, client)
         if script.get("fact_gate") in ("fixed", "fail"):
             script = _slop_pass(script, client)
-        script = _repeat_repair(script, client)  # V8.6: always; any rewrite (gate, slop, director) can echo a line
-        if script.pop("_repeat_repaired", False):  # V9.33: repaired lines were never fact-checked
-            script = _final_fact_gate(script, topic, client, max_rounds=2)
+            script = _final_fact_gate(script, topic, client, max_rounds=2)  # _fact_sig skips if _slop_pass changed nothing
         script = _table_read(script, topic, client)  # V9.37: the finished script, read as ONE story
         script = _repeat_guarantee(script, topic, client)  # V9.43: QC's repeat rule, guaranteed last
         script = _story_gate(script, topic, client)  # V9.45: the judge's story test BEFORE any render work
@@ -1489,6 +1501,7 @@ def _table_read(script: dict, topic: dict, client, rounds: int = 2) -> dict:
     except Exception:
         _yn = None
     unresolved: list[int] = []
+    total_changed = 0
     for rnd in range(rounds):
         segs = script.get("segments") or []
         listing = "\n".join(f'{i}. LINE: "{sg.get("narration", "")}"'
@@ -1600,11 +1613,12 @@ or flow better."""
                 print(f"[TableRead] {k}: \"{script.get(k, '')}\" -> \"{rw}\"")
                 script[k] = rw
                 changed += 1
-        if changed:
-            script = _final_fact_gate(script, topic, client, max_rounds=2)
+        total_changed += changed
         if not changed and not unresolved:
             print(f"[TableRead] round {rnd + 1}: the script reads as one clear story")
             break
+    if total_changed:
+        script = _final_fact_gate(script, topic, client, max_rounds=2)
     segs = script.get("segments") or []
     for i in sorted(set(unresolved), reverse=True):
         if i == 0 or len(segs) <= 4:
@@ -1811,6 +1825,7 @@ def _story_gate(script: dict, topic: dict, client) -> dict:
             sc, why = need - 1, f"weak lines {bad} named: {why}"
             print(f"[StoryGate] weak lines {bad} named -> one targeted repair before render")
         if sc >= need:
+            script = _final_fact_gate(script, topic, client, max_rounds=2)
             script["story_gate"] = "pass"
             return script
         import copy as _copy
@@ -1830,7 +1845,9 @@ def _story_gate(script: dict, topic: dict, client) -> dict:
             rows.append(f"{i}. ({rng}{show}) {sg.get('narration', '')}")
         _sg_corr = str(script.get("premise_correction") or topic.get("premise_correction") or "").strip()
         _sg_corr_line = f"VERIFIED FACT CORRECTION (NEVER contradict): {_sg_corr}\n" if _sg_corr else ""
-        p = (f"{_spine_block(script)}TOPIC: {topic.get('topic', '')}\n{_sg_corr_line}CURRENT NARRATION (one line per shot):\n" + "\n".join(rows)
+        _sg_name_line = (f"MANDATORY SUBJECT NAME: At least one line MUST literally contain '{_sj}'.\n"
+                         if (_sj and _ff and "never says" in str(why)) else "")
+        p = (f"{_spine_block(script)}TOPIC: {topic.get('topic', '')}\n{_sg_corr_line}{_sg_name_line}CURRENT NARRATION (one line per shot):\n" + "\n".join(rows)
              + f"\nA strict reviewer scored it {sc}/100: \"{why}\" (weakest lines, numbered as above: "
              f"{sorted({int(b) - 1 for b in bad if str(b).strip().isdigit() and int(b) >= 1})}).\n"
              f"Rewrite the narration so a viewer who hears it ONCE can explain the CORE IDEA. Keep EXACTLY {len(segs)} lines; "
@@ -1888,7 +1905,12 @@ def _story_gate(script: dict, topic: dict, client) -> dict:
         print(f"[StoryGate] repair {att + 1}: {changed} change(s) to {len(segs)} line(s)"
               + (f"; rewrites rejected: {_why_rej}" if _why_rej else ""))
         if changed:
-            script = _final_fact_gate(script, topic, client, max_rounds=2)
+            _missing_name = bool(_sj and _ff and "never says" in str(why)
+                                 and not _subject_named(_sj, " ".join(str(sg.get("narration") or "") for sg in segs)))
+            if not _missing_name or att >= 2:
+                script = _final_fact_gate(script, topic, client, max_rounds=2)
+            else:
+                script.pop("_fact_sig", None)
             script = _repeat_guarantee(script, topic, client)
     if _forced is not None:  # the weak-line repair did not beat a version that had passed: keep that one
         script["segments"] = _forced[0]
