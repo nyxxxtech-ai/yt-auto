@@ -365,23 +365,18 @@ class JudgeClient:
 
             extracted = False
             if os.path.exists(broll_file) and os.path.getsize(broll_file) > 10_000:
-                if pre_render and idx in audit_set:
-                    strip_bytes = _vd.extract_filmstrip_bytes(broll_file)
-                    if strip_bytes:
-                        with open(out_frame, "wb") as sf:
-                            sf.write(strip_bytes)
-                        extracted = True
-                if not extracted:
-                    try:
-                        b_dur_cmd = ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", broll_file]
-                        b_dur = float(subprocess.check_output(b_dur_cmd, timeout=5).decode().strip())
-                        ss = max(0.5, min(b_dur - 0.5, b_dur * 0.5))
-                    except Exception:
-                        ss = 1.0
-                    cmd = ["ffmpeg", "-y", "-threads", "2", "-ss", f"{ss:.2f}", "-i", broll_file, "-vf", "scale=-2:720", "-vframes", "1", "-q:v", "2", out_frame]
-                    subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=25)
-                    if os.path.exists(out_frame) and os.path.getsize(out_frame) > 1000:
-                        extracted = True
+                # V11.4: Extract the exact same single mid-frame Pre-Render & Post-Render so 3-panel collage
+                # cannot hide a mid-clip crop miss (ch2 Seg 1: 88 pre-render on 3-panel -> 45 post-render on mid-frame).
+                try:
+                    b_dur_cmd = ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", broll_file]
+                    b_dur = float(subprocess.check_output(b_dur_cmd, timeout=5).decode().strip())
+                    ss = max(0.5, min(b_dur - 0.5, b_dur * 0.5))
+                except Exception:
+                    ss = 1.0
+                cmd = ["ffmpeg", "-y", "-threads", "2", "-ss", f"{ss:.2f}", "-i", broll_file, "-vf", "scale=-2:720", "-vframes", "1", "-q:v", "2", out_frame]
+                subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=25)
+                if os.path.exists(out_frame) and os.path.getsize(out_frame) > 1000:
+                    extracted = True
 
             if not extracted and os.path.exists(broll_img) and os.path.getsize(broll_img) > 1000:
                 import shutil

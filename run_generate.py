@@ -741,60 +741,71 @@ def main():
                     sys.exit(1)
                 
             repair_guard_s = int(os.environ.get("JUDGE_REPAIR_GUARD_SECONDS", str(max(2400, runtime_guard_s - 900))))
-            # V10.14: HUNT for new footage (YouTube CC + all open archives, every used/rejected source excluded) before
-            # any stock patch; re-hunted lines are cut from their new verified shot through the normal plan path
-            _rehunted = set()
-            try:
-                from pipeline import footage_first as _ffr
-                _rehunted = _ffr.rehunt(list(failed_segs), script, topic,
-                                        f"{reason} " + " ".join(map(str, review_result.get("issues") or [])))
-            except Exception as _rhe:
-                print(f"[Rehunt] skipped: {_rhe}")
-            _nseg = len(script.get("segments") or [])
-            if attempt == 1 and len(failed_segs) >= 3 and len(failed_segs) >= float(os.environ.get(
-                    "JUDGE_FAILFAST_SHARE", "0.6")) * max(1, _nseg) and len(_rehunted) * 2 < len(failed_segs):
-                # V10.6: most of the footage was wrong at the root AND a fresh hunt found new real footage for fewer
-                # than half of those lines -> stock patches would only add stand-ins (Dec: >= 4 failed, 0/2 rescued)
-                print(f"[Judge AI] {len(failed_segs)}/{_nseg} segments rejected and the fresh hunt re-shot only "
-                      f"{len(_rehunted)}: real footage for this story does not exist. Not approved.")
-                _note_ledger(topic, "infeasible", f"judge rejected {len(failed_segs)}/{_nseg} segs (rehunt {len(_rehunted)})")
-                break
-            print(f"[Judge AI] Re-fetching B-roll for failed segments {failed_segs} (re-hunted: {sorted(_rehunted)})...")
+            # Always record & ban the rejected sources BEFORE either surgical swap or rehunt
             _ban_yt = []
             for idx in failed_segs:
-                if time.time() - pipeline_start_time > repair_guard_s:
-                    print(f"[Judge AI] Total pipeline runtime exceeded {repair_guard_s // 60}m during segment repair. Halting segment repair to avoid workflow timeout.")
-                    break
                 if idx < 0 or idx >= len(script["segments"]):
-                    print(f"Warning: Invalid failed segment index: {idx}")
                     continue
-                
-                seg = script["segments"][idx]
-                dur = tts_durations[idx] if tts_durations else 6.0
-                try:  # V10.7: never re-pick the clip the judge just rejected (Mach 7 run: the repair chose the same
-                    # 'futuristic tunnel' Pexels stand-in again, vscore 95 - plan cuts are marked used under a
-                    # footage-plan id, not the stock fingerprint the repair search checks)
-                    with open(f"output/broll_{idx}_credit.json") as _cf:
-                        _cr = json.load(_cf)
-                    _vu = str(_cr.get("video_url") or "")
-                    if _vu:
-                        used_urls.add(_vu)
-                        _fp_ban = phase4._candidate_fingerprint({"video_url": _vu, "title": _cr.get("title", "")})
-                        used_urls.add(_fp_ban)
-                        if _fp_ban.startswith("yt:"):
-                            _ban_yt.append(_fp_ban.split(":", 1)[1])
-                        _ban_yt.append(_vu)
-                        print(f"[Judge AI] Segment {idx}: rejected source excluded from its repair: "
-                              f"'{str(_cr.get('title', ''))[:50]}' ({_fp_ban})")
-                except Exception:
-                    pass
+                for _sp_file in (f"output/broll_{idx}_credit.json", f"output/broll_{idx}_source.json"):
+                    try:
+                        with open(_sp_file) as _cf:
+                            _cr = json.load(_cf)
+                        _vu = str(_cr.get("video_url") or _cr.get("source_url") or "")
+                        if _vu:
+                            used_urls.add(_vu)
+                            _fp_ban = phase4._candidate_fingerprint({"video_url": _vu, "title": _cr.get("title", "")})
+                            used_urls.add(_fp_ban)
+                            if _fp_ban.startswith("yt:"):
+                                _ban_yt.append(_fp_ban.split(":", 1)[1])
+                            _ban_yt.append(_vu)
+                    except Exception:
+                        pass
             try:
                 if _ban_yt:
                     from pipeline import yt_moments as _ym_ban
                     _ym_ban.ban_sources(_ban_yt)
             except Exception:
                 pass
-            for idx in failed_segs:
+
+            # V11.4 Surgical-First Swap: when only 1-2 segments failed visually (story clean), swap ONLY those
+            # segments in ~45-90s via diverse web B-roll scan instead of spending 10-15m in full-video rehunt.
+            _surg_swapped = set()
+            if (not review_result.get("story_rejected")) and 1 <= len(failed_segs) <= 2 and os.environ.get("SURGICAL_FIRST_POST_RENDER", "1") == "1":
+                try:
+                    from pipeline import surgical_repair as _sr_post
+                    print(f"[Judge AI] V11.4 Fast Surgical Swap for {len(failed_segs)} failed segment(s) {failed_segs} (skipping slow rehunt)...")
+                    _sw = _sr_post.repair_segments_batch(
+                        list(failed_segs), script, format_type=args.format, topic=topic.get("topic", ""),
+                        channel=channel_niche, report=review_result, used_urls=used_urls,
+                        total_budget_seconds=240.0,
+                    )
+                    for _si in _sw:
+                        _cand_p = f"output/broll_{_si}.mp4"
+                        if os.path.exists(_cand_p) and os.path.getsize(_cand_p) > 10_000:
+                            broll_files[_si] = _cand_p
+                            _surg_swapped.add(_si)
+                except Exception as _sre:
+                    print(f"[Judge AI] Surgical-first note: {_sre}")
+
+            _rem_failed = [i for i in failed_segs if i not in _surg_swapped]
+            # Fallback to YouTube CC rehunt ONLY for remaining unswapped failures or wide (>=3) rejections
+            _rehunted = set()
+            if _rem_failed:
+                try:
+                    from pipeline import footage_first as _ffr
+                    _rehunted = _ffr.rehunt(list(_rem_failed), script, topic,
+                                            f"{reason} " + " ".join(map(str, review_result.get("issues") or [])))
+                except Exception as _rhe:
+                    print(f"[Rehunt] skipped: {_rhe}")
+                _nseg = len(script.get("segments") or [])
+                if attempt == 1 and len(failed_segs) >= 3 and len(failed_segs) >= float(os.environ.get(
+                        "JUDGE_FAILFAST_SHARE", "0.6")) * max(1, _nseg) and len(_rehunted) * 2 < len(failed_segs):
+                    print(f"[Judge AI] {len(failed_segs)}/{_nseg} segments rejected and the fresh hunt re-shot only "
+                          f"{len(_rehunted)}: real footage for this story does not exist. Not approved.")
+                    _note_ledger(topic, "infeasible", f"judge rejected {len(failed_segs)}/{_nseg} segs (rehunt {len(_rehunted)})")
+                    break
+            print(f"[Judge AI] Post-rejection repair summary: surgical={sorted(_surg_swapped)}, re-hunted={sorted(_rehunted)}, rem={_rem_failed}")
+            for idx in _rem_failed:
                 if time.time() - pipeline_start_time > repair_guard_s:
                     break
                 if idx < 0 or idx >= len(script["segments"]):
