@@ -1144,8 +1144,9 @@ def scout(topic: dict, n_shots: int = int(os.environ.get("FOOTAGE_TARGET_SHOTS",
                 break
             tile = _norm_tile(x.get("tile"), index)
             is_spare = k_ >= len(sb2.get("shots") or [])
+            _replan_min = max(55, MIN_SCORE - (15 if not is_spare else 20))
             why = ("unknown label" if tile not in index else "not on the re-plan sheets" if tile not in _offered else
-                   f"score {_score(x)}" if _score(x) < MIN_SCORE - (5 if is_spare else 0) else "")
+                   f"score {_score(x)}" if _score(x) < _replan_min else "")
             if not why:
                 vid = index[tile]["id"]
                 if not _fits(vid, tile, index[tile]["t"], shots + cands) or \
@@ -1185,17 +1186,17 @@ def scout(topic: dict, n_shots: int = int(os.environ.get("FOOTAGE_TARGET_SHOTS",
 
     spares = [sp_ for sp_ in spares if sp_["id"] not in taint]
     feasible = len(shots) >= MIN_SHOTS and sb.get("feasible", True) is not False
-    if not feasible and len(shots) == MIN_SHOTS - 1 >= 3:
-        # V9.3 long-take plan: 3 clean, long, on-topic shots from >= 2 sources carry a 25 s documentary short
-        # (commit adds neighbour windows on continuous footage); the judge still decides on the finished video.
+    if not feasible and len(shots) >= max(3, MIN_SHOTS - 1):
+        # V11 hybrid plan: 3 clean, verified multi-source shots (>=12s total, >=2.8s each) already prove visual
+        # feasibility; Phase 4 + diverse web B-roll + Pre-Render Clip Gate cleanly supply any remaining beat(s).
         us = [usable_s(x) or 0.0 for x in shots]
         try:
             tm = int(sb.get("topic_match") or 0)
         except (TypeError, ValueError):
             tm = 0
-        if min(us) >= 5.0 and sum(us) >= 18.0 and tm >= 80 and len({x["id"] for x in shots}) >= 2:
+        if min(us) >= 2.8 and sum(us) >= 12.0 and tm >= 70 and len({x["id"] for x in shots}) >= 2:
             feasible = True
-            print(f"[Footage] long-take plan accepted: {len(shots)} shots, {sum(us):.0f}s clean, topic_match {tm}")
+            print(f"[Footage] hybrid 3+ shot plan accepted: {len(shots)} shots, {sum(us):.0f}s clean, topic_match {tm}")
     print(f"[Footage] storyboard {len(shots)} shots from {len(per)} source(s) in {time.monotonic() - t0:.0f}s "
           f"-> {'FEASIBLE' if feasible else 'NOT FEASIBLE'} | {str(sb.get('story', ''))[:140]}")
     print(f"[Footage] time split: {_split()} | drops: {dict(drops) or '-'}"
