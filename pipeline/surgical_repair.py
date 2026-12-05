@@ -122,6 +122,7 @@ def _apply_donor_frame_fallback(
     extra_queries: Optional[List[str]] = None,
     used_urls: Optional[set] = None,
     allow_donor_crop: bool = True,
+    failed_segs: Optional[List[int]] = None,
 ) -> bool:
     """
     Source a curated archival/stock photograph for the repaired segment with vision verification,
@@ -142,7 +143,9 @@ def _apply_donor_frame_fallback(
     )
     seg_narr = seg.get("narration", "")
     search_pool = []
-    for q_cand in [seg_q] + list(extra_queries or []):
+    # V11: prioritize fresh surgical queries ahead of stale failed seg_q (avoid searching 'iron slag hand' again)
+    raw_cands = list(extra_queries or []) + ([] if extra_queries else [seg_q])
+    for q_cand in raw_cands:
         qc = (q_cand or "").strip()
         if qc and qc.lower() not in {x.lower() for x in search_pool}:
             search_pool.append(qc)
@@ -211,15 +214,16 @@ def _apply_donor_frame_fallback(
     if not frame_extracted and not allow_donor_crop:
         return False
 
-    # Priority 2: Extract a real sharp high-res frame from an adjacent approved segment at extreme offset crop
+    # Priority 2: Extract a real sharp high-res frame ONLY from an approved, non-failed segment that passes visual dedup
     if not frame_extracted:
+        bad_set = set(failed_segs or ())
         candidate_donors = []
-        if seg_idx > 0:
+        if seg_idx > 0 and (seg_idx - 1) not in bad_set:
             candidate_donors.append(seg_idx - 1)
-        if seg_idx + 1 < num_segs:
+        if seg_idx + 1 < num_segs and (seg_idx + 1) not in bad_set:
             candidate_donors.append(seg_idx + 1)
         for j in range(num_segs):
-            if j not in candidate_donors and j != seg_idx:
+            if j not in candidate_donors and j != seg_idx and j not in bad_set:
                 candidate_donors.append(j)
         for d_idx in candidate_donors:
             cand_mp4 = f"output/broll_{d_idx}.mp4"
@@ -230,10 +234,12 @@ def _apply_donor_frame_fallback(
                         "-vf", "crop=iw*0.64:ih*0.64:iw*0.18:ih*0.16", "-vframes", "1", "-q:v", "2", donor_frame
                     ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
                     from pipeline.phase4_broll import _validate_and_normalize_image
-                    if _validate_and_normalize_image(donor_frame):
-                        print(f"  [Surgical Fallback] Extracted sharp alternate macro angle from approved seg {d_idx} -> seg {seg_idx}.")
+                    if _validate_and_normalize_image(donor_frame) and _passes_visual_dedup(donor_frame, seg_idx, f"donor seg {d_idx}"):
+                        print(f"  [Surgical Fallback] Extracted unique alternate macro angle from approved seg {d_idx} -> seg {seg_idx}.")
                         frame_extracted = True
                         break
+                    if os.path.exists(donor_frame):
+                        os.remove(donor_frame)
                 except Exception:
                     pass
 
@@ -424,9 +430,10 @@ def replace_single_segment(
                 if not match_ok and vscore < 60:
                     break
                 cand = scored_cands[idx]
-                v_url = cand.get("url")
+                v_url = cand.get("url") or cand.get("video_url")
                 if not v_url or v_url in used_urls:
                     continue
+                cand.setdefault("video_url", v_url)
                 temp_v = f"output/surgical_temp_web_{seg_idx}.mp4"
                 try:
                     if _download_video_robust(v_url, temp_v, f"surg_web_{seg_idx}", candidate_info=cand,
@@ -495,7 +502,8 @@ def replace_single_segment(
         print(f"  [Surgical Fallback] Web scans exhausted for Seg {seg_idx + 1}; applying archival/donor fallback...")
         repaired = _apply_donor_frame_fallback(
             seg_idx, script, out_path, w, h, dur, channel,
-            topic=topic, extra_queries=surgical_queries, used_urls=used_urls, allow_donor_crop=True,
+            topic=topic, extra_queries=surgical_queries, used_urls=used_urls,
+            allow_donor_crop=True, failed_segs=(report or {}).get("failed_segments"),
         )
     return bool(repaired and os.path.exists(out_path) and os.path.getsize(out_path) > 10_000)
 

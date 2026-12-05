@@ -326,6 +326,21 @@ def fetch(query: str, format_type: str, segment_index, duration: float, narratio
             except OSError:
                 pass
             if os.path.exists(out_path) and os.path.getsize(out_path) > 10_000:
+                try:
+                    from pipeline import visual_dedup as _vd
+                    _is_dup, _dup_i, _dup_d = _vd.is_visual_duplicate(out_path, segment_index)
+                    if _is_dup:
+                        print(f"[YTMoments] segment {segment_index}: rejected visual duplicate of Seg {_dup_i + 1} (diff={_dup_d:.1f})")
+                        for _df in (out_path, f"output/broll_{segment_index}_credit.json", f"output/broll_{segment_index}_winner.json", f"output/broll_{segment_index}_b.mp4"):
+                            try:
+                                os.remove(_df)
+                            except OSError:
+                                pass
+                        raise StopIteration("visual duplicate")
+                except StopIteration:
+                    raise
+                except Exception:
+                    pass
                 ln = yt_moments.LAST_USED.get(str(segment_index)) or \
                     yt_moments.build_plan()["lines"].get(str(segment_index).split("_")[0], {})
                 pb._mark_used_url(f"yt:{ln.get('id')}@{int(ln.get('t', 0))}", used_urls)
@@ -522,6 +537,18 @@ def _hold(pb, segment_index, out_path, w, h, duration, channel, used_urls, query
             continue
         if _finalize(pb, c, segment_index, out_path, w, h, duration, channel, used_urls, "SUBJECT-HOLD",
                      query, narration, topic):
+            try:
+                from pipeline import visual_dedup as _vd
+                _is_dup, _dup_i, _dup_d = _vd.is_visual_duplicate(out_path, segment_index)
+                if _is_dup:
+                    print(f"[Precision] Segment {segment_index}: hold rejected visual duplicate of Seg {_dup_i + 1} (diff={_dup_d:.1f})")
+                    try:
+                        os.remove(out_path)
+                    except OSError:
+                        pass
+                    continue
+            except Exception:
+                pass
             return out_path
     # V9.9 extreme case only: every fresh source failed -> allow a REPEAT window of footage already in this video
     # (user rule: repeats only after other tries fail). Same frame inspection as any cut.
@@ -540,6 +567,14 @@ def _hold(pb, segment_index, out_path, w, h, duration, channel, used_urls, query
                 if ok:
                     pb._image_to_ken_burns_video(yp, out_path, w, h, _keep_len(yp, duration), niche=channel, caption="")
                     if os.path.exists(out_path) and os.path.getsize(out_path) > 10_000:
+                        try:
+                            from pipeline import visual_dedup as _vd
+                            _is_dup, _dup_i, _dup_d = _vd.is_visual_duplicate(out_path, segment_index)
+                            if _is_dup:
+                                os.remove(out_path)
+                                continue
+                        except Exception:
+                            pass
                         print(f"[Precision] Segment {segment_index}: EXTREME fallback, repeat window of footage already used")
                         return out_path
         except Exception as e:

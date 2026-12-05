@@ -31,10 +31,10 @@ import requests
 # upload.wikimedia.org full downloads and CirrusSearch; the same request with "(https://..; mail@..)" gets 200.
 # Set OPEN_MEDIA_CONTACT to an operator-owned URL or mailbox in local_env.sh / GHA secrets (never hardcode it).
 _CONTACT = os.environ.get("OPEN_MEDIA_CONTACT", "").strip()
-UA = os.environ.get("OPEN_MEDIA_UA") or (f"yt-auto-research/1.0 ({_CONTACT}; educational documentary pipeline) "
-                                         f"python-requests/{requests.__version__}")
-if not _CONTACT and not os.environ.get("OPEN_MEDIA_UA"):
-    print("[OpenSrc] WARNING: OPEN_MEDIA_CONTACT unset -> Wikimedia will throttle (429) searches and downloads.")
+UA = os.environ.get("OPEN_MEDIA_UA") or (
+    f"yt-auto-research/1.0 ({_CONTACT}; educational documentary pipeline) python-requests/{requests.__version__}"
+    if _CONTACT else f"yt-auto-bot/2.0 (https://github.com/nyxxxtech-ai/yt-auto) python-requests/{requests.__version__}"
+)
 CACHE = "output/yt_src"
 MAX_BYTES = int(os.environ.get("OPEN_MEDIA_MAX_BYTES", "160000000"))
 MAX_SECS = int(os.environ.get("OPEN_MEDIA_MAX_SECS", "180"))
