@@ -353,6 +353,9 @@ def _is_daily_quota_exhausted(resp: requests.Response) -> bool:
             return False
         if "free_tier_requests" in details_str:
             return True
+        # Empty quotaIds on per-model 0-quota projects ("exceeded your current quota, check your plan and billing details")
+        if "exceeded your current quota" in _msg and "billing details" in _msg:
+            return True
 
         # 3. If retryDelay is provided without perday, it is a transient rate limit
         if "retrydelay" in details_str or "please retry in" in error_data.get("message", "").lower():
@@ -540,8 +543,9 @@ def _post_with_rotation(
                         print(f"[GeminiClient] 429 on slot {slot}: raw={resp.text[:200]}")
 
                     is_daily = _is_daily_exhaustion(resp)
-                    per_model_daily = bool(is_daily and _is_per_model and model_name)
-                    transient_fail = True if _is_per_model else (not is_daily)
+                    # Isolate daily/billing 429s to the specific model when model_name is known so other flash models keep using the key
+                    per_model_daily = bool(is_daily and model_name) if not _is_per_model else bool(is_daily and _is_per_model and model_name)
+                    transient_fail = True if (_is_per_model and not is_daily) else (not is_daily)
                     print(f"[GeminiClient] 429 on slot {slot} for model (daily_exhausted={is_daily}, per_model={_is_per_model}). Rotating key...")
                     _shared_pool.mark_failed(
                         key, 429, transient=transient_fail,
@@ -691,10 +695,8 @@ class GeminiClient:
         }
         if use_grounding:
             payload["tools"] = [{"google_search": {}}]
-            # gemini-2.5-flash is closed to new projects (404 on the newer keys): cascade grounding too
-            # V9.42: grounded calls (fact gate, spine, research) rotate over the WHOLE full ladder like every other
-            # call; the fixed 4-model list skipped 3.6/3.7/3.8-flash while 3-flash-preview was spent
-            models_to_try = ["gemini-2.5-flash"] + [m for m in rotate_models([GEMINI_FLASH]) if m in FULL_MODELS]
+            # V9.42 / V10.25.3: rotate over health-sorted full models so exhausted gemini-2.5-flash is skipped first
+            models_to_try = [m for m in rotate_models(["gemini-2.5-flash", GEMINI_FLASH]) if m in FULL_MODELS]
         else:
             models_to_try = rotate_models([model_name])  # V9.19: healthy full models before lite ones
 
@@ -732,8 +734,16 @@ class GeminiClient:
                     raise RuntimeError("empty reply (thinking budget consumed output)")
                 return _clean_json_output(text)
             except Exception as e:
-                # If grounding failed due to quota/tool mismatch, strip tools and retry model directly
-                if payload.get("tools"):
+                _err_l = str(e).lower()
+                _model_dead = (
+                    "all keys exhausted" in _err_l
+                    or "overload cooling" in _err_l
+                    or "permanently disabled" in _err_l
+                    or "server " in _err_l
+                    or "404 across" in _err_l
+                )
+                # Strip tools and retry the same model ONLY when the model itself isn't dead/overloaded
+                if payload.get("tools") and not _model_dead:
                     print(f"[GeminiClient] Search grounding failed on {m} ({e}). Retrying model without tools...")
                     fallback_payload = {
                         "contents": payload["contents"],
@@ -750,6 +760,20 @@ class GeminiClient:
                     _EXHAUSTED_MODELS.add(m)
                 print(f"[GeminiClient] Model {m} failed: {e}. Trying fallback model...")
                 continue
+        if payload.get("tools"):
+            _no_tool = {
+                "contents": payload["contents"],
+                "generationConfig": {**payload["generationConfig"], "responseMimeType": "application/json"},
+            }
+            for m in [x for x in rotate_models([GEMINI_FLASH]) if x not in _EXHAUSTED_MODELS]:
+                try:
+                    url = f"{GEMINI_API_BASE}/models/{m}:generateContent?key={{key}}"
+                    resp = self._post(url, _no_tool)
+                    text = _reply_text(resp.json())
+                    if text:
+                        return _clean_json_output(text)
+                except Exception:
+                    continue
         raise RuntimeError("All Gemini models exhausted across all key slots.")
 
     def transcribe_word_timestamps(self, audio_path: str, expected_text: str = "") -> list[dict]:

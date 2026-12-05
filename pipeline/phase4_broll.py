@@ -3309,6 +3309,10 @@ def _fetch_broll_core(query: str, format_type: str, segment_index: int, duration
     if os.environ.get("FAST_BROLL_FALLBACK") == "1":
         budget_seconds = min(budget_seconds, 45)
     deadline = time.monotonic() + budget_seconds
+    _cap_s = max(budget_seconds * 2, 240) if format_type == "short" else max(budget_seconds * 2, 420)
+    if os.environ.get("FAST_BROLL_FALLBACK") == "1":
+        _cap_s = min(_cap_s, 120)
+    seg_hard_deadline = time.monotonic() + _cap_s
 
     # Synchronize used_urls with disk-backed cross-segment registry
     try:
@@ -3511,10 +3515,10 @@ def _fetch_broll_core(query: str, format_type: str, segment_index: int, duration
     seen_gathering = set()
     source_counts = {src: 0 for src in sources}
 
-    # Guarantee minimum 25s gathering timeout while honoring BROLL_SEGMENT_BUDGET_SECONDS
-    deadline = max(deadline, time.monotonic() + min(budget_seconds, 90))
-    remaining_budget = max(25.0, deadline - time.monotonic())
-    timeout = max(20, min(40, int(remaining_budget * 0.45)))
+    # Cap total per-segment fallback time so one hopeless segment never stalls Phase 4 for 30+ minutes
+    deadline = min(seg_hard_deadline, max(deadline, time.monotonic() + min(budget_seconds, 90)))
+    remaining_budget = max(15.0, deadline - time.monotonic())
+    timeout = max(12, min(35, int(remaining_budget * 0.45)))
 
     print(f"[B-roll] Segment {segment_index}: starting parallel candidate gathering with timeout={timeout}s for sources: {sources}...")
 
@@ -3554,8 +3558,8 @@ def _fetch_broll_core(query: str, format_type: str, segment_index: int, duration
         # Never block on hung yt-dlp worker threads after timeout expired
         executor.shutdown(wait=False, cancel_futures=True)
 
-    # Guarantee post-gathering runway so thumbnail fetch + direct video downloads never starve right after gathering
-    deadline = max(deadline, time.monotonic() + 75.0)
+    # Bounded post-gathering runway within the segment hard cap
+    deadline = min(seg_hard_deadline, max(deadline, time.monotonic() + 75.0))
 
     for src in sources:
         print(f"[B-roll] Source '{src}' returned {source_counts[src]} unique candidates.")
@@ -3761,7 +3765,7 @@ def _fetch_broll_core(query: str, format_type: str, segment_index: int, duration
                     reverse=True,
                 )
                 ordered_indices = [best_idx] + [i for i in rest_indices if not (_YOUTUBE_DL_DISABLED and _is_yt(valid_candidates[i]))]
-                fast_vid_deadline = max(deadline, time.monotonic() + 28.0)
+                fast_vid_deadline = min(seg_hard_deadline, max(deadline, time.monotonic() + 28.0))
                 tried_non_yt = 0
                 for try_idx in ordered_indices[:5]:
                     chosen = valid_candidates[try_idx]
@@ -3878,7 +3882,7 @@ def _fetch_broll_core(query: str, format_type: str, segment_index: int, duration
                     print(f"[B-roll] Segment {segment_index}: Thumbnail vision check found no match on promotional thumbnails. Directly inspecting top candidates...")
                     non_yt_direct = [c for c in sorted_cands if not _is_yt(c)]
                     direct_pool = (inst_direct or (non_yt_direct if _YOUTUBE_DL_DISABLED else sorted_cands))[:3]
-                fast_direct_deadline = max(deadline, time.monotonic() + 24.0)
+                fast_direct_deadline = min(seg_hard_deadline, max(deadline, time.monotonic() + 24.0))
                 for try_idx, chosen in enumerate(direct_pool):
                     if try_idx > 0 and time.monotonic() > fast_direct_deadline:
                         break
@@ -3911,48 +3915,47 @@ def _fetch_broll_core(query: str, format_type: str, segment_index: int, duration
                         print(f"[B-roll] Video download failed for candidate {try_idx}. Trying next...")
 
     # ── Fallback 1: Single Frame fallback search on other videos waterfall ─────────────────
-    print(f"[B-roll] Segment {segment_index}: falling back to parallel waterfall search...")
-    
-    # 1. Authentic unblocked institutional video archives (Priority 1)
-    other_videos = [
-        ("Wikimedia video (main)", lambda: _wikimedia_video(sanitized_q or clean_fallback, used_urls=used_urls)),
-        ("Wikimedia video (fallback)", lambda: _wikimedia_video(clean_fallback, used_urls=used_urls)),
-        ("Archive video (main)", lambda: _archive_video(sanitized_q or clean_fallback, used_urls=used_urls)),
-        ("Archive video (fallback)", lambda: _archive_video(clean_fallback, used_urls=used_urls)),
-    ]
-    
-    # NASA strictly for space, astronomy, planetary topics (never terrestrial quantum, materials, biology, civil engineering)
-    if is_space_active and NASA_BROLL_ENABLED:
+    wf_deadline = min(seg_hard_deadline, max(deadline, time.monotonic() + 24.0))
+    _wf_enabled = time.monotonic() <= seg_hard_deadline - 10.0
+    if not _wf_enabled:
+        print(f"[B-roll] Segment {segment_index}: hard time cap ({_cap_s}s) reached; skipping waterfall.")
+        other_videos = []
+    else:
+        print(f"[B-roll] Segment {segment_index}: falling back to parallel waterfall search...")
+        other_videos = [
+            ("Wikimedia video (main)", lambda: _wikimedia_video(sanitized_q or clean_fallback, used_urls=used_urls)),
+            ("Wikimedia video (fallback)", lambda: _wikimedia_video(clean_fallback, used_urls=used_urls)),
+            ("Archive video (main)", lambda: _archive_video(sanitized_q or clean_fallback, used_urls=used_urls)),
+            ("Archive video (fallback)", lambda: _archive_video(clean_fallback, used_urls=used_urls)),
+        ]
+        # NASA strictly for space, astronomy, planetary topics (never terrestrial quantum, materials, biology, civil engineering)
+        if is_space_active and NASA_BROLL_ENABLED:
+            other_videos.extend([
+                ("NASA video (main)", lambda: _nasa_video(sanitized_q or clean_fallback, topic=topic, channel=channel)),
+                ("NASA video (fallback)", lambda: _nasa_video(clean_fallback, topic=topic, channel=channel)),
+            ])
+        # DVIDS for military/defense topics
+        is_military_topic = channel in ["military", "defense", "aviation", "geopolitics"] or any(w in query.lower() for w in ["military", "warfare", "army", "navy", "warship", "fighter jet", "weapon"])
+        if is_military_topic:
+            other_videos.extend([
+                ("DVIDS video (main)", lambda: _dvids_video(sanitized_q or clean_fallback)),
+                ("DVIDS video (fallback)", lambda: _dvids_video(clean_fallback)),
+            ])
+        # 2. YouTube CC (secondary - skipped if runner blocks yt-dlp)
+        if not _YOUTUBE_DL_DISABLED:
+            other_videos.extend([
+                ("YouTube CC (main)", lambda: _youtube_candidates(sanitized_q or clean_fallback, n=1)[0]["video_url"] if _youtube_candidates(sanitized_q or clean_fallback, n=1) else None),
+                ("YouTube CC (fallback)", lambda: _youtube_candidates(clean_fallback, n=1)[0]["video_url"] if _youtube_candidates(clean_fallback, n=1) else None),
+            ])
+        # 3. Direct HD stock fallbacks (never skip due to YouTube timeout)
         other_videos.extend([
-            ("NASA video (main)", lambda: _nasa_video(sanitized_q or clean_fallback, topic=topic, channel=channel)),
-            ("NASA video (fallback)", lambda: _nasa_video(clean_fallback, topic=topic, channel=channel)),
+            ("Pexels (main)", lambda: (_pexels_candidates(sanitized_q or clean_fallback, orientation, n=1) or [{}])[0].get("video_url")),
+            ("Pixabay (main)", lambda: _pixabay_video(sanitized_q or clean_fallback)),
+            ("Pixabay (fallback)", lambda: _pixabay_video(clean_fallback)),
+            ("Coverr (main)", lambda: _coverr_video(sanitized_q or clean_fallback)),
         ])
 
-    # DVIDS for military/defense topics
-    is_military_topic = channel in ["military", "defense", "aviation", "geopolitics"] or any(w in query.lower() for w in ["military", "warfare", "army", "navy", "warship", "fighter jet", "weapon"])
-    if is_military_topic:
-        other_videos.extend([
-            ("DVIDS video (main)", lambda: _dvids_video(sanitized_q or clean_fallback)),
-            ("DVIDS video (fallback)", lambda: _dvids_video(clean_fallback)),
-        ])
-
-    # 2. YouTube CC (secondary - skipped if runner blocks yt-dlp)
-    if not _YOUTUBE_DL_DISABLED:
-        other_videos.extend([
-            ("YouTube CC (main)", lambda: _youtube_candidates(sanitized_q or clean_fallback, n=1)[0]["video_url"] if _youtube_candidates(sanitized_q or clean_fallback, n=1) else None),
-            ("YouTube CC (fallback)", lambda: _youtube_candidates(clean_fallback, n=1)[0]["video_url"] if _youtube_candidates(clean_fallback, n=1) else None),
-        ])
-
-    # 3. Direct HD stock fallbacks (never skip due to YouTube timeout)
-    other_videos.extend([
-        ("Pexels (main)", lambda: (_pexels_candidates(sanitized_q or clean_fallback, orientation, n=1) or [{}])[0].get("video_url")),
-        ("Pixabay (main)", lambda: _pixabay_video(sanitized_q or clean_fallback)),
-        ("Pixabay (fallback)", lambda: _pixabay_video(clean_fallback)),
-        ("Coverr (main)", lambda: _coverr_video(sanitized_q or clean_fallback)),
-    ])
-
-    # Gather candidate URLs to download in parallel (up to 4) within a guaranteed fast recovery window
-    wf_deadline = max(deadline, time.monotonic() + 24.0)
+    # Gather candidate URLs to download in parallel (up to 4) within the segment hard cap
     candidates_to_download = []
     seen_urls = set()
     for label, fetch_url_fn in other_videos:
@@ -3975,7 +3978,7 @@ def _fetch_broll_core(query: str, format_type: str, segment_index: int, duration
 
     # Helper function for parallel downloads and frame extraction
     def download_and_extract_frame(cand, idx):
-        if time.monotonic() > wf_deadline + 12.0:
+        if time.monotonic() > min(seg_hard_deadline + 10.0, wf_deadline + 12.0):
             return None
         lbl = cand["label"]
         vurl = cand["video_url"]

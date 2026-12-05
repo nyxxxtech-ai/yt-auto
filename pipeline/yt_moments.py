@@ -525,14 +525,20 @@ def _commons_videos(q: str, n: int = 6) -> list[dict]:
         return []
 
 
+_ARCHIVE_DEAD_UNTIL = 0.0
+
+
 def _archive_videos(q: str, n: int = 4) -> list[dict]:
     """Internet Archive films that are public domain / CC0 / CC BY (licenceurl checked)."""
+    global _ARCHIVE_DEAD_UNTIL
+    if time.time() < _ARCHIVE_DEAD_UNTIL:
+        return []
     import requests
     try:
         r = requests.get("https://archive.org/advancedsearch.php", params={
             "q": f'({q}) AND mediatype:movies AND (licenseurl:*publicdomain* OR licenseurl:*licenses/by/*) '
                  f'AND collection:(prelinger OR fedflix OR nasa OR usgovernmentdocuments)',  # curated: uploader PD labels lie
-            "fl[]": ["identifier", "title", "licenseurl", "creator"], "rows": n * 2, "output": "json"}, timeout=25)
+            "fl[]": ["identifier", "title", "licenseurl", "creator"], "rows": n * 2, "output": "json"}, timeout=(7, 15))
         out = []
         for d in r.json().get("response", {}).get("docs", [])[: n * 2]:
             lic = str(d.get("licenseurl") or "")
@@ -540,7 +546,7 @@ def _archive_videos(q: str, n: int = 4) -> list[dict]:
                 continue
             ident = d.get("identifier")
             try:
-                md = requests.get(f"https://archive.org/metadata/{ident}", timeout=20).json()
+                md = requests.get(f"https://archive.org/metadata/{ident}", timeout=(7, 12)).json()
             except Exception:
                 continue
             best = None
@@ -570,6 +576,8 @@ def _archive_videos(q: str, n: int = 4) -> list[dict]:
                 break
         return out
     except Exception as e:
+        if isinstance(e, (requests.exceptions.Timeout, requests.exceptions.ConnectionError)):
+            _ARCHIVE_DEAD_UNTIL = time.time() + 1800.0
         print(f"[YTMoments] Archive search failed '{q}': {e}")
         return []
 
@@ -942,13 +950,21 @@ def _subject_canvas(ln, m, w, h, zh, vert):
 
 
 
+_SCENE_CACHE: dict = {}
+
+
 def _scene_cuts(path: str, start: float, length: float) -> list[float]:
-    """Hard cuts (absolute seconds) inside [start, start+length]; cheap 160 px scan."""
+    """Hard cuts (absolute seconds) inside [start, start+length]; cached 4fps 160px scan."""
+    key = (path, round(max(0.0, start), 1), round(max(0.0, length), 1))
+    if key in _SCENE_CACHE:
+        return list(_SCENE_CACHE[key])
     try:
         r = subprocess.run(["ffmpeg", "-v", "info", "-nostats", "-ss", f"{start:.2f}", "-i", path, "-t", f"{length:.2f}",
-                            "-vf", "setpts=PTS-STARTPTS,scale=160:-2,select='gt(scene,0.38)',showinfo", "-an", "-f", "null", "-"],
-                           capture_output=True, text=True, timeout=90)
-        return [start + float(x) for x in re.findall(r"pts_time:([\d.]+)", r.stderr) if 0 < float(x) < length]
+                            "-vf", "fps=4,scale=160:-2,select='gt(scene,0.38)',showinfo", "-an", "-f", "null", "-"],
+                           capture_output=True, text=True, timeout=45)
+        cuts = [start + float(x) for x in re.findall(r"pts_time:([\d.]+)", r.stderr) if 0 < float(x) < length]
+        _SCENE_CACHE[key] = cuts
+        return list(cuts)
     except Exception:
         return []
 
@@ -1071,6 +1087,8 @@ def spare_for_segment(segment_index, duration: float, out_path: str, w: int, h: 
                 [(v.get("id"), float(v.get("t", 0))) for v in LAST_USED.values() if isinstance(v, dict)]
         # V9.9: neighbour windows (+-9/18 s of a shot already on screen) are a REPEAT of that clip -> only when
         # allow_repeat (extreme case: storyboard spares AND a fresh stock search both failed for this segment)
+        # V9.9 / V10.25.3: build neighbour windows cheaply first, defer _scene_cuts until the chosen candidate
+        _cut_checks: dict = {}
         for l in ([x for x in (plan.get("lines") or {}).values() if str(x.get("id") or "") not in banned] if allow_repeat else []):
             m0 = (plan.get("videos") or {}).get(l.get("id")) or {}
             for dt in (9.0, -9.0, 18.0, -18.0):
@@ -1079,11 +1097,12 @@ def spare_for_segment(segment_index, duration: float, out_path: str, w: int, h: 
                     continue
                 if any(i == l.get("id") and abs(t2 - tt) < 7 for i, tt in taken):
                     continue
-                # V8.9: only CONTINUOUS footage: a hard cut between the proven moment and t2 means an edited
-                # compilation (rocket on pad -> lunar rover 9 s later), so that window proves nothing.
-                if m0.get("path") and _scene_cuts(m0["path"], min(t2, float(l.get("t", 0))), abs(dt)):
+                tile_n = f"{l['tile']}{dt:+.0f}s"
+                if tile_n in used:
                     continue
-                spares = spares + [{"id": l["id"], "t": t2, "tile": f"{l['tile']}{dt:+.0f}s", "score": l.get("score", 80) - 5,
+                if m0.get("path"):
+                    _cut_checks[tile_n] = (m0["path"], min(t2, float(l.get("t", 0))), abs(dt))
+                spares = spares + [{"id": l["id"], "t": t2, "tile": tile_n, "score": l.get("score", 80) - 5,
                                     "why": l.get("why", ""), "subject_x": l.get("subject_x", 0.5),
                                     "subject_y": l.get("subject_y", 0.5)}]
         cands = [sp for sp in spares if sp["tile"] not in used and sp["id"] in plan.get("videos", {})
@@ -1119,9 +1138,23 @@ def spare_for_segment(segment_index, duration: float, out_path: str, w: int, h: 
             _uses[o.get("id")] = _uses.get(o.get("id"), 0) + 1
         cands.sort(key=lambda sp: (bool(re.search(r"[+-]\d+s$", str(sp.get("tile", "")))), _uses.get(sp["id"], 0),
                                    -len(want & _stems(sp.get("why", ""))), -float(sp.get("score") or 0)))
-        if re.search(r"[+-]\d+s$", str(cands[0].get("tile", ""))):
+        sp = None
+        for cand_sp in cands:
+            chk = _cut_checks.get(cand_sp["tile"])
+            if chk and _scene_cuts(*chk):
+                used.add(cand_sp["tile"])
+                continue
+            sp = cand_sp
+            break
+        if sp is None:
+            plan["spares_used"] = sorted(used)
+            try:
+                _save_plan(plan)
+            except Exception:
+                pass
+            return None
+        if re.search(r"[+-]\d+s$", str(sp.get("tile", ""))):
             print(f"[YTMoments] Segment {segment_index}: only neighbour windows left (repeat = last resort)")
-        sp = cands[0]
         plan["spares_used"] = sorted(used | {sp["tile"]})
         try:
             _save_plan(plan)

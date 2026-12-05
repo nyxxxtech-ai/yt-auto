@@ -402,6 +402,35 @@ _HARD_SUBJ = re.compile(r"\b(rocket|shuttle|launch|plane|aircraft|jet|car|truck|
 SOFT_KEPT_SOFT_SUBJ = float(os.environ.get("SOFT_DETAIL_KEPT_SOFT_SUBJECT", "0.70"))
 
 
+_CGI_SHOWS_RE = re.compile(
+    r"(?<!\bno\s)(?<!\bnot\s)(?<!\bwithout\s)\b(?:"
+    r"animation|animated|cgi|3d\s*(?:render|model|animation|cg)|2d\s*(?:vector|animation|cartoon)|"
+    r"cartoon|diagram|infographic|whiteboard|illustration"
+    r")\b", re.I
+)
+
+
+def _filter_cgi_shots(sb: dict) -> dict:
+    """V10.25.3: drop storyboard shots/spares whose own `shows` explicitly describes CGI/animation/diagram
+    (cone-snail run spent 95m rendering 2D/3D animations before Judge strictly rejected them at 45/100)."""
+    shots = [x for x in (sb.get("shots") or []) if isinstance(x, dict)]
+    spares = [x for x in (sb.get("spares") or []) if isinstance(x, dict)]
+    clean_shots = [x for x in shots if not _CGI_SHOWS_RE.search(str(x.get("shows") or ""))]
+    clean_spares = [x for x in spares if not _CGI_SHOWS_RE.search(str(x.get("shows") or ""))]
+    dropped = len(shots) - len(clean_shots)
+    if not dropped and len(spares) == len(clean_spares):
+        return sb
+    while len(clean_shots) < len(shots) and clean_spares:
+        clean_shots.append(clean_spares.pop(0))
+    print(f"[Footage] filtered {dropped} CGI/animation storyboard shot(s); {len(clean_shots)} clean shot(s), {len(clean_spares)} spare(s)")
+    if dropped >= 2 or len(clean_shots) < MIN_SHOTS - 1:
+        sb["shots"], sb["spares"], sb["feasible"] = [], [], False
+        sb["_cgi_reject"] = True
+        return sb
+    sb["shots"], sb["spares"] = clean_shots, clean_spares
+    return sb
+
+
 def _enforce_process(sb: dict) -> dict:
     """V9.36: the grape-plasma storyboard filled 'shots' with vineyard grapes (subject at rest) and still said
     topic_match 90; show-tell then rewrote the science into scenery. Keep at most ONE non-process shot (never the
@@ -813,6 +842,7 @@ def scout(topic: dict, n_shots: int = int(os.environ.get("FOOTAGE_TARGET_SHOTS",
               f"| {_split()}")
         topic.update(_infeasible_why="storyboard API unavailable", _infra=True, _api_down=True)
         return None
+    sb = _filter_cgi_shots(sb)
     sb = _enforce_process(sb)
     try:
         _tm = int(sb.get("topic_match") if sb.get("topic_match") is not None else 100)
@@ -825,7 +855,8 @@ def scout(topic: dict, n_shots: int = int(os.environ.get("FOOTAGE_TARGET_SHOTS",
     if sb.get("feasible") is False:
         print(f"[Footage] storyboard says infeasible (topic_match={_tm}) -> NOT FEASIBLE (no hi-res fetch / watch spent)"
               f" | {_split()}")
-        topic["_infeasible_why"] = "storyboard: footage cannot show it"
+        topic["_infeasible_why"] = ("storyboard: CGI/animation footage" if sb.get("_cgi_reject")
+                                    else "storyboard: footage cannot show it")
         return None
     _strong = {_norm_tile(x.get("tile"), index) for x in sb.get("shots") or [] if isinstance(x, dict)
                and _score(x) >= MIN_SCORE} | {_norm_tile(x.get("tile"), index) for x in sb.get("spares") or []
