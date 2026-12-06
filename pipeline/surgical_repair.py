@@ -382,7 +382,7 @@ def replace_single_segment(
             if not pfs:
                 continue
             try:
-                resp = _req.get(pfs[len(pfs) // 2], timeout=8, headers={"User-Agent": "yt-auto-fleet/2.0"})
+                resp = _req.get(pfs[len(pfs) // 2], timeout=8, headers={"User-Agent": _osrc.UA})
                 if resp.status_code == 200 and len(resp.content) > 2000:
                     thumbs.append(resp.content)
                     scored_cands.append(cand)
@@ -403,8 +403,12 @@ def replace_single_segment(
                 ),
                 reverse=True,
             )
+            step1_dl_cap = max(budget_seconds * 0.85, 95.0)
+            dl_tries = 0
             for idx in order[:4]:
-                if time.time() - t_seg_start > budget_seconds * 0.55:
+                if dl_tries >= 2 and (time.time() - t_seg_start > step1_dl_cap):
+                    break
+                if dl_tries >= 1 and (time.time() - t_seg_start > budget_seconds):
                     break
                 vscore = cand_scores[idx] if cand_scores and idx < len(cand_scores) else 0
                 if not match_ok and vscore < 60:
@@ -413,25 +417,33 @@ def replace_single_segment(
                 v_url = cand.get("url") or cand.get("video_url")
                 if not v_url or v_url in used_urls:
                     continue
+                dl_tries += 1
                 cand.setdefault("video_url", v_url)
                 temp_v = f"output/surgical_temp_web_{seg_idx}.mp4"
                 try:
-                    if _download_video_robust(v_url, temp_v, f"surg_web_{seg_idx}", candidate_info=cand,
-                                              query=surgical_queries[0], narration=narration, topic=topic):
-                        passed, rsn = _deep_inspect_video_frames(
-                            temp_v, query=surgical_queries[0], narration=narration, topic=topic
-                        )
-                        if passed and _passes_visual_dedup(temp_v, seg_idx, cand.get("source", "web")):
-                            _image_to_ken_burns_video(temp_v, out_path, w, h, dur, niche=channel)
-                            used_urls.add(v_url)
-                            _save_broll_source_meta(seg_idx, f"{str(cand.get('source', 'WEB')).upper()} // FOOTAGE", v_url)
-                            with open(f"output/broll_{seg_idx}_winner.json", "w") as wf:
-                                json.dump({"matched_query": cand.get("title") or surgical_queries[0], "source": cand.get("source", "")}, wf)
-                            print(f"  ✅ [Surgical Diverse Web Match] Seg {seg_idx + 1} <- {cand.get('source')} (vscore={vscore})")
-                            repaired = True
-                            break
-                        else:
-                            used_urls.add(v_url)
+                    dl_ok = _download_video_robust(
+                        v_url, temp_v, f"surg_web_{seg_idx}", candidate_info=cand,
+                        query=surgical_queries[0], narration=narration, topic=topic,
+                    )
+                    if not dl_ok:
+                        print(f"  [Surgical Diverse Web] Cand {idx} ({cand.get('source', '?')}, vscore={vscore}) download failed: {str(v_url)[:70]}")
+                        used_urls.add(v_url)
+                        continue
+                    passed, rsn = _deep_inspect_video_frames(
+                        temp_v, query=surgical_queries[0], narration=narration, topic=topic
+                    )
+                    if passed and _passes_visual_dedup(temp_v, seg_idx, cand.get("source", "web")):
+                        _image_to_ken_burns_video(temp_v, out_path, w, h, dur, niche=channel)
+                        used_urls.add(v_url)
+                        _save_broll_source_meta(seg_idx, f"{str(cand.get('source', 'WEB')).upper()} // FOOTAGE", v_url)
+                        with open(f"output/broll_{seg_idx}_winner.json", "w") as wf:
+                            json.dump({"matched_query": cand.get("title") or surgical_queries[0], "source": cand.get("source", "")}, wf)
+                        print(f"  ✅ [Surgical Diverse Web Match] Seg {seg_idx + 1} <- {cand.get('source')} (vscore={vscore})")
+                        repaired = True
+                        break
+                    else:
+                        print(f"  [Surgical Diverse Web] Cand {idx} ({cand.get('source', '?')}, vscore={vscore}) frame/dedup rejected: {rsn if not passed else 'visual duplicate'}")
+                        used_urls.add(v_url)
                 finally:
                     if os.path.exists(temp_v):
                         try:
@@ -441,8 +453,8 @@ def replace_single_segment(
     except Exception as _web_err:
         print(f"  [Surgical Diverse Web Note] Seg {seg_idx + 1}: {_web_err}")
 
-    # Step 2: Full unified Phase 4 fetch_broll in REPAIR mode (skips stale shot_plan.shows, tries YouTube CC + Wikipedia/Openverse/Smithsonian + _passes_dedup)
-    if not repaired and time.time() - t_seg_start < budget_seconds:
+    # Step 2: Full unified Phase 4 fetch_broll in REPAIR mode (skips stale shot_plan.shows, tries YouTube CC + batch open photos + _passes_dedup)
+    if not repaired and time.time() - t_seg_start < max(budget_seconds * 1.15, 110.0):
         prev_repair_env = os.environ.get("BROLL_REPAIR_MODE")
         prev_issue_env = os.environ.get(f"BROLL_ISSUE_{seg_idx}")
         os.environ["BROLL_REPAIR_MODE"] = "1"

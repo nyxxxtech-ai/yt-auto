@@ -373,7 +373,7 @@ class JudgeClient:
                     ss = max(0.5, min(b_dur - 0.5, b_dur * 0.5))
                 except Exception:
                     ss = 1.0
-                cmd = ["ffmpeg", "-y", "-threads", "2", "-ss", f"{ss:.2f}", "-i", broll_file, "-vf", "scale=-2:720", "-vframes", "1", "-q:v", "2", out_frame]
+                cmd = ["ffmpeg", "-nostdin", "-y", "-threads", "2", "-ss", f"{ss:.2f}", "-i", broll_file, "-vf", "scale=-2:720", "-vframes", "1", "-q:v", "2", out_frame]
                 subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=25)
                 if os.path.exists(out_frame) and os.path.getsize(out_frame) > 1000:
                     extracted = True
@@ -385,7 +385,7 @@ class JudgeClient:
 
             if not extracted and video_path and os.path.exists(video_path):
                 ss = idx * seg_dur + seg_dur * 0.5
-                cmd = ["ffmpeg", "-y", "-threads", "2", "-ss", f"{ss:.2f}", "-i", video_path, "-vf", "scale=-2:720", "-vframes", "1", "-q:v", "2", out_frame]
+                cmd = ["ffmpeg", "-nostdin", "-y", "-threads", "2", "-ss", f"{ss:.2f}", "-i", video_path, "-vf", "scale=-2:720", "-vframes", "1", "-q:v", "2", out_frame]
                 subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=25)
                 if os.path.exists(out_frame) and os.path.getsize(out_frame) > 1000:
                     extracted = True
@@ -397,14 +397,11 @@ class JudgeClient:
                 frame_arrays.append(None)
                 continue
 
-            # Check black/blank featureless screen locally + compute dedup array on true mid-frame
+            # Check black/blank featureless screen locally + compute dedup array from extracted mid-frame (zero redundant ffmpeg spawns)
             try:
-                if os.path.exists(broll_file) and os.path.getsize(broll_file) > 10_000:
-                    thumb = _vd.thumb_array(broll_file, ratio=0.5)
-                    im_mid = _vd.extract_frame_image(broll_file, ratio=0.5)
-                else:
-                    im_mid = Image.open(out_frame)
-                    thumb = _vd.thumb_array_from_image(im_mid)
+                with Image.open(out_frame) as _im_f:
+                    im_mid = _im_f.convert("RGB")
+                thumb = _vd.thumb_array_from_image(im_mid)
                 if im_mid is not None:
                     ok_lum, lum_reason = _vd.check_blank_image(im_mid)
                     if not ok_lum:

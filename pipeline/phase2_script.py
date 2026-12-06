@@ -1789,8 +1789,8 @@ def _story_gate(script: dict, topic: dict, client) -> dict:
         if sc >= need and _sj and _ff and not _subject_named(_sj, " ".join(str(sg.get("narration") or "") for sg in segs)):
             # V10.15 (Pele run 12-03: gate 85, judge 55 'fails to mention the name'): the idea has no name a viewer
             # could repeat or search
-            sc, why = need - 1, f"the narration never says '{_sj}' (the viewer cannot name the idea); " + why
-            bad = sorted(set(list(bad) + [1]))
+            sc, why = need - 1, f"Insert the exact phrase '{_sj}' naturally into Line 1 (currently missing from narration); " + why
+            bad = [1]
             print(f"[StoryGate] subject never named in the narration: '{_sj}' -> repair")
         if sc >= need and not _q_lines and os.environ.get("PRE_STORY_CONFIRM", "1") == "1":
             # V10.15: the judge re-runs the story test on the final cut, often on ANOTHER model (Pele run: gate passed
@@ -2146,12 +2146,19 @@ def _snapshot_story(segs: list) -> tuple:
 
 def _subject_named(subject: str, narration: str) -> bool:
     """V10.15 at least one DISTINCTIVE word of the subject is spoken ('Pele's hair' -> pele/hair; 'SPMT heavy hauler'
-    -> spmt/hauler). Subjects made only of generic words pass (nothing to check)."""
+    -> spmt/hauler; 'honeybee' matches 'honey bee' / 'honeybees'). Subjects made only of generic words pass."""
     try:
         from pipeline.footage_first import _GENERIC_STEMS
         from pipeline.precision_broll import _stem, _stems
-        ws = {_stem(w) for w in re.findall(r"[a-z]{4,}", str(subject or "").lower()) if w not in _GENERIC_STEMS}
-        return not ws or bool(ws & _stems(narration))
+        raw_words = [w for w in re.findall(r"[a-z]{4,}", str(subject or "").lower()) if w not in _GENERIC_STEMS]
+        if not raw_words:
+            return True
+        ws = {_stem(w) for w in raw_words}
+        nar_stems = _stems(narration)
+        if ws & nar_stems:
+            return True
+        flat_nar = re.sub(r"[\s-]+", "", str(narration or "").lower())
+        return any(w in flat_nar or _stem(w) in flat_nar for w in raw_words)
     except Exception:
         return True
 

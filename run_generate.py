@@ -468,8 +468,10 @@ def main():
             _check_idx = None
             _pre_budget = float(os.environ.get("PRE_RENDER_GATE_BUDGET_S", "360"))
             _t_pre = time.time()
-            for _pp_i in range(1, _pre_passes + 1):
-                if time.time() - _t_pre > _pre_budget:
+            for _pp_i in range(1, _pre_passes + 2):
+                if _pp_i > _pre_passes and not _check_idx:
+                    break
+                if not _check_idx and time.time() - _t_pre > _pre_budget:
                     break
                 try:
                     _pre_rep = judge.audit_pre_render_clips(_build_review_metadata(), only_indices=_check_idx)
@@ -480,6 +482,9 @@ def main():
                 if not _pre_fail:
                     print(f"✅ [Pre-Render Clip Gate] All {len(script['segments'])} raw B-roll clips verified unique & clean before FFmpeg assembly!")
                     break
+                if _pp_i > _pre_passes or time.time() - _t_pre > _pre_budget:
+                    print(f"[Pre-Render Clip Gate] Swapped clip(s) {_pre_fail} still weak after {_pre_passes} pass(es); attempting 1 quick swap before assembly...")
+                    _pre_fail = _pre_fail[:1]
                 print(f"[Pre-Render Clip Gate] Pass {_pp_i}/{_pre_passes}: replacing failing clip(s) {_pre_fail} BEFORE assembly...")
                 # Ban systemic slop/anachronism/cartoon YouTube sources found before wasting render time
                 try:
@@ -514,6 +519,14 @@ def main():
         try:
             from pipeline import clip_rank as _cr
             _cr.release()  # V7.3: free local CLIP (~250 MB) before captions/music/render
+        except Exception:
+            pass
+        try:
+            from pipeline import word_align as _wa
+            _wa.release()
+            import gc as _gc, ctypes as _ctypes
+            _gc.collect()
+            _ctypes.CDLL("libc.so.6").malloc_trim(0)
         except Exception:
             pass
         print("[Phase 5] Generating captions with word-level timing...")
