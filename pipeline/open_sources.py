@@ -1156,6 +1156,45 @@ def search_open_images(query: str, subject: str = "", niche: str = "", n_per: in
     return out
 
 
+_YT_ID_RE = re.compile(r"(?:youtu\.be/|youtube\.com/watch\?.*?v=|ytm?://)([\w-]{11})")
+_PB_ID_RE = re.compile(r"(?:pixabay\.com/(?:videos/|photos/)?(?:id-)?|cdn\.pixabay\.com/(?:video|photo)/[^/]+/[^/]+/[^/]+/|pb_)(\d{4,10})(?=[-/_.?]|$)", re.I)
+_PX_ID_RE = re.compile(r"(?:pexels\.com/(?:video-files|videos|photo|photos)/[^/]*?-?|videos\.pexels\.com/video-files/|pxi?_)(\d{5,10})(?=[-/_.?]|$)", re.I)
+
+
+def media_tokens(val: str) -> set[str]:
+    """Canonical tokens (raw value + provider numeric/11-char IDs) so URLs vs IDs always match."""
+    s = str(val or "").strip()
+    if not s:
+        return set()
+    out = {s}
+    if re.fullmatch(r"[\w-]{11}", s):
+        out.add(f"yt:{s}")
+    m = _YT_ID_RE.search(s)
+    if m:
+        out.update((m.group(1), f"yt:{m.group(1)}"))
+    m = _PB_ID_RE.search(s)
+    if m:
+        out.update((f"pb_{m.group(1)}", f"pixabay:{m.group(1)}"))
+    m = _PX_ID_RE.search(s)
+    if m:
+        out.update((f"px_{m.group(1)}", f"pxi_{m.group(1)}", f"pexels:{m.group(1)}"))
+    return out
+
+
+def is_used(cand_or_val, used_set: set[str] | None) -> bool:
+    """Return True if any URL, page_url, or canonical provider ID overlaps used_set."""
+    if not used_set:
+        return False
+    if isinstance(cand_or_val, dict):
+        vals = (cand_or_val.get("id"), cand_or_val.get("url"), cand_or_val.get("video_url"), cand_or_val.get("page_url"))
+    else:
+        vals = (cand_or_val,)
+    for v in vals:
+        if v and (media_tokens(str(v)) & used_set):
+            return True
+    return False
+
+
 def diverse_web_broll_scan(subject: str, narration: str, query: str, niche: str = "",
                            issue: str = "", exclude_ids: set[str] | None = None,
                            n_per: int = 4) -> tuple[list[str], list[dict]]:
@@ -1165,7 +1204,7 @@ def diverse_web_broll_scan(subject: str, narration: str, query: str, niche: str 
     cands = search_all(subject or query, angles, niche=niche, n_per=n_per, ladder=lad)
     ex = exclude_ids or set()
     if ex:
-        cands = [c for c in cands if c.get("id") not in ex and c.get("url") not in ex]
+        cands = [c for c in cands if not is_used(c, ex)]
     return angles, cands
 
 

@@ -95,11 +95,17 @@ def _gather(topic: dict, subject: str, t0: float, exclude: set | None = None) ->
     ranked = []
     _non_space_astro = os.environ.get("CHANNEL_NICHE", "").lower() in ("nature", "biology", "wildlife", "history", "engineering", "business")
     _ASTRO_HOMONYM_RE = re.compile(r"\b(nebula|astrobin|astronomy picture|constellation|deep sky|telescope photo)\b", re.I)
+    _is_hist = _process_exempt() or bool(re.search(r"\b(ancient|roman|medieval|siege|empire|pharaoh|bronze|vikings|samurai|greek|spartan|bc|ad)\b", topic_txt, re.I))
+    _HIST_MODERN_RE = re.compile(r"\b(teleferico|cable ?car|gondola|chairlift|funicular|tramway|sightseeing|tour bus|vlog)\b", re.I)
+    _SNOW_BIOME_RE = re.compile(r"\b(snow|tibet|glacier|iceberg|skiing|arctic|polar)\b", re.I)
+    _topic_snow = bool(_SNOW_BIOME_RE.search(topic_txt))
     for r in found.values():
         tst = ym._stems(r["title"])
         if _proper and _n_named >= int(os.environ.get("NAMED_FILTER_MIN", "3")) and not _names_it(r):
             continue
         if not (subj_st & tst) or ym._BAN.search(r["title"]) or ym._STOCK.search(r["title"]) or not (15 <= r["duration"] <= _yt_max_dur):
+            continue
+        if _is_hist and _HIST_MODERN_RE.search(r["title"]):
             continue
         if _non_space_astro and _ASTRO_HOMONYM_RE.search(r["title"]):
             continue
@@ -153,9 +159,15 @@ def _gather(topic: dict, subject: str, t0: float, exclude: set | None = None) ->
             for x in lad["terms"].get("aliases", [])[:4]:
                 names |= ym._stems(x)
             _spec = {x for x in names if x not in _GENERIC_STEMS} or names
+            _landform_st = {"plateau", "valley", "canyon", "basin", "ridge", "cliff", "peak", "hill", "mountain",
+                            "fortress", "castle", "wall", "ruins", "desert", "forest", "river", "coast", "island", "lake"}
+            if _proper and (_spec - _landform_st):
+                _spec = _spec - _landform_st
             _shot_qs = list(dict.fromkeys(list(topic.get("verified_shots") or []) + list(queries or [])))
             _shot_stems = ym._stems(" ".join(_shot_qs))
-            _alt_clean = [c for c in alt if not ym._BAN.search(c["title"]) and not ym._STOCK.search(c["title"])]
+            _alt_clean = [c for c in alt if not ym._BAN.search(c["title"]) and not ym._STOCK.search(c["title"])
+                          and not (_is_hist and _HIST_MODERN_RE.search(f"{c['title']} {' '.join(map(str, c.get('tags') or []))}"))
+                          and not (not _topic_snow and _SNOW_BIOME_RE.search(f"{c['title']} {' '.join(map(str, c.get('tags') or []))}"))]
             _stem_hits = [c for c in _alt_clean if
                           (_spec & ym._stems(f"{c['title']} {' '.join(map(str, c.get('tags') or []))}"))
                           or (_shot_stems & ym._stems(f"{c['title']} {' '.join(map(str, c.get('tags') or []))}"))
@@ -316,8 +328,8 @@ def _storyboard(sheets: list[bytes], topic: dict, subject: str, n: int, titles: 
         "recordings, CGI/animation, frames dominated by text/logos/subtitles, black/blurry frames, intros/outros.\n"
         "For a named historical place or event, a shot is on-subject only if it clearly shows THAT place (its ruins, "
         "monument, landscape feature or artefact). Generic scenery that could be anywhere - a mountain road, cars or "
-        "traffic, a highway, modern tourists - is NOT footage of it (judge 12-03: a black SUV on a mountain road for "
-        "Thermopylae = mismatch + slop); score such tiles <= 40.\n"
+        "traffic, a highway, modern cable cars/gondolas/ski lifts, steel railings, glass visitor decks, or modern tourists - "
+        "is NOT footage of it (anachronism = mismatch + slop); score such tiles <= 30 and NEVER pick them.\n"
         "score = how strong and clearly-on-subject that shot is as real footage (0-100).\n"
         "shows = what the camera LITERALLY shows (<= 18 words, concrete, no interpretation).\n"
         "process = true ONLY if this shot shows the topic's phenomenon HAPPENING (the plasma glowing, the spike forming, "

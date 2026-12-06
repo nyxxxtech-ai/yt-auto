@@ -1289,10 +1289,11 @@ def _cut(segment_index, idx, ln, plan, duration, out_path, w, h):
         # V10.23: the -0.30 / 0.6 fill read as black bars around archival bands (crawler demo Saturn V shot);
         # a lighter, less muddy fill and a slightly taller band read as a deliberate frame
         fg_h = int(h * float(os.environ.get("FIT_BAND_H", "0.56"))) // 2 * 2
-        vf = (f"split[bgs][fgs];[bgs]scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},"
-              f"boxblur=40:3,eq=brightness=-0.16:saturation=0.82[bg];"
-              f"[fgs]scale=-2:{fg_h}:flags=lanczos,crop={w}:{fg_h}:x='(iw-{w})*{sx:.3f}':y=0,"
-              f"unsharp=5:5:0.45:5:5:0[fg];"
+        bw, bh = max(64, (w // 4) // 2 * 2), max(64, (h // 4) // 2 * 2)
+        # Blur at 1/4 res (16x fewer pixels on 1/8 OCPU) + bilinear upscale instead of 1080p unsharp/boxblur=40:3
+        vf = (f"split[bgs][fgs];[bgs]scale={bw}:{bh}:force_original_aspect_ratio=increase,crop={bw}:{bh},"
+              f"boxblur=10:2,eq=brightness=-0.16:saturation=0.82,scale={w}:{h}:flags=bilinear[bg];"
+              f"[fgs]scale=-2:{fg_h}:flags=bicubic,crop={w}:{fg_h}:x='(iw-{w})*{sx:.3f}':y=0[fg];"
               f"[bg][fg]overlay=(W-w)/2:(H-h)/2-{int(h * 0.04)},setsar=1")
     elif vert and m["width"] > m["height"]:
         if pan:  # V9 smart reframe: the crop follows the subject from its in-point x to its out-point x (eased)
@@ -1335,8 +1336,14 @@ def _cut(segment_index, idx, ln, plan, duration, out_path, w, h):
             json.dump({"source": m.get("source", "YouTube"), "uploader_name": m["uploader"], "uploader_handle": m["uploader"],
                        "channel_url": m.get("channel_url", ""),
                        "video_url": m.get("page_url") or f"https://www.youtube.com/watch?v={m['id']}",
+                       "media_id": m["id"], "media_url": m.get("url") or "",
                        "title": m["title"], "license": m["license"], "license_url": m.get("license_url", ""),
                        "attribution": m.get("attribution", ""), "notice": m.get("notice", "")}, cf)
+        with open(f"output/broll_{segment_index}_source.json", "w") as sf:
+            json.dump({"source": m.get("source", "YouTube"),
+                       "url": m.get("url") or m.get("page_url") or f"https://www.youtube.com/watch?v={m['id']}",
+                       "source_url": m.get("page_url") or m.get("url") or f"https://www.youtube.com/watch?v={m['id']}",
+                       "media_id": m["id"]}, sf)
         with open(f"output/broll_{segment_index}_winner.json", "w") as wf:
             json.dump({"matched_query": m["title"], "source": f"{m.get('source', 'YouTube')} (open licence)", "engine": "yt_moments",
                        "tile": ln["tile"], "t": ln["t"], "vscore": ln["score"], "why": ln.get("why"),

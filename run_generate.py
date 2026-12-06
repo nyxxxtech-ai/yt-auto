@@ -381,11 +381,16 @@ def main():
             with urls_lock:
                 used_urls.update(snapshot_used)
                 try:
-                    _cf = f"output/broll_{idx}_credit.json"
-                    if os.path.exists(_cf):
-                        _auth = str(json.load(open(_cf)).get("uploader_name") or "").strip().lower()
-                        if _auth and _auth not in ("", "pexels", "pixabay", "coverr", "nasa", "youtube"):
-                            used_urls.add(f"author:{_auth}")
+                    from pipeline import open_sources as _osrc_rg
+                    for _mf in (f"output/broll_{idx}_credit.json", f"output/broll_{idx}_source.json"):
+                        if os.path.exists(_mf):
+                            _mo = json.load(open(_mf))
+                            for _uk in ("url", "source_url", "video_url", "media_url", "media_id"):
+                                if _mo.get(_uk):
+                                    used_urls.update(_osrc_rg.media_tokens(str(_mo[_uk])))
+                            _auth = str(_mo.get("uploader_name") or "").strip().lower()
+                            if _auth and _auth not in ("", "pexels", "pixabay", "coverr", "nasa", "youtube"):
+                                used_urls.add(f"author:{_auth}")
                 except Exception:
                     pass
             return idx, bpath
@@ -473,10 +478,13 @@ def main():
         # ── V11 Pre-Render Visual & Duplicate Gate (BEFORE expensive Phase 5/6/7 FFmpeg assembly) ──
         if os.environ.get("PRE_RENDER_CLIP_GATE", "1") == "1" and broll_files:
             from pipeline import surgical_repair as _sr
+            from pipeline import open_sources as _osrc_pre
             _pre_passes = int(os.environ.get("PRE_RENDER_SWAP_PASSES", "1"))
             _check_idx = None
             _pre_budget = float(os.environ.get("PRE_RENDER_GATE_BUDGET_S", "210"))
             _t_pre = time.time()
+            _accum_failed: set[int] = set()
+            _accum_issues: dict[int, str] = {}
             for _pp_i in range(1, _pre_passes + 2):
                 if _pp_i > _pre_passes and not _check_idx:
                     break
@@ -487,13 +495,37 @@ def main():
                 except Exception as _pre_err:
                     print(f"[Pre-Render Clip Gate] audit note (proceeding to render): {_pre_err}")
                     break
-                _pre_fail = (_pre_rep or {}).get("failed_segments") or []
+                _cur_fail = list((_pre_rep or {}).get("failed_segments") or [])
+                if _check_idx is None:
+                    _accum_failed = set(_cur_fail)
+                    _pre_budget = max(_pre_budget, min(320.0, 95.0 * max(1, len(_accum_failed))))
+                    for _iss in ((_pre_rep or {}).get("issues") or []):
+                        _m_i = re.match(r"Segment\s+(\d+)\b", str(_iss))
+                        if _m_i:
+                            _accum_issues[int(_m_i.group(1)) - 1] = str(_iss)
+                else:
+                    for _ci in _check_idx:
+                        if _ci in _cur_fail:
+                            _accum_failed.add(_ci)
+                        else:
+                            _accum_failed.discard(_ci)
+                            _accum_issues.pop(_ci, None)
+                    for _iss in ((_pre_rep or {}).get("issues") or []):
+                        _m_i = re.match(r"Segment\s+(\d+)\b", str(_iss))
+                        if _m_i and (int(_m_i.group(1)) - 1) in _check_idx:
+                            _accum_issues[int(_m_i.group(1)) - 1] = str(_iss)
+                    if _accum_failed and _pre_rep is not None:
+                        _pre_rep["failed_segments"] = sorted(_accum_failed)
+                        _pre_rep["issues"] = [_accum_issues[k] for k in sorted(_accum_issues) if k in _accum_failed] or _pre_rep.get("issues", [])
+                        _pre_rep["status"] = "REJECTED"
+                _pre_fail = sorted(_accum_failed)
                 if not _pre_fail:
                     print(f"✅ [Pre-Render Clip Gate] All {len(script['segments'])} raw B-roll clips verified unique & clean before FFmpeg assembly!")
                     break
                 if _pp_i > _pre_passes or time.time() - _t_pre > _pre_budget:
-                    print(f"[Pre-Render Clip Gate] Swapped clip(s) {_pre_fail} still weak after {_pre_passes} pass(es); attempting 1 quick swap before assembly...")
-                    _pre_fail = _pre_fail[:1]
+                    if len(_pre_fail) > 2 or time.time() - _t_pre > _pre_budget:
+                        _pre_fail = _pre_fail[:2]
+                    print(f"[Pre-Render Clip Gate] Clip(s) {sorted(_accum_failed)} still unverified/weak; quick final swap {_pre_fail} before assembly...")
                 print(f"[Pre-Render Clip Gate] Pass {_pp_i}/{_pre_passes}: replacing failing clip(s) {_pre_fail} BEFORE assembly...")
                 # Ban systemic slop/anachronism/cartoon YouTube sources found before wasting render time
                 try:
@@ -501,16 +533,17 @@ def main():
                     _bad_slop_ids = []
                     _iss_txt = " ".join(_pre_rep.get("issues") or []).lower()
                     for _fi in _pre_fail:
-                        _sp_p = f"output/broll_{_fi}_source.json"
-                        if os.path.exists(_sp_p):
-                            _so = json.load(open(_sp_p, "r"))
-                            _su = str(_so.get("url") or _so.get("source_url") or "")
-                            if _su:
-                                used_urls.add(_su)
-                            if "youtube.com" in _su and any(k in _iss_txt for k in ("slop", "backyard", "domestic", "anachron", "cgi", "cartoon", "blur")):
-                                _bad_slop_ids.append(_su.split("v=")[-1].split("&")[0])
+                        for _sp_p in (f"output/broll_{_fi}_credit.json", f"output/broll_{_fi}_source.json"):
+                            if os.path.exists(_sp_p):
+                                _so = json.load(open(_sp_p, "r"))
+                                for _uk in ("url", "source_url", "video_url", "media_url", "media_id"):
+                                    if _so.get(_uk):
+                                        used_urls.update(_osrc_pre.media_tokens(str(_so[_uk])))
+                                _su = str(_so.get("video_url") or _so.get("url") or _so.get("source_url") or "")
+                                if "youtube.com" in _su and any(k in _iss_txt for k in ("slop", "backyard", "domestic", "anachron", "cable car", "cgi", "cartoon", "blur")):
+                                    _bad_slop_ids.append(_su.split("v=")[-1].split("&")[0])
                     if _bad_slop_ids:
-                        _ym_pre.ban_sources(_bad_slop_ids)
+                        _ym_pre.ban_sources(list(dict.fromkeys(_bad_slop_ids)))
                 except Exception:
                     pass
                 _swapped = _sr.repair_segments_batch(
@@ -524,6 +557,8 @@ def main():
                 if not _swapped:
                     break
                 _check_idx = list(_swapped)
+                if _pp_i > _pre_passes:
+                    break
 
         try:
             from pipeline import clip_rank as _cr, word_align as _wa, phase7_assemble as _p7, yt_moments as _ym_rel, precision_broll as _pb_rel
@@ -769,8 +804,12 @@ def main():
                     continue
                 for _sp_file in (f"output/broll_{idx}_credit.json", f"output/broll_{idx}_source.json"):
                     try:
+                        from pipeline import open_sources as _osrc_fn
                         with open(_sp_file) as _cf:
                             _cr = json.load(_cf)
+                        for _uk in ("url", "source_url", "video_url", "media_url", "media_id"):
+                            if _cr.get(_uk):
+                                used_urls.update(_osrc_fn.media_tokens(str(_cr[_uk])))
                         _vu = str(_cr.get("video_url") or _cr.get("source_url") or "")
                         if _vu:
                             used_urls.add(_vu)

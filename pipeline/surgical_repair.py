@@ -325,15 +325,16 @@ def replace_single_segment(
     out_path = f"output/broll_{seg_idx}.mp4"
     t_seg_start = time.time()
 
-    # Preserve old URL/source fingerprint before deleting stale winner metadata so we never re-pick the failed clip
+    # Preserve old URL/source tokens & canonical provider IDs so we never re-pick the failed clip
     for meta_p in (f"output/broll_{seg_idx}_source.json", f"output/broll_{seg_idx}_credit.json"):
         if os.path.exists(meta_p):
             try:
+                from pipeline import open_sources as _osrc_sr
                 with open(meta_p, "r") as mf:
                     mobj = json.load(mf)
-                for u_k in ("url", "source_url", "video_url"):
+                for u_k in ("url", "source_url", "video_url", "media_url", "media_id"):
                     if mobj.get(u_k):
-                        used_urls.add(str(mobj[u_k]))
+                        used_urls.update(_osrc_sr.media_tokens(str(mobj[u_k])))
             except Exception:
                 pass
 
@@ -378,7 +379,7 @@ def replace_single_segment(
         # Fetch multi-frame thumbnails/collages and rank in one batch via Gemini Vision
         thumbs, scored_cands = [], []
         for cand in web_cands:
-            if cand.get("url") in used_urls:
+            if _osrc.is_used(cand, used_urls):
                 continue
             pfs = [u for _, u in (cand.get("preview_frames") or []) if u]
             if not pfs:
@@ -418,7 +419,7 @@ def replace_single_segment(
                     break
                 cand = scored_cands[idx]
                 v_url = cand.get("url") or cand.get("video_url")
-                if not v_url or v_url in used_urls:
+                if not v_url or _osrc.is_used(cand, used_urls):
                     continue
                 dl_tries += 1
                 cand.setdefault("video_url", v_url)
@@ -430,14 +431,16 @@ def replace_single_segment(
                     )
                     if not dl_ok:
                         print(f"  [Surgical Diverse Web] Cand {idx} ({cand.get('source', '?')}, vscore={vscore}) download failed: {str(v_url)[:70]}")
-                        used_urls.add(v_url)
+                        used_urls.update(_osrc.media_tokens(v_url))
+                        used_urls.update(_osrc.media_tokens(str(cand.get("id") or "")))
                         continue
                     passed, rsn = _deep_inspect_video_frames(
                         temp_v, query=surgical_queries[0], narration=narration, topic=topic
                     )
                     if passed and _passes_visual_dedup(temp_v, seg_idx, cand.get("source", "web")):
                         _image_to_ken_burns_video(temp_v, out_path, w, h, dur, niche=channel)
-                        used_urls.add(v_url)
+                        used_urls.update(_osrc.media_tokens(v_url))
+                        used_urls.update(_osrc.media_tokens(str(cand.get("id") or "")))
                         _save_broll_source_meta(seg_idx, f"{str(cand.get('source', 'WEB')).upper()} // FOOTAGE", v_url)
                         with open(f"output/broll_{seg_idx}_winner.json", "w") as wf:
                             json.dump({"matched_query": cand.get("title") or surgical_queries[0], "source": cand.get("source", "")}, wf)
@@ -446,7 +449,8 @@ def replace_single_segment(
                         break
                     else:
                         print(f"  [Surgical Diverse Web] Cand {idx} ({cand.get('source', '?')}, vscore={vscore}) frame/dedup rejected: {rsn if not passed else 'visual duplicate'}")
-                        used_urls.add(v_url)
+                        used_urls.update(_osrc.media_tokens(v_url))
+                        used_urls.update(_osrc.media_tokens(str(cand.get("id") or "")))
                 finally:
                     if os.path.exists(temp_v):
                         try:
@@ -520,14 +524,16 @@ def repair_segments_batch(
         used_urls = set()
     t0 = time.time()
     replaced = []
-    for idx in failed_segs:
-        if time.time() - t0 > total_budget_seconds:
+    for pos, idx in enumerate(failed_segs):
+        rem = total_budget_seconds - (time.time() - t0)
+        if rem <= 5.0:
             print(f"[Surgical Batch] Budget {total_budget_seconds:.0f}s reached; replaced {replaced}.")
             break
+        per_seg = max(55.0, min(115.0, rem / max(1, len(failed_segs) - pos)))
         ok = replace_single_segment(
             idx, script, format_type=format_type, topic=topic, channel=channel,
             report=report, used_urls=used_urls,
-            budget_seconds=max(60.0, min(140.0, (total_budget_seconds - (time.time() - t0)))),
+            budget_seconds=per_seg,
             allow_donor_fallback=True,
         )
         if ok:

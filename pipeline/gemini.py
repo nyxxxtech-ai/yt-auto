@@ -723,8 +723,8 @@ class GeminiClient:
         }
         if use_grounding:
             payload["tools"] = [{"google_search": {}}]
-            # V9.42 / V10.25.3: rotate over health-sorted full models so exhausted gemini-2.5-flash is skipped first
-            models_to_try = [m for m in rotate_models(["gemini-2.5-flash", GEMINI_FLASH]) if m in FULL_MODELS]
+            # Cap grounded cascade at top 2 healthy models so exhausted grounding falls back fast without 70x 429s.
+            models_to_try = [m for m in rotate_models(["gemini-2.5-flash", GEMINI_FLASH]) if m in FULL_MODELS][:2]
         else:
             models_to_try = rotate_models([model_name])  # V9.19: healthy full models before lite ones
 
@@ -739,12 +739,19 @@ class GeminiClient:
 
         def _call_model(url: str, m: str, base_payload: dict) -> str:
             _req_payload = {**base_payload, "generationConfig": dict(base_payload["generationConfig"])}
-            if "thinkingConfig" not in _req_payload["generationConfig"] and any(v in m for v in ("gemini-3", "gemini-2.5")):
+            if "thinkingConfig" not in _req_payload["generationConfig"]:
                 _out_max = int(_req_payload["generationConfig"].get("maxOutputTokens") or 8192)
-                _tb_cap = int(os.environ.get("GEMINI_DEFAULT_THINKING", "1536"))
-                _req_payload["generationConfig"]["thinkingConfig"] = {
-                    "thinkingBudget": max(512, min(_tb_cap, _out_max // 2))
-                }
+                if "gemini-3" in m:
+                    # Gemini 3 uses thinkingLevel (not thinkingBudget); floor output budget so thinking never truncates JSON.
+                    _req_payload["generationConfig"]["maxOutputTokens"] = max(_out_max, 12288)
+                    _req_payload["generationConfig"]["thinkingConfig"] = {
+                        "thinkingLevel": os.environ.get("GEMINI3_THINKING_LEVEL", "LOW")
+                    }
+                elif "gemini-2.5" in m:
+                    _tb_cap = int(os.environ.get("GEMINI_DEFAULT_THINKING", "1536"))
+                    _req_payload["generationConfig"]["thinkingConfig"] = {
+                        "thinkingBudget": max(512, min(_tb_cap, _out_max // 2))
+                    }
             resp = self._post(url, _req_payload)
             _js = resp.json()
             text = _reply_text(_js)
@@ -754,8 +761,11 @@ class GeminiClient:
                 _fin = ""
             if _fin == "MAX_TOKENS" or not text:
                 _gc = dict(base_payload["generationConfig"])
-                _gc["maxOutputTokens"] = min(65536, int(_gc.get("maxOutputTokens") or 8192) * 2)
-                _gc["thinkingConfig"] = {"thinkingBudget": int(os.environ.get("GEMINI_RETRY_THINKING", "2048"))}
+                _gc["maxOutputTokens"] = min(65536, max(12288, int(_gc.get("maxOutputTokens") or 8192) * 2))
+                _gc["thinkingConfig"] = (
+                    {"thinkingLevel": "MINIMAL"} if "gemini-3" in m
+                    else {"thinkingBudget": int(os.environ.get("GEMINI_RETRY_THINKING", "2048"))}
+                )
                 print(f"[GeminiClient] {m} reply cut off ({_fin or 'empty'}); retrying with "
                       f"{_gc['maxOutputTokens']} output tokens, thinking capped")
                 try:

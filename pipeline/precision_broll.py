@@ -425,11 +425,12 @@ def fetch(query: str, format_type: str, segment_index, duration: float, narratio
     seen, pool = set(), []
     for res in results:
         for c in res:
+            from pipeline import open_sources as _osrc_u
             fp = pb._candidate_fingerprint(c)
             _auth = str(c.get("uploader_name") or c.get("author") or "").strip().lower()
             if _auth and f"author:{_auth}" in used:
                 continue
-            if fp in seen or fp in ledger or fp in used or c.get("video_url") in used:
+            if fp in seen or fp in ledger or fp in used or c.get("video_url") in used or _osrc_u.is_used(c, used):
                 continue
             seen.add(fp)
             pool.append(c)
@@ -556,7 +557,8 @@ def _second_shot(pb, winner, ranked, segment_index, w, h, duration, channel, use
             break
         if r is winner or r.get("_vscore", 0) < amin or pb._candidate_fingerprint(r) == wfp:
             continue
-        if r.get("video_url") in used or pb._candidate_fingerprint(r) in used:
+        from pipeline import open_sources as _osrc_u
+        if r.get("video_url") in used or pb._candidate_fingerprint(r) in used or _osrc_u.is_used(r, used):
             continue
         tmp = f"output/temp_precision_{segment_index}_b.mp4"
         tries += 1
@@ -595,7 +597,8 @@ def _hold(pb, segment_index, out_path, w, h, duration, channel, used_urls, query
     _RESERVE.sort(key=lambda c: c.get("_vscore", 0), reverse=True)
     while _RESERVE:
         c = _RESERVE.pop(0)
-        if c.get("video_url") in used or pb._candidate_fingerprint(c) in used:
+        from pipeline import open_sources as _osrc_u
+        if c.get("video_url") in used or pb._candidate_fingerprint(c) in used or _osrc_u.is_used(c, used):
             continue
         if _finalize(pb, c, segment_index, out_path, w, h, duration, channel, used_urls, "SUBJECT-HOLD",
                      query, narration, topic):

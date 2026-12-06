@@ -225,7 +225,7 @@ def _repeat_repair(script: dict, client) -> dict:
     return script
 
 
-def _final_fact_gate(script: dict, topic: dict, client, max_rounds: int = 4) -> dict:
+def _final_fact_gate(script: dict, topic: dict, client, max_rounds: int = 2) -> dict:
     """V7.5.3: grounded re-check of the FINAL spoken lines + title + on-screen text, AFTER every rewrite
     (repetition fixes, hook/title tournaments). Rewrites in place. fact_gate: pass | fixed | fail | unchecked."""
     if os.environ.get("FACT_GATE", "1") != "1":
@@ -256,10 +256,7 @@ LINES:
 {listing}
 Mark "fix" if a claim is false, overstated (absolutes, 'instantly', 'impenetrable', 'every', 'endless' when not literal;
 a metaphor stated as a literal change that does not happen, e.g. "turns liquid into hard rock", "becomes steel"),
-contradicts the correction, or contradicts another line or the title. Lines that are merely loose but true stay "ok".
-ALSO mark "fix" (STORY FLOW) when a line restates a fact another line already gave (e.g. the same height in miles
-and then in kilometres) - the rewrite must add a NEW true fact instead; when units are mixed (use the hook's unit
-system throughout); when a line is not one complete grammatical sentence; or when it asks a question without "?".
+contradicts the correction, or contradicts another line or the title. Also fix mixed measurement units (keep the hook's units) or missing "?" on a question. Lines that are merely loose or stylistic stay "ok" (narrative flow is checked separately).
 For "fix" give a true rewrite that a viewer hears as part of ONE flowing story:
 - same job in the story and still about the same visible thing (each line is narrated over a fixed real shot)
 - original word count -2 to +2; 5th-grade words; no new technical terms; no hype words
@@ -1822,7 +1819,7 @@ def _story_gate(script: dict, topic: dict, client) -> dict:
             sc, why = need - 1, f"weak lines {bad} named: {why}"
             print(f"[StoryGate] weak lines {bad} named -> one targeted repair before render")
         if sc >= need:
-            script = _final_fact_gate(script, topic, client, max_rounds=2)
+            script = _final_fact_gate(script, topic, client, max_rounds=1)
             script["story_gate"] = "pass"
             return script
         import copy as _copy

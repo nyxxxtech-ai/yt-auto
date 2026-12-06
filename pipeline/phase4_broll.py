@@ -1543,9 +1543,19 @@ def _youtube_candidates(query: str, n: int = 5, topic: str = "", narration: str 
     candidates = []
     seen_urls = set()
     
-    # Extract potential scientific Latin binomials (e.g., "Regimbartia attenuata")
+    # Extract potential scientific Latin binomials (e.g., "Regimbartia attenuata") without false positives on sentence caps
+    _ENG_CAP_STOP = {
+        "while", "when", "where", "because", "although", "before", "after", "under", "above", "below",
+        "cooler", "warmer", "hotter", "colder", "higher", "lower", "faster", "slower", "deeper",
+        "these", "those", "their", "there", "ancient", "modern", "roman", "greek", "early", "first",
+        "inside", "outside", "using", "across", "around", "every", "some", "many", "most", "only", "even",
+        "water", "metal", "sound", "heat", "light", "heavy", "dense", "thin", "thick", "near", "from", "with",
+    }
     combined_ctx = f"{topic} {query} {narration}"
-    latin_matches = re.findall(r'\b[A-Z][a-z]{3,}\s+[a-z]{3,}\b', combined_ctx)
+    latin_matches = [
+        m for m in re.findall(r'\b([A-Z][a-z]{3,}\s+[a-z]{3,})\b', combined_ctx)
+        if m.split()[0].lower() not in _ENG_CAP_STOP
+    ]
     
     clean_q = _clean_query_terms(query)
     clean_words = clean_q.split()
@@ -3146,7 +3156,11 @@ def _mark_used_url(u: str, used_urls: set[str] | None = None):
         return
     _ledger_add(u)
     if used_urls is not None:
-        used_urls.add(u)
+        try:
+            from pipeline.open_sources import media_tokens as _mtok
+            used_urls.update(_mtok(u))
+        except Exception:
+            used_urls.add(u)
     try:
         os.makedirs("output", exist_ok=True)
         cur = []
@@ -3675,23 +3689,26 @@ def _fetch_broll_core(query: str, format_type: str, segment_index: int, duration
     fast_sources = [s for s in sources if s != "youtube"]
     slow_sources = [s for s in sources if s == "youtube"]
     tasks = []
-    for qi in range(min(5, len(queries_to_try))):
-        for source in fast_sources:
-            tasks.append((source, queries_to_try[qi]))
-    for qi in range(min(3, len(queries_to_try))):
-        for source in slow_sources:
-            tasks.append((source, queries_to_try[qi]))
+    if not budget_exceeded():
+        for qi in range(min(5, len(queries_to_try))):
+            for source in fast_sources:
+                tasks.append((source, queries_to_try[qi]))
+        for qi in range(min(3, len(queries_to_try))):
+            for source in slow_sources:
+                tasks.append((source, queries_to_try[qi]))
 
     seen_gathering = set()
     source_counts = {src: 0 for src in sources}
 
-    # Cap total per-segment fallback time so one hopeless segment never stalls Phase 4 for 30+ minutes
-    deadline = min(seg_hard_deadline, max(deadline, time.monotonic() + min(budget_seconds, 90)))
+    if tasks:
+        # Cap total per-segment fallback time without reviving an already-expired budget
+        deadline = min(seg_hard_deadline, max(deadline, time.monotonic() + min(budget_seconds, 90)))
     remaining_budget = max(15.0, deadline - time.monotonic())
     timeout = max(12, min(35, int(remaining_budget * 0.45)))
 
     gather_workers = max(4, min(6, len(tasks))) if tasks else 1
-    print(f"[B-roll] Segment {segment_index}: starting parallel candidate gathering ({len(tasks)} tasks, workers={gather_workers}, timeout={timeout}s) for sources: {sources}...")
+    if tasks:
+        print(f"[B-roll] Segment {segment_index}: starting parallel candidate gathering ({len(tasks)} tasks, workers={gather_workers}, timeout={timeout}s) for sources: {sources}...")
 
     executor = ThreadPoolExecutor(max_workers=gather_workers)
     try:
@@ -4353,7 +4370,8 @@ def _fetch_broll_core(query: str, format_type: str, segment_index: int, duration
             try: s2_cands.extend(_pixabay_candidates(bq, n=2))
             except Exception: pass
 
-            fresh_s2 = [c for c in s2_cands if used_urls is None or c.get("video_url") not in used_urls]
+            from pipeline import open_sources as _osrc_f
+            fresh_s2 = [c for c in s2_cands if used_urls is None or (c.get("video_url") not in used_urls and not _osrc_f.is_used(c, used_urls))]
             for cand in fresh_s2[:2]:
                 if budget_exceeded():
                     break
