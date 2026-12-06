@@ -458,6 +458,12 @@ def _discover_models(base: list[str]) -> list[str]:
             pass
     if not found:
         return base
+    _HANGING_MODELS = {
+        "gemini-3.5-flash", "gemini-3.5-flash-lite",
+        "gemini-3.6-flash", "gemini-3.7-flash", "gemini-3.8-flash",
+    }
+    if os.environ.get("GEMINI_ALLOW_UNVERIFIED_VERSIONS") != "1":
+        found = [n for n in found if n not in _HANGING_MODELS]
     pat = _re.compile(r"^gemini-(\d+(?:\.\d+)?)-flash(-lite)?(-latest|-preview|-preview-\d\d-\d{4}|-\d{3})?$")
     avail = set(found)
 
@@ -478,10 +484,9 @@ def _discover_models(base: list[str]) -> list[str]:
 
 MODEL_LADDER = [m.strip() for m in os.environ.get(
     "GEMINI_MODEL_LADDER",
-    "gemini-3-flash-preview,gemini-3.5-flash,gemini-3.6-flash,gemini-3.8-flash,gemini-3.7-flash,gemini-flash-latest,"
-    "gemini-2.5-flash,"  # V9.40: 3.6-flash/2.5-flash exist on our keys with their OWN quota (probed 12-02 17:15: they
-    # answered while 3-flash-preview was spent and 3.7/3.8/latest returned 503); a 404 on a key blocks only that pair
-    "gemini-3.5-flash-lite,gemini-3.1-flash-lite,gemini-flash-lite-latest").split(",") if m.strip()]
+    "gemini-3-flash-preview,gemini-2.5-flash,gemini-3.1-flash-lite-preview,gemini-3.1-flash-lite,"
+    "gemini-flash-latest,gemini-2.5-flash-lite,gemini-flash-lite-latest",
+).split(",") if m.strip()]
 MODEL_LADDER = _discover_models(MODEL_LADDER)
 FULL_MODELS = [m for m in MODEL_LADDER if "lite" not in m]
 OVERLOAD_COOLDOWN_S = float(os.environ.get("GEMINI_OVERLOAD_COOLDOWN_S", "600"))
@@ -536,7 +541,7 @@ def _post_with_rotation(
     if isinstance(timeout, tuple):
         req_timeout = timeout
     else:
-        _r_cap = int(os.environ.get("GEMINI_READ_TIMEOUT_S", "95" if has_media else "65"))
+        _r_cap = int(os.environ.get("GEMINI_READ_TIMEOUT_S", "90" if has_media else "45"))
         req_timeout = (12, min(int(timeout), _r_cap))
     for attempt in range(max_attempts):
         key = _shared_pool.get_available_key(pool_model, quick=quick)
@@ -661,10 +666,10 @@ def _post_with_rotation(
                     if net_timeout_count >= 2:
                         print(f"[GeminiClient] Timeout repeated on {model_name or 'model'} ({net_timeout_count} key slots). Fast-failing over to next model...")
                         if model_name:
-                            _MODEL_OVERLOAD[model_name] = time.time() + min(OVERLOAD_COOLDOWN_S, 180.0)
+                            _MODEL_OVERLOAD[model_name] = time.time() + OVERLOAD_COOLDOWN_S
                             _shared_pool._save_state()
                         raise RuntimeError(f"Model {model_name} read-timeout across {net_timeout_count} key slots; failing over")
-                    print(f"[GeminiClient] Timeout on key slot {slot} ({exc}). Rotating key without same-key retry...")
+                    print(f"[GeminiClient] Timeout on key slot {slot} ({model_name or 'model'}: {exc}). Rotating key without same-key retry...")
                     break
                 if k_attempt < same_key_attempts - 1:
                     wait_s = 1.0 if quick else (k_attempt + 1) * 2
@@ -867,7 +872,7 @@ class GeminiClient:
                 }],
                 "generationConfig": {"temperature": 0.0, "responseMimeType": "application/json", "maxOutputTokens": 8192},
             }
-            for model in ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-flash-lite-latest", "gemini-2.5-flash", "gemini-3-flash-preview"]:
+            for model in ["gemini-3.1-flash-lite-preview", "gemini-3.1-flash-lite", "gemini-flash-lite-latest", "gemini-2.5-flash", "gemini-3-flash-preview"]:
                 try:
                     url = f"{GEMINI_API_BASE}/models/{model}:generateContent?key={{key}}"
                     resp = self._post(url, payload, timeout=30, quick=True)

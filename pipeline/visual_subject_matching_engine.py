@@ -104,7 +104,7 @@ class SemanticEntityExtractor:
     def __init__(self, gemini_api_key: Optional[str] = None, gemini_api_base: Optional[str] = None):
         self.api_key = gemini_api_key or os.environ.get("GEMINI_API_KEY", "")
         self.api_base = gemini_api_base or os.environ.get("GEMINI_API_BASE", "https://generativelanguage.googleapis.com/v1beta")
-        self.model = os.environ.get("GEMINI_FLASH_BACKUP", "gemini-3.5-flash-lite")
+        self.model = os.environ.get("GEMINI_FLASH_BACKUP", "gemini-3.1-flash-lite-preview")
 
     def extract(self, sentence: str, topic_context: str = "") -> VisualEntityProfile:
         """
@@ -166,7 +166,7 @@ Return ONLY valid JSON matching this schema:
         from pipeline.gemini import _post_with_rotation, _robust_json_loads
         resp = None
         last_e = None
-        for cand_m in list(dict.fromkeys([self.model, "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-flash-lite-latest"])):
+        for cand_m in list(dict.fromkeys(["gemini-3.1-flash-lite-preview", "gemini-3.1-flash-lite", "gemini-flash-lite-latest", self.model])):
             m_url = f"{self.api_base}/models/{cand_m}:generateContent?key={{key}}"
             try:
                 cand_r = _post_with_rotation(m_url, payload, timeout=20, quick=True)
@@ -449,7 +449,7 @@ class FastVisionQualityGate:
     def __init__(self, gemini_api_key: Optional[str] = None, gemini_api_base: Optional[str] = None):
         self.api_key = gemini_api_key or os.environ.get("GEMINI_API_KEY", "")
         self.api_base = gemini_api_base or os.environ.get("GEMINI_API_BASE", "https://generativelanguage.googleapis.com/v1beta")
-        self.model = os.environ.get("GEMINI_FLASH_BACKUP", "gemini-3.5-flash-lite")
+        self.model = os.environ.get("GEMINI_FLASH_BACKUP", "gemini-3.1-flash-lite-preview")
 
     @staticmethod
     def extract_keyframes(video_path_or_url: str, timestamps: List[float]) -> List[Image.Image]:
