@@ -1,6 +1,8 @@
 import base64
 import io
 import json
+import os
+import re
 from PIL import Image
 from pipeline.gemini import _post_with_rotation
 from pipeline.config import GEMINI_FLASH, GEMINI_API_BASE
@@ -201,12 +203,37 @@ def _cand_text(cand: dict) -> str:
     return "".join(p.get("text", "") for p in parts if isinstance(p, dict) and not p.get("thought")).strip()
 
 
-def _subject_anchor_hint() -> str:
+_GENERIC_SUBJ_W = {
+    "the", "a", "an", "of", "in", "on", "ship", "vessel", "boat", "train", "car", "machine", "engine",
+    "device", "system", "structure", "wall", "bridge", "tunnel", "fortress", "plateau", "mountain",
+    "river", "ocean", "sea", "effect", "process", "system", "animal", "insect", "fish", "bird", "ant",
+}
+_CUTAWAY_RE = re.compile(
+    r"\b(waves?|swells?|storm|splash|thruster|propeller|wake|hydraulic|spray|ripple|current|flow|"
+    r"crack|fracture|gear|wheel|piston|nozzle|jet|cliff|canyon|mist|shadow|flame|spark|steam|"
+    r"joint|rivet|bolt|surface|depth|closeup|close[- ]up|impact|spray)\b",
+    re.I,
+)
+
+
+def _subject_anchor_hint(query: str = "", narration: str = "") -> str:
     try:
         import json
         p = json.load(open("output/footage_plan.json"))
         s = str(p.get("subject") or "").strip()
-        return f"MANDATORY CORE SUBJECT IDENTITY: \"{s}\" — reject look-alikes, stand-ins, or wrong organisms/materials.\n" if s else ""
+        if not s:
+            return ""
+        q_low = str(query or "").lower()
+        core = {w for w in re.findall(r"[a-z0-9]{3,}", s.lower()) if w not in _GENERIC_SUBJ_W}
+        names_subject = bool(core) and all(w in q_low for w in core)
+        if not names_subject and (os.environ.get("BROLL_REPAIR_MODE") == "1" or _CUTAWAY_RE.search(q_low)):
+            return (
+                f"SUBJECT CONTEXT: \"{s}\" — this shot requests a dynamic action/component/environment cutaway "
+                f"({query!r}). Accept authentic, high-craft real camera footage matching the exact physical scale & "
+                f"class (e.g. storm ocean swells hitting a massive steel ocean vessel hull — NEVER small pleasure yachts, "
+                f"sailboats, toys, CGI, or conflicting animal species in biology).\n"
+            )
+        return f"MANDATORY CORE SUBJECT IDENTITY: \"{s}\" — reject look-alikes, stand-ins, or wrong organisms/materials.\n"
     except Exception:
         return ""
 
@@ -249,7 +276,7 @@ def vision_rank_broll_detailed(
         return 0, True, [90] + [70] * (len(thumbnails) - 1)
 
     topic_header = f"VIDEO TOPIC: \"{topic}\"\n" if topic else ""
-    subj_header = _subject_anchor_hint()
+    subj_header = _subject_anchor_hint(query=query, narration=narration)
     title_block = ""
     if titles:
         title_lines = [f"  #{i}: {str(t or '').strip()[:80]}" for i, t in enumerate(titles[:len(thumbnails)])]
@@ -427,7 +454,7 @@ def verify_video_frames(
 
     prompt_text = (
         f"VIDEO TOPIC: \"{topic}\"\n"
-        f"{_subject_anchor_hint()}"
+        f"{_subject_anchor_hint(query=query, narration=narration)}"
         f"SEGMENT NARRATION: \"{narration}\"\n"
         f"SEARCH QUERY: \"{query}\"\n\n"
         f"You are inspecting {len(frames)} actual video frame(s) extracted from a candidate B-roll clip.\n"

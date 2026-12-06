@@ -157,17 +157,33 @@ def _apply_donor_frame_fallback(
                 _wikipedia_hd_image, _save_broll_source_meta, fetch_best_open_image_batch, _sanitize_broll_query,
             )
             from pipeline.editorial_overlays import render_archival_print_lift
+            _fb_deadline = time.monotonic() + 35.0
             for q_try in search_pool[:2]:
-                if frame_extracted:
+                if frame_extracted or time.monotonic() > _fb_deadline:
                     break
                 _sq_try = _sanitize_broll_query(q_try) or q_try
                 print(f"  [Surgical Fallback] Batch web photo scan for '{_sq_try}'...")
-                if _wikipedia_hd_image(_sq_try, donor_frame, used_urls=used_urls, topic=_sanitize_broll_query(topic), narration=seg_narr):
+                # Encyclopedia articles rarely hold dynamic action shots (waves/impact -> Lexie Hull); reserve Wiki for named entities.
+                _has_named = bool(re.search(r"(?<=\s)[A-Z][a-z]{2,}", q_try.strip()))
+                if not _has_named:
+                    _subj_src = ""
+                    if os.path.exists("output/footage_plan.json"):
+                        try:
+                            _subj_src = str(json.load(open("output/footage_plan.json")).get("subject") or "")
+                        except Exception:
+                            pass
+                    if not _subj_src and topic and len(topic.split()) <= 4:
+                        _subj_src = topic
+                    if _subj_src:
+                        _has_named = any(len(w) >= 4 and w in q_try.lower() for w in re.findall(r"[a-z]+", _subj_src.lower()))
+                if _has_named and _wikipedia_hd_image(_sq_try, donor_frame, used_urls=used_urls, topic=_sanitize_broll_query(topic), narration=seg_narr):
                     if os.path.exists(donor_frame) and os.path.getsize(donor_frame) > 10_000:
                         print(f"  [Surgical Fallback] Acquired verified Wikipedia archival image for segment {seg_idx}!")
                         _save_broll_source_meta(seg_idx, "WIKIPEDIA // ARCHIVAL PHOTO", _sq_try)
                         frame_extracted = True
                         break
+                if time.monotonic() > _fb_deadline:
+                    break
                 batch_win = fetch_best_open_image_batch(
                     query=_sq_try, img_path=donor_frame, segment_index=seg_idx,
                     narration=seg_narr, topic=_sanitize_broll_query(topic), channel=channel,

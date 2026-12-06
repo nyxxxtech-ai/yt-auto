@@ -369,9 +369,9 @@ def generate_script(topic: dict, format_type: str) -> dict:
                 segment_count = len(_fplan["shots"])
                 footage_block = _ff.prompt_block(_fplan)
                 _wb = [_ff.word_budget(x) for x in _fplan["shots"]]
-                if all(_wb):  # V12: hit ~70-84 words (~25-31s at 2.7 w/s) to clear 22s QC floor with brisk shots
-                    _words_hi = min(segment_count * 16, sum(_wb))
-                    _words_lo = max(segment_count * 10, int(_words_hi * 0.85))
+                if all(_wb):  # V12.4: hit ~62-84 words (~23-31s at 2.7 w/s) even on 4-shot plans
+                    _words_hi = min(segment_count * 17, sum(_wb))
+                    _words_lo = max(min(60, _words_hi), int(_words_hi * 0.88))
         except Exception as _ffe:
             print(f"[Phase2 Script] footage plan unavailable: {_ffe}")
         if _words_hi is None:
@@ -1293,7 +1293,6 @@ Return ONLY raw JSON:
         script = _final_fact_gate(script, topic, client)
         if script.get("fact_gate") in ("fixed", "fail"):
             script = _slop_pass(script, client)
-            script = _final_fact_gate(script, topic, client, max_rounds=2)  # _fact_sig skips if _slop_pass changed nothing
         script = _table_read(script, topic, client)  # V9.37: the finished script, read as ONE story
         script = _repeat_guarantee(script, topic, client)  # V9.43: QC's repeat rule, guaranteed last
         script = _story_gate(script, topic, client)  # V9.45: the judge's story test BEFORE any render work
