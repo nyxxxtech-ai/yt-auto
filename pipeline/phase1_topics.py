@@ -94,10 +94,17 @@ def get_next_fallback_topic(format_type: str, current_subcluster: str, published
             _fresh = [min(_pool, key=_last_use)]
         if _fresh:
             import random as _r
+            try:
+                from pipeline import topic_ledger as _tlp
+                _fresh_ledger = _tlp.keep(_fresh)
+                if _fresh_ledger:
+                    _fresh = _fresh_ledger
+            except Exception:
+                pass
             pick = dict(_r.choice(_fresh))
             pick.setdefault("subcluster", current_subcluster)
             print(f"[Phase1] Filmable fallback pool -> {pick['topic'][:70]} (subject={pick['subject']})")
-            return pick, start_idx
+            return pick, (start_idx + 1) % max(1, len(_pool))
     except Exception as _fe:
         print(f"[Phase1] filmable pool note: {_fe}")
 
@@ -348,15 +355,15 @@ Each object must have exactly these fields:
         _obvious = [it for it in topics_list if isinstance(it, dict) and _ck(it) > 40]
         for it in _obvious:
             print(f"[Phase1] too obvious ({_ck(it):.0f}% already know it): {str(it.get('topic', ''))[:70]}")
-        if len(_obvious) < len([it for it in topics_list if isinstance(it, dict)]):
-            topics_list = [it for it in topics_list if not (isinstance(it, dict) and _ck(it) > 40)]
-        _novel = novelty_filter(topics_list, niche_name, client)
-        if not _novel and topics_list:  # every candidate was school-level: one deeper batch before giving up
+        topics_list = [it for it in topics_list if isinstance(it, dict) and _ck(it) <= 40]
+        _novel = novelty_filter(topics_list, niche_name, client) if topics_list else []
+        if not _novel:  # all candidates were obvious or dropped as school-level: one deeper batch before giving up
             try:
                 _deeper = prompt + ("\nCRITICAL: the previous batch was school-level / widely known. Go DEEPER: facts "
                                     "fewer than 1 in 4 adults know, still literally true and filmable.")
                 _p2 = _robust_json_loads(client.generate_text(_deeper, use_grounding=False, temperature=0.8))
                 if isinstance(_p2, list):
+                    _p2 = [it for it in _p2 if isinstance(it, dict) and _ck(it) <= 45]
                     _novel = novelty_filter(_p2, niche_name, client)
             except Exception as _de:
                 print(f"[Novelty] deeper batch failed: {_de}")
@@ -419,20 +426,27 @@ Each object must have exactly these fields:
             response_text = client.generate_text(retry_prompt, use_grounding=False, temperature=0.75 + (attempts * 0.05))
             new_list = _robust_json_loads(response_text)
             if isinstance(new_list, list):
-                for item in new_list:
-                    if not isinstance(item, dict):
-                        continue
-                    if item.get("for_format", "both") not in (format_type, "both"):
-                        continue
-                    topic_title = item.get("topic", "").strip()
-                    is_valid, reason = validate_topic_boundary(topic_title, boundary)
-                    if not is_valid:
-                        print(f"[Phase1 Boundary Filter] Dropping off-niche candidate '{topic_title}': {reason}")
-                        continue
-                    if is_duplicate(topic_title, published):
-                        continue
-                    selected_topic = item
-                    break
+                try:
+                    from pipeline import topic_ledger as _tl_r
+                except Exception:
+                    _tl_r = None
+                _cand_retry = [
+                    it for it in new_list
+                    if isinstance(it, dict)
+                    and it.get("for_format", "both") in (format_type, "both")
+                    and validate_topic_boundary(it.get("topic", "").strip(), boundary)[0]
+                    and not is_duplicate(it.get("topic", "").strip(), published)
+                    and (not _tl_r or not _tl_r.blocked(it.get("topic", ""), it.get("subject", "")))
+                ]
+                if _cand_retry:
+                    _cand_retry = novelty_filter(_cand_retry, niche_name, client) or _cand_retry
+                    try:
+                        from pipeline.visual_feasibility import rank_candidates
+                        _cand_retry = rank_candidates(_cand_retry)
+                    except Exception:
+                        pass
+                    if _cand_retry:
+                        selected_topic = _cand_retry[0]
         except Exception as e:
             print(f"[Phase1] Error during retry topic generation: {e}")
 

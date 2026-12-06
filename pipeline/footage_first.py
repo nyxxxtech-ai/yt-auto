@@ -36,6 +36,7 @@ MONTAGE_CUTS = int(os.environ.get("FOOTAGE_MONTAGE_CUTS", "3"))
 SAME_SHOT_GAP_S = float(os.environ.get("FOOTAGE_SAME_SHOT_GAP_S", "20"))
 MIN_GAP_S = float(os.environ.get("FOOTAGE_MIN_GAP_S", "7"))
 MAX_PER_SOURCE = int(os.environ.get("FOOTAGE_MAX_PER_SOURCE", "2"))  # V9.9: 3rd shot of one source = promotion only
+MAX_PER_AUTHOR = int(os.environ.get("FOOTAGE_MAX_PER_AUTHOR", "1"))  # V12: stop 3+ Pexels clips from same creator/shoot
 
 
 def load() -> dict | None:
@@ -56,32 +57,35 @@ def _subject(topic: dict) -> str:
 
 
 def _gather(topic: dict, subject: str, t0: float, exclude: set | None = None) -> list[dict]:
-    """exclude (V10.14): source ids never to return again (the judge-repair re-hunt passes every source the video
-    already used or the judge rejected)."""
+    """V12 gather: reuses visual_feasibility prefetch results, parallelizes YT searches, caps author cliques."""
+    from concurrent.futures import ThreadPoolExecutor
     from pipeline import yt_moments as ym
     exclude = set(exclude or ())
     topic_txt = str(topic.get("topic") or "")
     subj_st = ym._stems(subject)
-    # V10.25: when subject words are all generic ('water droplets'), anchor searches with distinctive topic nouns
     _topic_spec = [w for w in re.findall(r"[A-Za-z]{5,}", f"{topic.get('plain_title', '')} {topic_txt}")
                    if (ym._stems(w) - _GENERIC_STEMS - subj_st)]
     _spec_queries = [f"{w} {subject}".strip() for w in list(dict.fromkeys(_topic_spec))[:2]]
     queries = [q for q in dict.fromkeys(_spec_queries + [subject, f"{subject} slow motion", f"{subject} experiment",
                                                         f"{subject} close up"] + list(topic.get("verified_shots") or [])[:2]) if q.strip()]
     found: dict[str, dict] = {}
+    pf = topic.get("_prefetch") if isinstance(topic.get("_prefetch"), dict) else {}
+    if pf.get("subject") == subject.strip().lower():
+        for r in pf.get("yt_rows") or []:
+            if r.get("id") and r["id"] not in exclude:
+                found.setdefault(r["id"], r)
     yt_ok = ym._proxy_alive() and not ym.yt_blocked()
-    if yt_ok:
-        for q in queries[:5]:
-            if time.monotonic() - t0 > 200:
-                break
-            for r in ym._search(q):
-                if r["id"] not in exclude:
-                    found.setdefault(r["id"], r)
-    # named places/things in the topic (Yellowstone, Giant Geyser, Transrapid): footage of a DIFFERENT named
-    # place (Iceland geysers for a Yellowstone story) is factually wrong even when it looks right
-    # V10.16: Latin names in brackets/italics ("(*Phidippus audax*)") are not places: with them the rule kept 1 of 14
-    # jumping-spider videos (12-03). And a named-only filter needs >= 3 results that name it; below that, naming
-    # it only ranks higher (+25) instead of throwing the rest away.
+    _yt_max_dur = int(os.environ.get("FOOTAGE_MAX_YT_DURATION_S", "720"))
+    if yt_ok and len(found) < 25:
+        _extra_yt_qs = [q for q in queries[:4] if not (pf.get("subject") == subject.strip().lower() and q.strip().lower() == subject.strip().lower())]
+        if _extra_yt_qs:
+            with ThreadPoolExecutor(max_workers=2) as ex:
+                for res_list in ex.map(ym._search, _extra_yt_qs[:3]):
+                    if time.monotonic() - t0 > 120:
+                        break
+                    for r in res_list or []:
+                        if r.get("id") and r["id"] not in exclude:
+                            found.setdefault(r["id"], r)
     _txt_np = re.sub(r"\([^)]*\)|\*[^*]+\*", " ", topic_txt)
     _proper = {w.lower() for w in re.findall(r"\b[A-Z][a-z]{3,}\b", _txt_np)
                if w.lower() not in {"why", "how", "what", "when", "this", "that", "the", "these", "after", "before"}}
@@ -94,31 +98,25 @@ def _gather(topic: dict, subject: str, t0: float, exclude: set | None = None) ->
     for r in found.values():
         tst = ym._stems(r["title"])
         if _proper and _n_named >= int(os.environ.get("NAMED_FILTER_MIN", "3")) and not _names_it(r):
-            continue  # enough results name the topic's place/thing: drop the ones that don't
-        if not (subj_st & tst) or ym._BAN.search(r["title"]) or ym._STOCK.search(r["title"]) or not (15 <= r["duration"] <= 1500):
+            continue
+        if not (subj_st & tst) or ym._BAN.search(r["title"]) or ym._STOCK.search(r["title"]) or not (15 <= r["duration"] <= _yt_max_dur):
             continue
         if _non_space_astro and _ASTRO_HOMONYM_RE.search(r["title"]):
             continue
-        sc = 30 * min(len(subj_st & tst), 3) + 35 * min(len(_spec_st & tst), 2) + 25 * min(len(_proper & {w.lower() for w in re.findall(r"[A-Za-z]{4,}", r["title"])}), 2) + (25 if 25 <= r["duration"] <= 420 else (10 if r["duration"] <= 720 else 0)) + \
+        sc = 30 * min(len(subj_st & tst), 3) + 35 * min(len(_spec_st & tst), 2) + 25 * min(len(_proper & {w.lower() for w in re.findall(r"[A-Za-z]{4,}", r["title"])}), 2) + (25 if 25 <= r["duration"] <= 360 else (10 if r["duration"] <= 600 else 0)) + \
             (10 if re.search(r"slow ?mo|experiment|close|macro|test|footage|timelapse|time-lapse", r["title"], re.I) else 0)
         ranked.append((sc, r))
     ranked.sort(key=lambda x: -x[0])
     print(f"[Footage] {len(found)} CC results, {len(ranked)} on-subject: " + "; ".join(r["title"][:40] for _, r in ranked[:4]))
     topic["_yt_on_subject"] = len(ranked) if yt_ok else None
-    if not yt_ok:  # V10.4: a verdict without the YouTube tier says nothing about the topic (ledger: 6 h, not 30 days)
+    if not yt_ok:
         topic["_infra"] = True
-    # V10.1: look before downloading. Title-only picks downloaded 'Aurora Linux' and a music video for an aurora
-    # topic, and 27 sub-720p videos (wasted 480p copies). Probe the top 12 by title on their free thumbnails, then
-    # download the 3 that LOOK most like the subject (HD first). Zero Gemini calls.
     _top = [r for _, r in ranked[:12]]
     if _top and os.environ.get("YT_THUMB_PROBE", "1") == "1":
         _tt = time.monotonic()
         ym.thumb_probe(_top, [subject, f"{subject} close up", str(topic.get("plain_title") or topic_txt)[:70]],
                        confusers=head_confusers(subject))
         _tsc = {r["id"]: sc for sc, r in ranked}
-        # V10.10: a title that names the WHOLE subject outranks any visual score. MobileCLIP does not know rare
-        # concepts: on 12-03 the 3 real 'Snow Roller' videos scored vis 0.00-0.33 while cars driving on snow scored
-        # 1.00 -> the cars were downloaded and the real footage was never looked at.
         _full = {r["id"] for r in _top if subject_hit(subject, r["title"])}
         if any(r["id"] in _full or (r.get("_vis") or 0) > 0 for r in _top):
             _top = [r for r in _top if r["id"] in _full or r.get("_vis") is None or r["_vis"] > 0]
@@ -131,45 +129,45 @@ def _gather(topic: dict, subject: str, t0: float, exclude: set | None = None) ->
         ranked = [(_tsc.get(r["id"], 0), r) for r in _top]
     vids: list[dict] = []
     _max_yt_dl = int(os.environ.get("FOOTAGE_MAX_YT_DL", "2"))
-    for _, r in ranked[:6]:
-        if len(vids) >= _max_yt_dl or time.monotonic() - t0 > 300 or ym.yt_blocked():
+    for _, r in ranked[:5]:
+        if len(vids) >= _max_yt_dl or time.monotonic() - t0 > 180 or ym.yt_blocked():
             break
         m = ym._download_analysis(r["id"]) if os.environ.get("FOOTAGE_LAZY_HIRES", "1") == "1" else ym._download(r["id"])
         if m:
             m.setdefault("source", "YouTube")
             vids.append(m)
-    if len(vids) < 4:  # open-licence archives fill the rest (and fully replace YouTube when blocked)
+    if len(vids) < 5:
         try:
             from pipeline import open_sources as osrc
-            lad = osrc.query_ladder(subject, [])
-            alt = osrc.search_all(subject, queries[:2], niche=os.environ.get("CHANNEL_NICHE", ""), ladder=lad)
-            alt += ym._archive_videos(subject, 3)
+            if pf.get("subject") == subject.strip().lower() and pf.get("cands"):
+                lad = pf["ladder"]
+                alt = list(pf["cands"])
+            else:
+                lad = osrc.query_ladder(subject, [])
+                alt = osrc.search_all(subject, queries[:2], niche=os.environ.get("CHANNEL_NICHE", ""), ladder=lad)
             names = set(subj_st)
             for x in lad["terms"].get("aliases", [])[:4]:
                 names |= ym._stems(x)
-            # V9.36: generic alias words ("liquid", "fluid", "light") let stand-ins in: "a close up of a red liquid"
-            # and "mesmerizing fluid dynamics experiment" became ferrofluid shots. Match on specific words only.
             _spec = {x for x in names if x not in _GENERIC_STEMS} or names
             _shot_qs = list(dict.fromkeys(list(topic.get("verified_shots") or []) + list(queries or [])))
             _shot_stems = ym._stems(" ".join(_shot_qs))
             _alt_clean = [c for c in alt if not ym._BAN.search(c["title"]) and not ym._STOCK.search(c["title"])]
             _stem_hits = [c for c in _alt_clean if
                           (_spec & ym._stems(f"{c['title']} {' '.join(map(str, c.get('tags') or []))}"))
+                          or (_shot_stems & ym._stems(f"{c['title']} {' '.join(map(str, c.get('tags') or []))}"))
                           or (c.get("source") == "Wikimedia Commons" and lad["commons_cats"])]
-            _web_rescue = [c for c in _alt_clean if c not in _stem_hits and
-                           ((_shot_stems & ym._stems(f"{c['title']} {' '.join(map(str, c.get('tags') or []))}"))
-                            or c.get("source") in ("Pexels", "Pixabay", "Coverr", "NASA", "DVIDS", "Europeana"))]
+            _semantic_pool = [c for c in _alt_clean if c not in _stem_hits and c.get("source") in ("Pexels", "Pixabay", "Coverr", "NASA", "DVIDS", "Europeana")]
             _hconf = head_confusers(subject)
-            if _web_rescue:
+            _web_rescue = []
+            if _semantic_pool:
                 _res_pos = [subject] + [s for s in _shot_qs if s][:3]
-                _web_rescue = osrc.prescreen(_web_rescue[:20], _res_pos, _hconf, keep=10)
+                _scored_sem = osrc.prescreen(_semantic_pool[:16], _res_pos, _hconf, keep=10)
+                _web_rescue = [c for c in _scored_sem if float(c.get("_margin") or 0) > 0.015]
             alt = _stem_hits + [c for c in _web_rescue if c not in _stem_hits]
             if _web_rescue:
-                print(f"[Gather] semantic web rescue retained {len(_web_rescue)}/{len(_alt_clean) - len(_stem_hits)} "
-                      f"diverse open/stock clip(s) (stem_hits={len(_stem_hits)})")
+                print(f"[Gather] semantic web rescue retained {len(_web_rescue)}/{len(_semantic_pool)} "
+                      f"CLIP-verified open/stock clip(s) (stem_hits={len(_stem_hits)})")
             print(f"[Footage] open-licence candidates: {len(alt)} ({', '.join(sorted({c.get('source', '?') for c in alt}))})")
-            # V9.32 thin-footage fail-fast (12-02: Kaye effect 1 on-subject CC video, Saffman-Taylor 0 -> 3-11 min
-            # each before the storyboard said no). Only when YouTube search actually ran.
             _yon = topic.get("_yt_on_subject")
             if _yon is not None and _yon < int(os.environ.get("THIN_YT_MIN", "3")) and \
                     len(alt) < int(os.environ.get("THIN_OPEN_MIN", "8")):
@@ -179,17 +177,23 @@ def _gather(topic: dict, subject: str, t0: float, exclude: set | None = None) ->
                 for v in vids:
                     v["_thin"] = True
                 return []
-            for c in osrc.prescreen(alt, [subject, f"{subject} close up"] + _shot_qs[:2], _hconf, keep=8):
-                # short single-shot stock clips (Pexels/Pixabay/Coverr) are cheap to index: up to 2 beyond the usual 4
+            _pre_ranked = osrc.prescreen(alt[:20], [subject, f"{subject} close up"] + _shot_qs[:2], _hconf, keep=10)
+            _author_cnt: dict[str, int] = {}
+            for c in _pre_ranked:
                 _stock = c.get("source") in ("Pexels", "Pixabay", "Coverr")
-                if time.monotonic() - t0 > 540 or len(vids) >= 6:
+                if time.monotonic() - t0 > 280 or len(vids) >= 6:
                     break
                 if len(vids) >= 4 and not _stock:
                     continue
                 if c.get("id") in exclude:
                     continue
+                _auth = str(c.get("author") or "").strip().lower()
+                if _auth and _auth not in ("", "pexels", "pixabay", "coverr", "nasa") and _author_cnt.get(_auth, 0) >= MAX_PER_AUTHOR:
+                    continue
                 m = ym._download_direct(c)
                 if m and m.get("id") not in exclude:
+                    if _auth:
+                        _author_cnt[_auth] = _author_cnt.get(_auth, 0) + 1
                     vids.append(m)
         except Exception as e:
             print(f"[Footage] open-source fan-out failed: {e}")
@@ -379,10 +383,8 @@ SOFT_LAP = float(os.environ.get("SOFT_LAP_MAX", "2.2"))
 
 
 def _viewer_softness(m: dict, tt: float, cb: str, sx: float = 0.5):
-    """(native edge strength, detail kept after a 2x down/up round trip) of what the VIEWER sees: the 9:16 crop
-    around the subject (or the full width for sub-1000p sources shown in a band). Calibrated 2026-12-02: an old
-    upscaled shuttle film kept 0.59-0.67 (judge: 'abysmal, blurry, pixelated'); real HD stock/CC kept 0.32-0.43.
-    The old check scaled the whole 1920-px frame to 540 px first, which HIDES softness."""
+    """V12 cell-peak softness check on the 9:16 crop (uses max over 4x4 grid cells so night sky / exhaust
+    never dilutes sharp subject structure into a false softness rejection)."""
     try:
         import io as _io
         import numpy as np
@@ -392,34 +394,35 @@ def _viewer_softness(m: dict, tt: float, cb: str, sx: float = 0.5):
         if W > H and H >= int(os.environ.get("FOOTAGE_FIT_BELOW_H", "1000")):
             crop = f"crop=ih*9/16:ih:(iw-ow)*{max(0.0, min(1.0, sx)):.3f}:0"
         vf = ",".join(x for x in (cb, crop) if x) or "null"
-        b = subprocess.run(["ffmpeg", "-v", "error", "-ss", f"{max(0.0, tt):.2f}", "-i", m["path"], "-frames:v", "1",
-                            "-vf", vf, "-f", "image2pipe", "-vcodec", "png", "-"], capture_output=True, timeout=40).stdout
+        b = subprocess.run(["ffmpeg", "-v", "error", "-threads", "2", "-ss", f"{max(0.0, tt):.2f}", "-i", m["path"], "-frames:v", "1",
+                            "-vf", vf, "-f", "image2pipe", "-vcodec", "png", "-"], capture_output=True, timeout=30).stdout
         im = Image.open(_io.BytesIO(b)).convert("L")
 
-        def lap(x):
+        def lap_peak(x):
             a = np.asarray(x, dtype=np.float32)
             h, w = a.shape
-            c = a[int(h * .15):int(h * .85), int(w * .15):int(w * .85)]
-            return float(np.abs(4 * c[1:-1, 1:-1] - c[:-2, 1:-1] - c[2:, 1:-1] - c[1:-1, :-2] - c[1:-1, 2:]).mean())
+            c = a[int(h * .12):int(h * .88), int(w * .12):int(w * .88)]
+            l = np.abs(4 * c[1:-1, 1:-1] - c[:-2, 1:-1] - c[2:, 1:-1] - c[1:-1, :-2] - c[1:-1, 2:])
+            ch, cw = max(1, l.shape[0] // 4), max(1, l.shape[1] // 4)
+            cells = [float(l[r * ch:(r + 1) * ch, col * cw:(col + 1) * cw].mean())
+                     for r in range(4) for col in range(4)
+                     if (r + 1) * ch <= l.shape[0] and (col + 1) * cw <= l.shape[1]]
+            return max(cells) if cells else float(l.mean())
         w, h = im.size
-        n = lap(im)
+        n = lap_peak(im)
         rt = im.resize((w // 2, h // 2), Image.BILINEAR).resize((w, h), Image.BILINEAR)
-        return n, (lap(rt) / n if n > 0 else 1.0)
+        return n, (lap_peak(rt) / n if n > 0 else 1.0)
     except Exception:
         return None
 
 
-# V9.35: naturally soft subjects (steam, cloud, fog, smoke, water, flame) have little fine detail even in native 4K, so
-# the upscale test misread them: crisp native 1440p clouds kept 0.64 and six native steam shots (0.56-0.68) were
-# dropped, killing the topic. Hard-edged subjects (the upscaled shuttle film kept 0.59-0.67) keep the strict bar.
 _SOFT_SUBJ = re.compile(r"\b(steam|vapou?r|clouds?|fog|mist|haze|smoke|aurora|nebula|ocean|sea|waves?|surf|underwater|"
                         r"waterfall|river|rain|snow|blizzard|flames?|fire|lava|magma|dust|sand|bubbles?|ink|milk|liquid|"
-                        r"jellyfish|coral|plasma|glow|sunset|sunrise|twilight|"
+                        r"jellyfish|coral|plasma|glow|sunset|sunrise|twilight|exhaust|plume|launch|rocket|"
                         r"whales?|sharks?|squids?|octopus\w*|dolphins?|turtles?|fish\w*|eels?|rays?|mantis|reefs?|"
                         r"kelp|plankton|bioluminesc\w*|marine|aquatic|swim\w*|diving|falcons?|eagles?|hawks?|birds?|"
                         r"feathers?|wings?|wildlife|deep sea)\b", re.I)
-_HARD_SUBJ = re.compile(r"\b(rocket|shuttle|launch|plane|aircraft|jet|car|truck|train|ship|boat|machine|engine|robot|"
-                        r"building|tower|bridge|crane|person|people|man|woman|face|hands?|text|sign)\b", re.I)
+_HARD_SUBJ = re.compile(r"\b(person|people|man|woman|face|hands?|text|sign|document|slide|screen)\b", re.I)
 SOFT_KEPT_SOFT_SUBJ = float(os.environ.get("SOFT_DETAIL_KEPT_SOFT_SUBJECT", "0.70"))
 
 
@@ -668,16 +671,7 @@ def _junk_gate(vids: list[dict], texts: list[str], pre: dict) -> list[dict]:
             kfs = _keyframes_or_samples(m)
             if len(kfs) < 2:
                 print(f"[Footage] gate {str(m.get('id'))[:24]}: no keyframes decoded in {time.monotonic() - _t:.0f}s")
-            if len(kfs) > 28:
-                _pidx = [int(i * (len(kfs) - 1) / 15) for i in range(16)]
-                _, _, _pst = _clip_prio([kfs[i] for i in _pidx], texts)
-                if _pst and _pst["on"] < 0.08 and _pst["pos"] < 0.20:
-                    pre[m["id"]] = (kfs, None, None)
-                    print(f"[Footage] fast-gate {str(m.get('id'))[:24]}: on-subject {_pst['on']:.0%}, best {_pst['pos']:.2f} "
-                          f"(16/{len(kfs)} kf, {time.monotonic() - _t:.0f}s)")
-                    bad.append((m, _pst))
-                    continue
-            prio, emb, st = _clip_prio(kfs, texts)
+            prio, emb, st = _clip_prio(kfs, texts, cap=32)
         except Exception as e:
             print(f"[Footage] gate skipped {m.get('id')}: {e}")
             ok.append(m)
@@ -913,14 +907,33 @@ def scout(topic: dict, n_shots: int = int(os.environ.get("FOOTAGE_TARGET_SHOTS",
     soft_n: Counter = Counter()
     tried: set = set()    # tile labels already offered by a storyboard pass
 
-    def _hires(vids_needed) -> None:
-        """V9.6 lazy hi-res: fetch full quality ONLY for sources a storyboard picked, before any blur/quality check,
-        fine pass or cut touches their frames. A source whose hi-res fetch fails loses its tiles."""
+    def _hires(vids_needed, tile_picks: list[dict] | None = None) -> None:
+        """V12 targeted hi-res: downloads minimal section clips when picked spans of a long source sit close together,
+        and propagates any section offset back into `index[tile]`."""
+        spans_by_vid: dict[str, list[tuple[float, float]]] = {}
+        for x in (tile_picks or []):
+            tl = _norm_tile(x.get("tile"), index) if isinstance(x, dict) else ""
+            if tl in index:
+                _ix = index[tl]
+                _sa = float(_ix.get("start") if "start" in _ix else _ix.get("t", 0.0))
+                _sb = float(_ix.get("end") if "end" in _ix else _sa + 8.0)
+                spans_by_vid.setdefault(_ix["id"], []).append((_sa, _sb))
         for _vid in sorted(vids_needed):
             _m = metas.get(_vid)
             if _m and _m.get("lazy"):
                 _t = time.monotonic()
-                if ym.fetch_hires(_m):
+                _sp_list = spans_by_vid.get(_vid) or []
+                _span = (min(a for a, _ in _sp_list), max(b for _, b in _sp_list)) if _sp_list else None
+                if ym.fetch_hires(_m, span=_span):
+                    _off = float(_m.pop("_section_offset", 0.0) or 0.0)
+                    if _off > 0.0:
+                        for _v in index.values():
+                            if _v.get("id") == _vid:
+                                _v["t"] = max(0.0, float(_v.get("t", 0.0)) - _off)
+                                if "start" in _v:
+                                    _v["start"] = max(0.0, float(_v["start"]) - _off)
+                                if "end" in _v:
+                                    _v["end"] = max(0.0, float(_v["end"]) - _off)
                     print(f"[Footage] hi-res fetched for {_vid}: {_m['width']}x{_m['height']} in {time.monotonic() - _t:.0f}s")
                 else:
                     print(f"[Footage] hi-res fetch failed for {_vid}: its tiles are dropped")
@@ -965,78 +978,88 @@ def scout(topic: dict, n_shots: int = int(os.environ.get("FOOTAGE_TARGET_SHOTS",
         else:
             drops["watch"] += 1
 
-    _picked = {index[_norm_tile(x.get("tile"), index)]["id"] for x in (sb.get("shots") or []) + (sb.get("spares") or [])
-               if isinstance(x, dict) and _norm_tile(x.get("tile"), index) in index}
-    _hires(_picked)
+    # V12 pre-filter BEFORE downloading 300MB hi-res files: discard score<MIN_SCORE, per-source/author overflow,
+    # tight same-shot gaps, and thumbnail look-alikes first!
+    def _pre_select(raw_list, min_sc, max_out, cur_shots, cur_per):
+        chosen = []
+        ovf = []
+        for sh in raw_list:
+            try:
+                tile, sc = _norm_tile(sh.get("tile"), index), int(sh.get("score") or 0)
+            except (TypeError, ValueError, AttributeError):
+                continue
+            tried.add(tile)
+            if tile not in index or sc < min_sc or any(s["tile"] == tile for s in cur_shots + chosen):
+                drops["unknown_tile" if tile not in index else "low_score" if sc < min_sc else "repeated"] += 1
+                continue
+            vid = index[tile]["id"]
+            if vid in taint:
+                drops["tainted_source"] += 1
+                continue
+            if cur_per.get(vid, 0) >= MAX_PER_SOURCE:
+                ovf.append(sh)
+                continue
+            _gap = SAME_SHOT_GAP_S if index[tile].get("seg") else MIN_GAP_S
+            if any(x["id"] == vid and abs(x["t"] - index[tile]["t"]) < _gap
+                   and index[x["tile"]].get("seg") == index[tile].get("seg") for x in cur_shots + chosen):
+                drops["gap"] += 1
+                continue
+            if _too_similar(index[tile].get("thumb"), [index[x["tile"]].get("thumb") for x in cur_shots + chosen]):
+                drops["look_alike"] += 1
+                continue
+            cur_per[vid] = cur_per.get(vid, 0) + 1
+            chosen.append(_mk(sh, tile, sc))
+            if len(chosen) >= max_out:
+                break
+        return chosen, ovf
+
+    shots_pre, _overflow = _pre_select(list(sb.get("shots") or []), MIN_SCORE, max(6, int(n_shots)), [], {})
+    sp_per: dict = {}
+    spares_pre, _ = _pre_select(_overflow + list(sb.get("spares") or []), MIN_SCORE - 5, 6, shots_pre, sp_per)
+    _picked_objs = shots_pre + spares_pre
+    _picked = {x["id"] for x in _picked_objs if x.get("id") in metas}
+    _hires(_picked, _picked_objs)
     _lap("hi-res")
     shots, per = [], {}
-    _overflow: list = []
-    for sh in sb.get("shots") or []:
-        try:
-            tile, sc = _norm_tile(sh.get("tile"), index), int(sh.get("score") or 0)
-        except (TypeError, ValueError, AttributeError):
+    for x in shots_pre:
+        if x["id"] in taint or x["id"] not in metas:
             continue
-        tried.add(tile)
-        if tile not in index or sc < MIN_SCORE or any(s["tile"] == tile for s in shots):
-            print(f"[Footage] shot {tile} skipped: " + ("unknown tile label" if tile not in index else
-                  f"score {sc} < {MIN_SCORE}" if sc < MIN_SCORE else "repeated"))
-            drops["unknown_tile" if tile not in index else "low_score" if sc < MIN_SCORE else "repeated"] += 1
+        if not _check(x, x["tile"]):
             continue
-        vid = index[tile]["id"]
-        if vid in taint:
-            print(f"[Footage] shot {tile} skipped: source {taint[vid]}")
-            drops["tainted_source"] += 1
-            continue
-        if per.get(vid, 0) >= MAX_PER_SOURCE:
-            # V9.44: not thrown away - offered to spare promotion first, which allows ONE more shot per source only
-            # if it is far apart and looks clearly different (leaf insect: 7 story shots, 4 dropped here -> 3 shots,
-            # NOT FEASIBLE after 13 min, while V2/V3 held distinct scenes)
-            _overflow.append(sh)
-            print(f"[Footage] shot {tile} deferred: already {MAX_PER_SOURCE} shots from this source (spare candidate)")
-            continue
-        # V8.6: same-source shots closer than MIN_GAP_S read as one shot twice (judge: "visual duplicate";
-        # each cut also runs ~2x the line length into the next tile)
-        # same continuous shot: windows of one shot read as a jump cut; only allowed far apart (evolving timelapse)
-        _gap = SAME_SHOT_GAP_S if index[tile].get("seg") else MIN_GAP_S
-        if any(x["id"] == vid and abs(x["t"] - index[tile]["t"]) < _gap
-               and index[x["tile"]].get("seg") == index[tile].get("seg") for x in shots):
-            print(f"[Footage] shot {tile} skipped: within {_gap:.0f}s of another window of the same shot/video")
-            drops["gap"] += 1
-            continue
-        if _too_similar(index[tile].get("thumb"), [index[x["tile"]].get("thumb") for x in shots]):
-            print(f"[Footage] shot {tile} skipped: looks like a shot already chosen (judge would flag a duplicate)")
-            drops["look_alike"] += 1
-            continue
-        if not _check(sh, tile):
-            continue
-        per[vid] = per.get(vid, 0) + 1
-        shots.append(_mk(sh, tile, sc))
-        if len(shots) >= max(6, int(n_shots)):
-            break
+        per[x["id"]] = per.get(x["id"], 0) + 1
+        shots.append(x)
     spares = []
-    for sh in _overflow + list(sb.get("spares") or []):  # V8.7 spares (+ V9.44 per-source overflow first)
-        try:
-            tile, sc = _norm_tile(sh.get("tile"), index), int(sh.get("score") or 0)
-        except (TypeError, ValueError, AttributeError):
+    for x in spares_pre:
+        if x["id"] in taint or x["id"] not in metas:
             continue
-        tried.add(tile)
-        if tile not in index or sc < MIN_SCORE - 5 or any(x["tile"] == tile for x in shots + spares):
+        if not _check(x, x["tile"]):
             continue
-        vid = index[tile]["id"]
-        if vid in taint:
-            continue
-        if _too_similar(index[tile].get("thumb"), [index[x["tile"]].get("thumb") for x in shots + spares]):
-            continue
-        if not _check(sh, tile):
-            continue
-        sp = _mk(sh, tile, sc)
-        sp["why"] = sp.pop("shows")
-        spares.append(sp)
-        if len(spares) >= 6:
-            break
+        x["why"] = x.pop("shows", "")
+        spares.append(x)
     _lap("checks")
-    # V9 fine pass: the model WATCHES each chosen shot (small proxy) -> exact in/out + subject x at in/out.
-    # A shot it rejects on watching is replaced in place by the best-matching spare from the same storyboard.
+    _target = max(MIN_SHOTS, int(n_shots))
+
+    def _fits(vid, tile, t_, chosen) -> bool:
+        _gap = SAME_SHOT_GAP_S if index[tile].get("seg") else MIN_GAP_S
+        return not (vid in taint or
+                    sum(1 for x in chosen if x["id"] == vid) >= MAX_PER_SOURCE + 1 or
+                    any(x["id"] == vid and abs(x["t"] - t_) < _gap and
+                        index.get(x["tile"], {}).get("seg") == index[tile].get("seg") for x in chosen) or
+                    _too_similar(index[tile].get("thumb"), [index[x["tile"]].get("thumb") for x in chosen
+                                                            if x["tile"] in index]))
+
+    spares = [sp_ for sp_ in spares if sp_["id"] not in taint]
+    _watch_once = os.environ.get("FOOTAGE_WATCH_FINAL_ONLY", "1") == "1"
+    if len(shots) < _target and spares and _watch_once:
+        for sp_ in list(spares):
+            if len(shots) >= _target:
+                break
+            if _fits(sp_["id"], sp_["tile"], sp_["t"], shots):
+                spares.remove(sp_)
+                c = {**{kk: vv for kk, vv in sp_.items() if kk != "why"}, "shows": sp_.get("why", "")}
+                per[c["id"]] = per.get(c["id"], 0) + 1
+                shots.insert(max(len(shots) - 1, 1), c)
+                print(f"[Footage] spare {c['tile']} promoted ({len(shots)}/{_target} shots)")
     if shots and any("start" in x for x in shots):
         try:
             from pipeline import shot_index as _si
@@ -1061,56 +1084,10 @@ def scout(topic: dict, n_shots: int = int(os.environ.get("FOOTAGE_TARGET_SHOTS",
         per = {}
         for x in shots:
             per[x["id"]] = per.get(x["id"], 0) + 1
-    # V9.2: shots dropped by validation (gap / duplicate / per-source) or the fine pass were never refilled, so
-    # 3 good shots + 2 good spares was thrown away as NOT FEASIBLE (moon, Leidenfrost 2026-12-01). Promote spares
-    # that pass the SAME rules; each is watched by the fine pass too, inserted before the closing shot.
-    # V9.18: fill to the TARGET (n_shots), not just the minimum: 46 real shots were found but the plan had 4 (20 s)
-    _target = max(MIN_SHOTS, int(n_shots))
-
-    def _fits(vid, tile, t_, chosen) -> bool:
-        _gap = SAME_SHOT_GAP_S if index[tile].get("seg") else MIN_GAP_S
-        return not (vid in taint or
-                    sum(1 for x in chosen if x["id"] == vid) >= MAX_PER_SOURCE + 1 or
-                    any(x["id"] == vid and abs(x["t"] - t_) < _gap and
-                        index.get(x["tile"], {}).get("seg") == index[tile].get("seg") for x in chosen) or
-                    _too_similar(index[tile].get("thumb"), [index[x["tile"]].get("thumb") for x in chosen
-                                                            if x["tile"] in index]))
-
-    spares = [sp_ for sp_ in spares if sp_["id"] not in taint]
-    if len(shots) < _target and spares:
-        need = _target - len(shots)
-        cands, trial = [], list(shots)
-        for sp_ in list(spares):  # pick up to need+1 candidates that pass the rules against each other too
-            if len(cands) >= need + 1:
-                break
-            if _fits(sp_["id"], sp_["tile"], sp_["t"], trial):
-                c = {**{kk: vv for kk, vv in sp_.items() if kk != "why"}, "shows": sp_.get("why", ""), "_sp": sp_}
-                cands.append(c)
-                trial.append(c)
-        watch = [c for c in cands if "start" in c]
-        if watch:
-            try:  # ONE fine-pass call for all promotion candidates (Gemini quota is the scarce resource)
-                from pipeline import shot_index as _si
-                _si.refine(watch, metas, subject)
-            except Exception as e:
-                print(f"[Footage] fine pass (spares) skipped: {e}")
-        for c in cands:
-            sp_ = c.pop("_sp")
-            spares.remove(sp_)
-            if c.get("bad"):
-                _taint_from_watch(c)
-                continue
-            if len(shots) >= _target or not _fits(sp_["id"], sp_["tile"], sp_["t"], shots):
-                continue
-            per[c["id"]] = per.get(c["id"], 0) + 1
-            shots.insert(max(len(shots) - 1, 1), c)
-            print(f"[Footage] spare {c['tile']} promoted ({len(shots)}/{_target} shots)")
     _lap("watch")
 
-    # V10 closed loop: still short of a feasible plan -> re-plan from the tiles that are still eligible, with the
-    # verified shots fixed. One storyboard + one watch call per round instead of a whole new ~11-min topic attempt.
-    _rounds = int(os.environ.get("FOOTAGE_REPLAN_ROUNDS", "2"))
-    _max_el = float(os.environ.get("FOOTAGE_REPLAN_MAX_ELAPSED_S", "1500"))
+    _rounds = int(os.environ.get("FOOTAGE_REPLAN_ROUNDS", "1"))
+    _max_el = float(os.environ.get("FOOTAGE_REPLAN_MAX_ELAPSED_S", "420"))
     rnd = 0
     while len(shots) < MIN_SHOTS and rnd < _rounds and shots and time.monotonic() - t0 < _max_el:
         rnd += 1
@@ -1148,7 +1125,7 @@ def scout(topic: dict, n_shots: int = int(os.environ.get("FOOTAGE_TARGET_SHOTS",
             _np = [x for x in picks if not _isp(x)]
             if _np and (any(not x.get("process", True) for x in shots) or len(_np) > 1):
                 picks = [x for x in picks if _isp(x)]
-        _hires({index[_norm_tile(x.get("tile"), index)]["id"] for x in picks if _norm_tile(x.get("tile"), index) in index})
+        _hires({index[_norm_tile(x.get("tile"), index)]["id"] for x in picks if _norm_tile(x.get("tile"), index) in index}, picks)
         cands, _offered, _rej = [], {tt[0] for _, k in elig_sets for tt in k}, Counter()
         for k_, x in enumerate(picks):
             if len(cands) >= ask:
@@ -1319,16 +1296,15 @@ def rehunt(failed: list, script: dict, topic: dict, issues: str = "") -> set:
                         _seen_ids.add(_c.get("id"))
                         _extra_raw.append(_c)
             if _extra_raw:
-                _kept_w = _osrc.prescreen(_extra_raw[:24], [subject] + [tg.get("shows") or tg.get("line", "")[:60] for tg in targets[:3]],
-                                          head_confusers(subject), keep=8)
+                _kept_w = _osrc.prescreen(_extra_raw[:16], [subject] + [tg.get("shows") or tg.get("line", "")[:60] for tg in targets[:3]],
+                                          head_confusers(subject), keep=5)
+                _dl_cnt = 0
                 for _c in _kept_w:
-                    vids.append({
-                        "id": _c["id"], "url": _c["url"], "title": _c.get("title", ""),
-                        "source": _c.get("source", "open"), "duration": float(_c.get("duration") or 0),
-                        "width": int(_c.get("width") or 0), "height": int(_c.get("height") or 0),
-                        "open": _c, "lazy": True, "url_hi": _c.get("url_hi") or _c["url"],
-                    })
-                print(f"[Rehunt] diverse web scan added {len(_kept_w)} multi-angle clip(s) from {sorted({c.get('source') for c in _kept_w})}")
+                    _dm = ym._download_direct(_c)
+                    if _dm:
+                        vids.append(_dm)
+                        _dl_cnt += 1
+                print(f"[Rehunt] diverse web scan added {_dl_cnt} multi-angle clip(s) from {sorted({c.get('source') for c in _kept_w})}")
         except Exception as _we:
             print(f"[Rehunt] diverse web scan note: {_we}")
     if not vids:
@@ -1396,7 +1372,7 @@ def rehunt(failed: list, script: dict, topic: dict, issues: str = "") -> set:
         if any(abs(_ts_t - _prev_t) < 18.0 for _prev_t in _used_timestamps.get(vid, [])):
             _rh_rej.append(f"{tile}:too_close(<18s)")
             continue
-        _tile_img = index[tile].get("img")
+        _tile_img = index[tile].get("thumb") or index[tile].get("img")
         if _tile_img:
             try:
                 from pipeline import visual_dedup as _vd
@@ -1506,7 +1482,7 @@ def word_budget(sh: dict) -> int | None:
     # every 3-5 s; 22-word lines held one shot ~8 s and the aurora/ferrofluid demos ran 5.6-7 s per shot.
     # V9.48: the cap scales with the plan so the short still reaches ~22 s: a 3-shot long-take plan (each >= 5 s of
     # footage) under a flat 15-word cap made a 13.5 s candle short; 5-7 shot plans keep the fast 15-word pacing.
-    cap = max(int(os.environ.get("PACE_MAX_WORDS", "15")), -(-int(os.environ.get("TARGET_WORDS", "60")) // _plan_n()))
+    cap = max(int(os.environ.get("PACE_MAX_WORDS", "15")), -(-int(os.environ.get("TARGET_WORDS", "76")) // _plan_n()))
     return None if u is None else max(6, min(cap, int(u * 2.6 * 1.25)))
 
 

@@ -322,272 +322,263 @@ def generate_captions(audio_files: List[str], script: Dict[str, Any], format_typ
     except Exception as _e:
         print(f"[Captions] word_timings.json unreadable: {_e}")
 
-    segment_spans = []
-    for i, (audio_path, seg) in enumerate(zip(audio_files, script.get("segments", []))):
-        if not os.path.exists(audio_path):
-            raise FileNotFoundError(f"Missing Gemini TTS segment audio required for captions: {audio_path}")
+    try:
+        whisper_model = _get_whisper_model() if False else None  # only initialized inside loop if fallback triggers
+        segment_spans = []
+        for i, (audio_path, seg) in enumerate(zip(audio_files, script.get("segments", []))):
+            if not os.path.exists(audio_path):
+                raise FileNotFoundError(f"Missing Gemini TTS segment audio required for captions: {audio_path}")
 
-        duration = 5.0
-        try:
-            data, sr = sf.read(audio_path)
-            duration = len(data) / sr
-        except Exception as sf_err:
+            duration = 5.0
             try:
-                res = subprocess.run(
-                    ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", audio_path],
-                    capture_output=True, text=True, check=True
-                )
-                duration = float(res.stdout.strip())
-            except Exception:
-                print(f"Warning: Could not read duration for {audio_path} ({sf_err}). Defaulting to 5.0s.")
-
-        script_words = seg["narration"].split()
-        aligned_words = []
-        # documentary key words: the performance markup's CAPS emphasis + numbers (max 2 per line)
-        _keys = set()
-        if _doc:
-            _caps = [w.strip(".,!?\"'()") for w in str(seg.get("tts_text") or "").split()
-                     if len(w.strip(".,!?\"'()")) >= 3 and w.strip(".,!?\"'()").isupper()]
-            _nums = [w.strip(".,!?\"'()").upper() for w in script_words if re.search(r"\d", w)]
-            _keys = set((_nums + _caps)[:2])
-
-        # Primary 0: exact timings produced when the single take was split (local whisper + difflib).
-        _wt = _word_timings.get(str(seg.get("id")))
-        if _wt and len(_wt) == len(script_words):
-            aligned_words = [dict(w) for w in _wt]
-        elif script_words:
-            # Primary 0b: local faster-whisper on this segment (precise, ~40 ms), robust aligner
-            try:
-                from pipeline.word_align import whisper_words as _ww, align as _al
-                aligned_words = _al(script_words, _ww(audio_path, seg["narration"]), duration)
-            except Exception as _e:
-                print(f"[Captions] local align note seg {i}: {_e}")
-
-        # Primary 1a: Optional Groq Whisper-Large-v3-Turbo (<0.4s millisecond precision)
-        if not aligned_words and script_words and os.environ.get("GROQ_API_KEY"):
-            g_words = _groq_whisper_timestamps(audio_path)
-            if len(g_words) >= max(2, int(len(script_words) * 0.45)):
-                cand = align_words(script_words, g_words)
-                if cand and cand[-1]["end"] <= duration + 0.6:
-                    aligned_words = cand
-
-        # Primary 1b: Cloud Gemini Flash Lite audio word timestamps (0 MB local RAM)
-        if not aligned_words and gemini_client is not None and script_words:
-            cloud_words = gemini_client.transcribe_word_timestamps(audio_path, seg["narration"])
-            if len(cloud_words) >= max(2, int(len(script_words) * 0.45)):
-                cand = align_words(script_words, cloud_words)
-                if cand and cand[-1]["end"] <= duration + 0.6:
-                    aligned_words = cand
-
-        # Secondary: Lightweight local tiny.en faster-whisper
-        if not aligned_words and script_words:
-            wm = _get_whisper_model()
-            if wm:
+                data, sr = sf.read(audio_path)
+                duration = len(data) / sr
+            except Exception as sf_err:
                 try:
-                    segments_out, _ = wm.transcribe(audio_path, word_timestamps=True, beam_size=1)
-                    whisper_words = []
-                    for whisper_seg in segments_out:
-                        if whisper_seg.words:
-                            for word_info in whisper_seg.words:
-                                w_text = word_info.word.strip()
-                                if w_text:
-                                    whisper_words.append({"text": w_text, "start": word_info.start, "end": word_info.end})
-                    aligned_words = align_words(script_words, whisper_words)
-                except Exception as seg_err:
-                    print(f"[Captions] Local whisper note seg {i}: {seg_err}")
-
-        # Tertiary: Speech-activity VAD envelope + syllable timing (zero silence illumination)
-        if not aligned_words and script_words:
-            aligned_words = _vad_syllable_timing(audio_path, script_words, duration)
-
-        # Clamp strictly monotonic within [0, duration]
-        last_t = 0.0
-        for w in aligned_words:
-            w_st = max(last_t, min(duration - 0.08, float(w["start"])))
-            w_en = max(w_st + 0.08, min(duration, float(w["end"])))
-            # V7.2 caption lead: text lands ~70 ms before the syllable (eye leads ear), never before 0
-            _lead = float(os.environ.get("CAPTION_LEAD_S", "0.07"))
-            w["start"] = max(0.0, time_offset + w_st - _lead)
-            w["end"] = time_offset + w_en
-            last_t = w_en
-
-        # Group into crisp 1-line clusters (<= max_chunk_words and <= max_chunk_chars)
-        chunks = []
-        cur_chunk = []
-        cur_chars = 0
-        for w in aligned_words:
-            wlen = len(w["word"]) + (1 if cur_chunk else 0)
-            if cur_chunk and (len(cur_chunk) >= max_chunk_words or (cur_chars + wlen) > max_chunk_chars + 4):
-                chunks.append(cur_chunk)
-                cur_chunk = [w]
-                cur_chars = len(w["word"])
-            else:
-                cur_chunk.append(w)
-                cur_chars += wlen
-                if w["word"].endswith((".", "!", "?", ";")):
-                    chunks.append(cur_chunk)
-                    cur_chunk = []
-                    cur_chars = 0
-        if cur_chunk:
-            chunks.append(cur_chunk)
-
-        for ch_i, chunk in enumerate(chunks):
-            raw_phrase = " ".join((item["word"] if _doc else item["word"].upper()) for item in chunk)
-            eff_fs = _fit_font_size(raw_phrase, font_size, max_chars=max_chunk_chars)
-            fs_tag = f"\\fs{eff_fs}" if eff_fs != font_size else ""
-            pos_tag = f"{{\\an5\\pos({pos_x},{pos_y}){fs_tag}}}"
-            _hw = _hl_plan.get(i)
-            if _doc and _hw and i not in _hl_done:
-                _hit = next((it for it in chunk if it["word"].strip(".,!?\"'()").lower() == _hw), None)
-                if _hit is not None:
-                    _hl_done.add(i)
-                    _h0 = max(0.0, float(_hit["start"]) - 0.04)
-                    _h1 = (float(chunks[ch_i + 1][0]["start"]) if ch_i + 1 < len(chunks) and chunks[ch_i + 1]
-                           else float(chunk[-1]["end"]) + 0.25)
-                    if _h1 - _h0 > 0.35:
-                        _hd = int((_h1 - _h0) * 1000)
-                        _body = " ".join((f"{{\\3a&H50&}}{it['word']}{{\\3a&HFF&}}"
-                                          if it["word"].strip(".,!?\"'()").lower() == _hw else it["word"]) for it in chunk)
-                        ass_events.append(
-                            f"Dialogue: 0,{fmt_time(_h0)},{fmt_time(_h1)},HL,,0,0,0,,"
-                            f"{{\\an5\\pos({pos_x},{pos_y}){fs_tag}\\1a&HFF&\\3a&HFF&\\4a&HFF&"
-                            f"\\clip(0,{pos_y - 220},0,{pos_y + 220})\\t(0,220,0.6,\\clip(0,{pos_y - 220},{play_res_x},{pos_y + 220}))"
-                            f"\\t({max(0, _hd - 160)},{_hd},\\alpha&HFF&)}}{_body}")
-
-            for act_idx, act_word in enumerate(chunk):
-                start_t = max(act_word["start"], prev_event_end)
-                # V6 FIX: hold each word until the NEXT word starts (gaps between words used to blank the
-                # caption ~60% of frames = visible flicker). Long pauses (>0.6s) still release after 0.2s.
-                if act_idx + 1 < len(chunk):
-                    nxt = chunk[act_idx + 1]["start"]
-                elif ch_i + 1 < len(chunks) and chunks[ch_i + 1]:
-                    nxt = chunks[ch_i + 1][0]["start"]
-                else:
-                    nxt = act_word["end"] + 0.25
-                gap = nxt - act_word["end"]
-                end_t = max(start_t + 0.14, nxt if gap < 0.6 else act_word["end"] + 0.2)
-                prev_event_end = end_t
-
-                dur_ms = int((end_t - start_t) * 1000)
-                pop_ms = min(65, max(25, int(dur_ms * 0.35)))
-                settle_ms = min(140, max(60, dur_ms))
-
-                line_parts = []
-                for idx, item in enumerate(chunk):
-                    raw_w = item["word"].upper()
-                    clean_w = raw_w.strip(".,!?\"'()")
-                    is_power = (clean_w in POWER_WORDS) or bool(re.search(r"\d", clean_w))
-
-                    if _doc:
-                        _st = "now" if idx == act_idx else ("said" if idx < act_idx else "next")
-                        _is_hl = _hl_plan.get(i) == clean_w.lower()
-                        line_parts.append(doc_word_tags(look, clean_w in _keys and not _is_hl, _st) + f"{item['word']}{{\\r}}")
-                        continue
-                    if look:
-                        if idx == act_idx:
-                            part = active_word_tags(cap_style, look, dur_ms, is_power or clean_w in ALERT_WORDS) + f"{raw_w}{{\\r}}"
-                        else:
-                            part = idle_word_tags(cap_style, look, idx < act_idx) + f"{raw_w}{{\\r}}"
-                        line_parts.append(part)
-                        continue
-                    if idx == act_idx:
-                        if clean_w in ALERT_WORDS:
-                            highlight_c = "&H004444EF&"  # Coral crimson (#EF4444 in ASS BGR)
-                            pop_scale = 118
-                        elif clean_w in PROOF_WORDS:
-                            highlight_c = "&H0081B910&"  # Emerald proof (#10B981 in ASS BGR)
-                            pop_scale = 116
-                        elif is_power:
-                            highlight_c = preset["c_power"]
-                            pop_scale = 118
-                        else:
-                            highlight_c = preset["c_active"]
-                            pop_scale = 112
-                        part = (
-                            f"{{\\c{highlight_c}\\alpha&H00&\\fscx95\\fscy95"
-                            f"\\t(0,{pop_ms},0.9,\\fscx{pop_scale}\\fscy{pop_scale})"
-                            f"\\t({pop_ms},{settle_ms},0.8,\\fscx100\\fscy100)}}"
-                            f"{raw_w}{{\\r}}"
-                        )
-                    else:
-                        dim_alpha = "\\alpha&H22&" if idx < act_idx else "\\alpha&H12&"
-                        part = f"{{\\c{preset['c_base']}{dim_alpha}\\fscx100\\fscy100}}{raw_w}{{\\r}}"
-                    line_parts.append(part)
-
-                full_text = " ".join(line_parts)
-                ass_events.append(f"Dialogue: 1,{fmt_time(start_t)},{fmt_time(end_t)},Default,,0,0,0,,{pos_tag}{full_text}")
-
-        # V6 kinetic stat cards (ASS motion graphics) replace static PNG callout cards when a look is active
-        if look and i > 0 and str(seg.get("callout") or "").strip() and duration >= 2.0:
-            n_cards = sum(1 for e in ass_events if ",MG,," in e and "\\p1" in e)  # ",MG,DG," = data glyphs
-            if n_cards < 3:  # V9.20: up to 3 number cards in a 25-35 s short
-                kicker = ""  # V7: generic "KEY FACT"/"THE TWIST" labels read as template filler
-                from pipeline.look_engine import edit_signature as _es2, annotation_events as _ann
-                _sg = _es2(script)
-                _anchor = None
-                try:  # only annotate when we KNOW where the subject is on screen (YouTube moment planner)
-                    _wj = json.load(open(f"output/broll_{i}_winner.json"))
-                    if _wj.get("subject_canvas"):
-                        _ax, _ay = _wj["subject_canvas"]
-                        # phase7 scales B-roll 1.22x about the centre and lifts it ~80 px
-                        _ax = play_res_x / 2 + (_ax - play_res_x / 2) * 1.22
-                        _ay = play_res_y / 2 + (_ay - play_res_y / 2) * 1.22 - 80
-                        if 140 < _ax < play_res_x - 140 and 520 < _ay < play_res_y - 760:  # clear of hook + captions
-                            _anchor = (int(_ax), int(_ay))
+                    res = subprocess.run(
+                        ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", audio_path],
+                        capture_output=True, text=True, check=True
+                    )
+                    duration = float(res.stdout.strip())
                 except Exception:
-                    pass
-                if _anchor and _sg.get("callout_style") == "annotation" and not re.search(r"\d", str(seg.get("callout"))):
-                    _side = 1 if _anchor[0] < play_res_x / 2 else -1  # leader points into open space
-                    ass_events.extend(_ann(seg.get("callout"), time_offset + 0.3,
-                                           time_offset + min(duration - 0.15, 2.1), look,  # short: real subjects move
-                                           res=(play_res_x, play_res_y), anchor=_anchor, side=_side))
-                elif re.search(r"\d", str(seg.get("callout"))) or len(str(seg.get("callout")).split()) >= 2:
-                    # V9.13: a stat card must carry a number or a 2+ word claim; a lone word ("LOCKED") is filler
-                    # V9.24: dodge the subject: card band y~480-660; subject there -> the free band below the
-                    # (already gone) hook title
-                    _cy = 600
-                    if _anchor and 440 < _anchor[1] < 860:
-                        _cy = 380
-                    # V9.41 motion synced to the voice (the core rule of Vox-style explainers): the card lands as
-                    # the narrator SAYS its number, not 0.25 s into the line
-                    _c0, _c1 = time_offset + 0.25, time_offset + min(duration - 0.15, 2.7)
+                    print(f"Warning: Could not read duration for {audio_path} ({sf_err}). Defaulting to 5.0s.")
+
+            script_words = seg["narration"].split()
+            aligned_words = []
+            _keys = set()
+            if _doc:
+                _caps = [w.strip(".,!?\"'()") for w in str(seg.get("tts_text") or "").split()
+                         if len(w.strip(".,!?\"'()")) >= 3 and w.strip(".,!?\"'()").isupper()]
+                _nums = [w.strip(".,!?\"'()").upper() for w in script_words if re.search(r"\d", w)]
+                _keys = set((_nums + _caps)[:2])
+
+            _wt = _word_timings.get(str(seg.get("id")))
+            if _wt and len(_wt) == len(script_words):
+                aligned_words = [dict(w) for w in _wt]
+            elif script_words:
+                try:
+                    from pipeline.word_align import whisper_words as _ww, align as _al
+                    aligned_words = _al(script_words, _ww(audio_path, seg["narration"]), duration)
+                except Exception as _e:
+                    print(f"[Captions] local align note seg {i}: {_e}")
+
+            if not aligned_words and script_words and os.environ.get("GROQ_API_KEY"):
+                g_words = _groq_whisper_timestamps(audio_path)
+                if len(g_words) >= max(2, int(len(script_words) * 0.45)):
+                    cand = align_words(script_words, g_words)
+                    if cand and cand[-1]["end"] <= duration + 0.6:
+                        aligned_words = cand
+
+            if not aligned_words and gemini_client is not None and script_words:
+                cloud_words = gemini_client.transcribe_word_timestamps(audio_path, seg["narration"])
+                if len(cloud_words) >= max(2, int(len(script_words) * 0.45)):
+                    cand = align_words(script_words, cloud_words)
+                    if cand and cand[-1]["end"] <= duration + 0.6:
+                        aligned_words = cand
+
+            if not aligned_words and script_words:
+                wm = _get_whisper_model()
+                if wm:
                     try:
-                        _num = re.search(r"\d[\d,.]*", str(seg.get("callout")))
-                        _nw = {"1": "one", "2": "two", "3": "three", "4": "four", "5": "five", "6": "six", "7": "seven",
-                               "8": "eight", "9": "nine", "10": "ten", "12": "twelve", "20": "twenty", "100": "hundred",
-                               "1000": "thousand"}
-                        if _num:
-                            _d = _num.group(0).replace(",", "").rstrip(".")
-                            for _w in aligned_words or []:
-                                _t = re.sub(r"[^a-z0-9.]", "", str(_w.get("word", "")).lower())
-                                if _t and (_t.replace(",", "").startswith(_d) or _t == _nw.get(_d, "#")):
-                                    _ts = float(_w["start"])
-                                    if time_offset <= _ts < time_offset + duration - 1.0:
-                                        _c0 = max(time_offset + 0.1, _ts - 0.12)
-                                        _c1 = min(time_offset + duration - 0.15, _c0 + 2.45)
-                                    break
+                        segments_out, _ = wm.transcribe(audio_path, word_timestamps=True, beam_size=1)
+                        whisper_words = []
+                        for whisper_seg in segments_out:
+                            if whisper_seg.words:
+                                for word_info in whisper_seg.words:
+                                    w_text = word_info.word.strip()
+                                    if w_text:
+                                        whisper_words.append({"text": w_text, "start": word_info.start, "end": word_info.end})
+                        aligned_words = align_words(script_words, whisper_words)
+                    except Exception as seg_err:
+                        print(f"[Captions] Local whisper note seg {i}: {seg_err}")
+
+            if not aligned_words and script_words:
+                aligned_words = _vad_syllable_timing(audio_path, script_words, duration)
+
+            last_t = 0.0
+            for w in aligned_words:
+                w_st = max(last_t, min(duration - 0.08, float(w["start"])))
+                w_en = max(w_st + 0.08, min(duration, float(w["end"])))
+                _lead = float(os.environ.get("CAPTION_LEAD_S", "0.07"))
+                w["start"] = max(0.0, time_offset + w_st - _lead)
+                w["end"] = time_offset + w_en
+                last_t = w_en
+
+            chunks = []
+            cur_chunk = []
+            cur_chars = 0
+            for w in aligned_words:
+                wlen = len(w["word"]) + (1 if cur_chunk else 0)
+                if cur_chunk and (len(cur_chunk) >= max_chunk_words or (cur_chars + wlen) > max_chunk_chars + 4):
+                    chunks.append(cur_chunk)
+                    cur_chunk = [w]
+                    cur_chars = len(w["word"])
+                else:
+                    cur_chunk.append(w)
+                    cur_chars += wlen
+                    if w["word"].endswith((".", "!", "?", ";")):
+                        chunks.append(cur_chunk)
+                        cur_chunk = []
+                        cur_chars = 0
+            if cur_chunk:
+                chunks.append(cur_chunk)
+
+            for ch_i, chunk in enumerate(chunks):
+                raw_phrase = " ".join((item["word"] if _doc else item["word"].upper()) for item in chunk)
+                eff_fs = _fit_font_size(raw_phrase, font_size, max_chars=max_chunk_chars)
+                fs_tag = f"\\fs{eff_fs}" if eff_fs != font_size else ""
+                pos_tag = f"{{\\an5\\pos({pos_x},{pos_y}){fs_tag}}}"
+                _hw = _hl_plan.get(i)
+                if _doc and _hw and i not in _hl_done:
+                    _hit = next((it for it in chunk if it["word"].strip(".,!?\"'()").lower() == _hw), None)
+                    if _hit is not None:
+                        _hl_done.add(i)
+                        _h0 = max(0.0, float(_hit["start"]) - 0.04)
+                        _h1 = (float(chunks[ch_i + 1][0]["start"]) if ch_i + 1 < len(chunks) and chunks[ch_i + 1]
+                               else float(chunk[-1]["end"]) + 0.25)
+                        if _h1 - _h0 > 0.35:
+                            _hd = int((_h1 - _h0) * 1000)
+                            _body = " ".join((f"{{\\3a&H50&}}{it['word']}{{\\3a&HFF&}}"
+                                              if it["word"].strip(".,!?\"'()").lower() == _hw else it["word"]) for it in chunk)
+                            ass_events.append(
+                                f"Dialogue: 0,{fmt_time(_h0)},{fmt_time(_h1)},HL,,0,0,0,,"
+                                f"{{\\an5\\pos({pos_x},{pos_y}){fs_tag}\\1a&HFF&\\3a&HFF&\\4a&HFF&"
+                                f"\\clip(0,{pos_y - 220},0,{pos_y + 220})\\t(0,220,0.6,\\clip(0,{pos_y - 220},{play_res_x},{pos_y + 220}))"
+                                f"\\t({max(0, _hd - 160)},{_hd},\\alpha&HFF&)}}{_body}")
+
+                for act_idx, act_word in enumerate(chunk):
+                    start_t = max(act_word["start"], prev_event_end)
+                    if act_idx + 1 < len(chunk):
+                        nxt = chunk[act_idx + 1]["start"]
+                    elif ch_i + 1 < len(chunks) and chunks[ch_i + 1]:
+                        nxt = chunks[ch_i + 1][0]["start"]
+                    else:
+                        nxt = act_word["end"] + 0.25
+                    gap = nxt - act_word["end"]
+                    end_t = max(start_t + 0.14, nxt if gap < 0.6 else act_word["end"] + 0.2)
+                    prev_event_end = end_t
+
+                    dur_ms = int((end_t - start_t) * 1000)
+                    pop_ms = min(65, max(25, int(dur_ms * 0.35)))
+                    settle_ms = min(140, max(60, dur_ms))
+
+                    line_parts = []
+                    for idx, item in enumerate(chunk):
+                        raw_w = item["word"].upper()
+                        clean_w = raw_w.strip(".,!?\"'()")
+                        is_power = (clean_w in POWER_WORDS) or bool(re.search(r"\d", clean_w))
+
+                        if _doc:
+                            _st = "now" if idx == act_idx else ("said" if idx < act_idx else "next")
+                            _is_hl = _hl_plan.get(i) == clean_w.lower()
+                            line_parts.append(doc_word_tags(look, clean_w in _keys and not _is_hl, _st) + f"{item['word']}{{\\r}}")
+                            continue
+                        if look:
+                            if idx == act_idx:
+                                part = active_word_tags(cap_style, look, dur_ms, is_power or clean_w in ALERT_WORDS) + f"{raw_w}{{\\r}}"
+                            else:
+                                part = idle_word_tags(cap_style, look, idx < act_idx) + f"{raw_w}{{\\r}}"
+                            line_parts.append(part)
+                            continue
+                        if idx == act_idx:
+                            if clean_w in ALERT_WORDS:
+                                highlight_c = "&H004444EF&"
+                                pop_scale = 118
+                            elif clean_w in PROOF_WORDS:
+                                highlight_c = "&H0081B910&"
+                                pop_scale = 116
+                            elif is_power:
+                                highlight_c = preset["c_power"]
+                                pop_scale = 118
+                            else:
+                                highlight_c = preset["c_active"]
+                                pop_scale = 112
+                            part = (
+                                f"{{\\c{highlight_c}\\alpha&H00&\\fscx95\\fscy95"
+                                f"\\t(0,{pop_ms},0.9,\\fscx{pop_scale}\\fscy{pop_scale})"
+                                f"\\t({pop_ms},{settle_ms},0.8,\\fscx100\\fscy100)}}"
+                                f"{raw_w}{{\\r}}"
+                            )
+                        else:
+                            dim_alpha = "\\alpha&H22&" if idx < act_idx else "\\alpha&H12&"
+                            part = f"{{\\c{preset['c_base']}{dim_alpha}\\fscx100\\fscy100}}{raw_w}{{\\r}}"
+                        line_parts.append(part)
+
+                    full_text = " ".join(line_parts)
+                    ass_events.append(f"Dialogue: 1,{fmt_time(start_t)},{fmt_time(end_t)},Default,,0,0,0,,{pos_tag}{full_text}")
+
+            if look and i > 0 and str(seg.get("callout") or "").strip() and duration >= 2.0:
+                n_cards = sum(1 for e in ass_events if ",MG,," in e and "\\p1" in e)
+                if n_cards < 3:
+                    kicker = ""
+                    from pipeline.look_engine import edit_signature as _es2, annotation_events as _ann
+                    _sg = _es2(script)
+                    _anchor = None
+                    try:
+                        _wj = json.load(open(f"output/broll_{i}_winner.json"))
+                        if _wj.get("subject_canvas"):
+                            _ax, _ay = _wj["subject_canvas"]
+                            _ax = play_res_x / 2 + (_ax - play_res_x / 2) * 1.22
+                            _ay = play_res_y / 2 + (_ay - play_res_y / 2) * 1.22 - 80
+                            if 140 < _ax < play_res_x - 140 and 520 < _ay < play_res_y - 760:
+                                _anchor = (int(_ax), int(_ay))
                     except Exception:
                         pass
-                    ass_events.extend(stat_card_events(
-                        seg.get("callout"), kicker, _c0, _c1, look,
-                        res=(play_res_x, play_res_y), y=_cy,
-                    ))
-                    if os.environ.get("DATA_GLYPHS", "1") == "1":  # V9.35: bar / true-scale bars / stopwatch ring
+                    if _anchor and _sg.get("callout_style") == "annotation" and not re.search(r"\d", str(seg.get("callout"))):
+                        _side = 1 if _anchor[0] < play_res_x / 2 else -1
+                        ass_events.extend(_ann(seg.get("callout"), time_offset + 0.3,
+                                               time_offset + min(duration - 0.15, 2.1), look,
+                                               res=(play_res_x, play_res_y), anchor=_anchor, side=_side))
+                    elif re.search(r"\d", str(seg.get("callout"))) or len(str(seg.get("callout")).split()) >= 2:
+                        _cy = 600
+                        if _anchor and 440 < _anchor[1] < 860:
+                            _cy = 380
+                        _c0, _c1 = time_offset + 0.25, time_offset + min(duration - 0.15, 2.7)
                         try:
-                            from pipeline.look_engine import data_glyph_events as _dg
-                            ass_events.extend(_dg(seg.get("callout"), _c0, _c1, look,
-                                                  res=(play_res_x, play_res_y), y=_cy))
-                        except Exception as _dge:
-                            print(f"[Captions] data glyph skipped: {_dge}")
-        segment_spans.append((time_offset, time_offset + duration))
-        time_offset += duration
-        print(f"Segment {seg.get('id', i)} duration: {duration:.2f}s, Cumulative offset: {time_offset:.2f}s")
-
-    try:
-        from pipeline.word_align import release as _wrel
-        _wrel()  # never keep ~250 MB of whisper resident through music + assembly
-    except Exception:
-        pass
+                            _num = re.search(r"\d[\d,.]*", str(seg.get("callout")))
+                            _nw = {"1": "one", "2": "two", "3": "three", "4": "four", "5": "five", "6": "six", "7": "seven",
+                                   "8": "eight", "9": "nine", "10": "ten", "12": "twelve", "20": "twenty", "100": "hundred",
+                                   "1000": "thousand"}
+                            if _num:
+                                _d = _num.group(0).replace(",", "").rstrip(".")
+                                for _w in aligned_words or []:
+                                    _t = re.sub(r"[^a-z0-9.]", "", str(_w.get("word", "")).lower())
+                                    if _t and (_t.replace(",", "").startswith(_d) or _t == _nw.get(_d, "#")):
+                                        _ts = float(_w["start"])
+                                        if time_offset <= _ts < time_offset + duration - 1.0:
+                                            _c0 = max(time_offset + 0.1, _ts - 0.12)
+                                            _c1 = min(time_offset + duration - 0.15, _c0 + 2.45)
+                                        break
+                        except Exception:
+                            pass
+                        ass_events.extend(stat_card_events(
+                            seg.get("callout"), kicker, _c0, _c1, look,
+                            res=(play_res_x, play_res_y), y=_cy,
+                        ))
+                        if os.environ.get("DATA_GLYPHS", "1") == "1":
+                            try:
+                                from pipeline.look_engine import data_glyph_events as _dg
+                                ass_events.extend(_dg(seg.get("callout"), _c0, _c1, look,
+                                                      res=(play_res_x, play_res_y), y=_cy))
+                            except Exception as _dge:
+                                print(f"[Captions] data glyph skipped: {_dge}")
+            segment_spans.append((time_offset, time_offset + duration))
+            time_offset += duration
+            print(f"Segment {seg.get('id', i)} duration: {duration:.2f}s, Cumulative offset: {time_offset:.2f}s")
+    finally:
+        if whisper_model:
+            whisper_model = None
+        try:
+            from pipeline.word_align import release as _wrel
+            _wrel()
+        except Exception:
+            pass
+        try:
+            import gc as _gc, ctypes as _ct
+            _gc.collect()
+            _ct.CDLL("libc.so.6").malloc_trim(0)
+        except Exception:
+            pass
     total_dur = max(1.0, time_offset)
     # V7 kinetic hook title (replaces the PNG pill+headline stamp): words rise in with a blur-to-sharp
     # stagger in the upper third, the key word takes the accent, and the lockup wipes out at ~2.6s.
@@ -631,8 +622,8 @@ def generate_captions(audio_files: List[str], script: Dict[str, Any], format_typ
                     tag = f"\\alpha&HFF&\\c{col}\\t({d0},{d0 + 1},\\alpha&H00&)"
                 elif _anim == "slam":    # oversize -> settle, quick
                     tag = f"\\alpha&HFF&\\c{col}\\fscx150\\fscy150\\t({d0},{d0 + 140},0.6,\\alpha&H00&\\fscx100\\fscy100)"
-                else:                    # rise: blur-to-sharp, vertical settle
-                    tag = f"\\alpha&HFF&\\c{col}\\blur6\\fscy70\\t({d0},{d0 + 220},0.5,\\alpha&H00&\\blur0\\fscy100)"
+                else:                    # rise: crisp vertical settle without per-frame \blur6 bitmap cache miss
+                    tag = f"\\alpha&HFF&\\c{col}\\fscy72\\t({d0},{d0 + 200},0.5,\\alpha&H00&\\fscy100)"
                 parts.append(f"{{{tag}}}{wd}")
                 k += 1
             dur_ms = int(t_end * 1000)

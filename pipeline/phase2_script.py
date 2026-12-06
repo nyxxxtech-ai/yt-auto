@@ -372,13 +372,13 @@ def generate_script(topic: dict, format_type: str) -> dict:
                 segment_count = len(_fplan["shots"])
                 footage_block = _ff.prompt_block(_fplan)
                 _wb = [_ff.word_budget(x) for x in _fplan["shots"]]
-                if all(_wb):  # V9: total length follows the real shots, never the other way round
-                    _words_hi = min(segment_count * 18, sum(_wb))
-                    _words_lo = max(segment_count * 8, int(_words_hi * 0.85))  # V9.13: 57-word 20 s shorts
+                if all(_wb):  # V12: hit ~70-84 words (~25-31s at 2.7 w/s) to clear 22s QC floor with brisk shots
+                    _words_hi = min(segment_count * 16, sum(_wb))
+                    _words_lo = max(segment_count * 10, int(_words_hi * 0.85))
         except Exception as _ffe:
             print(f"[Phase2 Script] footage plan unavailable: {_ffe}")
         if _words_hi is None:
-            _words_lo, _words_hi = segment_count * 15, segment_count * 18
+            _words_lo, _words_hi = segment_count * 13, segment_count * 16
         
         hook_pattern = random.choice(HOOK_PATTERNS)
         hook_formatted = hook_pattern.format(
@@ -1826,11 +1826,23 @@ def _story_gate(script: dict, topic: dict, client) -> dict:
             script["story_gate"] = "pass"
             return script
         import copy as _copy
+        _cur_plan_snap = None
+        if _ff and _ff.load():
+            try:
+                _cur_plan_snap = open(_ff.PATH).read()
+            except Exception:
+                _cur_plan_snap = None
         if _best is None or sc > _best[0]:
-            _best = (sc, _copy.deepcopy(script.get("segments") or []), why, bad)
-        elif _best[0] > sc:  # a repair made it worse (octopus: 'uses touch' invented) -> repair the best version
+            _best = (sc, _copy.deepcopy(script.get("segments") or []), why, bad, _cur_plan_snap)
+        elif _best[0] > sc:  # restore segments AND matching footage_plan snapshot so lines & shots stay in sync
             print(f"[StoryGate] repair lowered the score ({_best[0]} -> {sc}); continuing from the best version")
             script["segments"] = _copy.deepcopy(_best[1])
+            if _best[4] is not None and _ff:
+                try:
+                    with open(_ff.PATH, "w") as _pf:
+                        _pf.write(_best[4])
+                except Exception:
+                    pass
             segs, sc, why, bad = script["segments"], _best[0], _best[2], _best[3]
         if att == 3:
             break
@@ -1867,6 +1879,7 @@ def _story_gate(script: dict, topic: dict, client) -> dict:
         _bad1 = {int(x) for x in bad if str(x).strip().lstrip("-").isdigit()}
         _why_rej: dict = {}
         _drops = [i for i, rw in enumerate(new) if rw is None and i > 0]
+        _cand_updates: dict[int, str] = {}
         for i, rw in enumerate(new):
             if rw is None:
                 continue
@@ -1878,9 +1891,17 @@ def _story_gate(script: dict, topic: dict, client) -> dict:
                 _why_rej[_r] = _why_rej.get(_r, 0) + 1
                 continue
             if i == 0 and 1 not in _bad1 and 0 not in _bad1:
-                continue  # V9.47: keep the tournament hook unless the reviewer named it
+                continue
             if i == 0 and _yn is not None and _yn.search(rw):
                 continue
+            _cand_updates[i] = rw
+        # Atomic body check: avoid partial "Frankenstein" pronoun breaks if half the rewritten lines fail checks
+        _bad_idx_set = {int(b) - 1 for b in bad if str(b).strip().isdigit() and int(b) >= 1}
+        _body_rejected = sum(1 for bi in _bad_idx_set if bi > 0 and bi < len(new) and new[bi] is not None and bi not in _cand_updates)
+        if _body_rejected and len(_cand_updates) < len(_bad_idx_set) and not _drops:
+            _why_rej["partial_skip"] = _body_rejected
+            _cand_updates.clear()
+        for i, rw in _cand_updates.items():
             segs[i]["narration"] = rw
             segs[i].pop("tts_text", None)
             changed += 1
@@ -1918,7 +1939,19 @@ def _story_gate(script: dict, topic: dict, client) -> dict:
                         allow_lite=True,
                     )
                     if isinstance(_v_att4, dict) and int(_v_att4.get("story_score") or 0) >= int((_best or (0,))[0]):
-                        _best = (int(_v_att4.get("story_score") or 0), __import__("copy").deepcopy(script["segments"]))
+                        _p4 = None
+                        if _ff and _ff.load():
+                            try:
+                                _p4 = open(_ff.PATH).read()
+                            except Exception:
+                                pass
+                        _best = (
+                            int(_v_att4.get("story_score") or 0),
+                            __import__("copy").deepcopy(script["segments"]),
+                            str(_v_att4.get("why") or "")[:200],
+                            list(_v_att4.get("bad_lines") or []),
+                            _p4,
+                        )
                 except Exception:
                     pass
     if _forced is not None:  # the weak-line repair did not beat a version that had passed: keep that one
@@ -1938,6 +1971,12 @@ def _story_gate(script: dict, topic: dict, client) -> dict:
     if _best is not None:
         import copy as _copy
         script["segments"] = _copy.deepcopy(_best[1])
+        if len(_best) > 4 and _best[4] is not None and _ff:
+            try:
+                with open(_ff.PATH, "w") as _pf:
+                    _pf.write(_best[4])
+            except Exception:
+                pass
         # V11: Never discard an entire 60-minute channel slot if the last repair actually scored near the Judge bar
         # (e.g. story 70 vs 75 with valid subject name and zero question-mark glitches; Judge passes at >= 60).
         _best_sc = int(_best[0] or 0)

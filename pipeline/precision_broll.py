@@ -241,7 +241,7 @@ def _finalize(pb, cand: dict, segment_index, out_path, w, h, duration, channel, 
         if not os.path.exists(f"output/broll_{segment_index}_credit.json"):
             with open(f"output/broll_{segment_index}_credit.json", "w") as cf:
                 json.dump({"source": cand.get("source", ""), "video_url": cand.get("page_url") or cand["video_url"],
-                           "title": cand.get("title", ""), "uploader_name": cand.get("source", "")}, cf)
+                           "title": cand.get("title", ""), "uploader_name": cand.get("uploader_name") or cand.get("author") or cand.get("source", "")}, cf)
     except Exception:
         pass
     pb._image_to_ken_burns_video(tmp, out_path, w, h, _span[1], niche=channel, caption="", start_offset=_span[0])
@@ -426,6 +426,9 @@ def fetch(query: str, format_type: str, segment_index, duration: float, narratio
     for res in results:
         for c in res:
             fp = pb._candidate_fingerprint(c)
+            _auth = str(c.get("uploader_name") or c.get("author") or "").strip().lower()
+            if _auth and f"author:{_auth}" in used:
+                continue
             if fp in seen or fp in ledger or fp in used or c.get("video_url") in used:
                 continue
             seen.add(fp)
@@ -466,7 +469,7 @@ def fetch(query: str, format_type: str, segment_index, duration: float, narratio
         strips = list(ex.map(_strip, short))
     cands = [c for c, s in zip(short, strips) if s]
     thumbs = [s for s in strips if s]
-    # V7.3 local CLIP pre-rank: Gemini (quota-limited) only sees the 6 most plausible clips
+    # V7.3 local CLIP pre-rank: Gemini (quota-limited) only sees the 6 most plausible clips; release right after
     if len(cands) > 6:
         try:
             from pipeline import clip_rank
@@ -482,10 +485,21 @@ def fetch(query: str, format_type: str, segment_index, duration: float, narratio
                 print(f"[Precision] Segment {segment_index}: CLIP pre-rank kept 6/{len(order)} (top sim {float(cs.max()):.3f})")
         except Exception as _ce:
             print(f"[Precision] CLIP pre-rank skipped: {_ce}")
+        finally:
+            try:
+                from pipeline import clip_rank
+                clip_rank.release()
+            except Exception:
+                pass
     if not cands:
         return _hold(pb, segment_index, out_path, w, h, duration, channel, used_urls, query, narration, topic) if broad else None
 
-    best_idx, ok, scores = vision_rank_broll_detailed(thumbs, narration, query, topic=topic)
+    if format_type == "short":
+        from pipeline.vision_match import _center_9_16
+        thumbs = [_center_9_16(tb) for tb in thumbs]
+    best_idx, ok, scores = vision_rank_broll_detailed(
+        thumbs, narration, query, topic=topic, titles=[str(c.get("title") or "") for c in cands]
+    )
     for c, s in zip(cands, scores or []):
         c["_vscore"] = int(s or 0)
     if ok and isinstance(best_idx, int) and 0 <= best_idx < len(cands) and cands[best_idx].get("_vscore", 0) < amin:

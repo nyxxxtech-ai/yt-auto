@@ -201,14 +201,43 @@ def _cand_text(cand: dict) -> str:
     return "".join(p.get("text", "") for p in parts if isinstance(p, dict) and not p.get("thought")).strip()
 
 
+def _subject_anchor_hint() -> str:
+    try:
+        import json
+        p = json.load(open("output/footage_plan.json"))
+        s = str(p.get("subject") or "").strip()
+        return f"MANDATORY CORE SUBJECT IDENTITY: \"{s}\" — reject look-alikes, stand-ins, or wrong organisms/materials.\n" if s else ""
+    except Exception:
+        return ""
+
+
+def _center_9_16(img_bytes: bytes) -> bytes:
+    """Crop horizontal preview down toward center 9:16 framing when wide so edge subjects don't score high then vanish in render."""
+    try:
+        from PIL import Image
+        im = Image.open(io.BytesIO(img_bytes)).convert("RGB")
+        w, h = im.size
+        if w > h * 1.15 and h >= 120:
+            cw = max(120, min(w, int(h * 0.72)))
+            left = (w - cw) // 2
+            im = im.crop((left, 0, left + cw, h))
+            buf = io.BytesIO()
+            im.save(buf, format="JPEG", quality=85)
+            return buf.getvalue()
+        return img_bytes
+    except Exception:
+        return img_bytes
+
+
 def vision_rank_broll_detailed(
     thumbnails: list[bytes],
     narration: str,
     query: str,
     topic: str = "",
+    titles: list[str] | None = None,
 ) -> tuple[int | None, bool | None, list[int]]:
     """
-    Scores candidate B-roll thumbnails against narration & topic and returns
+    Scores candidate B-roll thumbnails against narration, core subject & topic and returns
     (best_index, match_found, candidate_scores).
     """
     if not thumbnails:
@@ -219,57 +248,35 @@ def vision_rank_broll_detailed(
         print("[VisionMatch] Bypassing Vision Match (BYPASS_VISION_MATCH=1). Accepting index 0.")
         return 0, True, [90] + [70] * (len(thumbnails) - 1)
 
-    # Build the strict matching prompt with airtight zero-score banlist
     topic_header = f"VIDEO TOPIC: \"{topic}\"\n" if topic else ""
+    subj_header = _subject_anchor_hint()
+    title_block = ""
+    if titles:
+        title_lines = [f"  #{i}: {str(t or '').strip()[:80]}" for i, t in enumerate(titles[:len(thumbnails)])]
+        title_block = "CANDIDATE TITLES / METADATA (reject stand-in ingredients/materials immediately):\n" + "\n".join(title_lines) + "\n\n"
     prompt_text = (
         f"{topic_header}"
+        f"{subj_header}"
         f"NARRATION (exact sentence for this video segment):\n"
         f"\"{narration}\"\n\n"
         f"SEARCH QUERY used: \"{query}\"\n\n"
+        f"{title_block}"
         f"You are evaluating {len(thumbnails)} candidate B-roll image(s) (indexed 0 to {len(thumbnails) - 1}) for the above narration and topic.\n"
         f"Note: Some candidate images may be a horizontal collage showing 3 sequential frames from the same video.\n\n"
-        f"SCORING RULES — read carefully:\n"
-        f"   - FANTASY / AI SLOP / CGI: ZERO-SCORE REJECT ANY fantasy CGI art, cloaked figures/warlocks/wizards walking in mist, fantasy demons, apocalyptic dark clouds, anime, or video game graphics.\n"
-        f"   - STATIC AI IMAGES / POLLINATIONS SLOP: ZERO-SCORE REJECT static 2D drawings, AI-generated synthetic paintings, floating mandalas, or still illustrations. REAL VIDEO MOTION IS MANDATORY.\n"
-        f"   - 2D CARTOONS & DOODLES: ZERO-SCORE REJECT ANY 2D cartoon animation, smiling/crying animated blobs/emojis, children's educational drawings, or comic doodles.\n"
-        f"   - TOYS, PLASTIC MODELS & PROPS: ZERO-SCORE REJECT plastic toys, desk globes wrapped in bags, miniature dioramas, doll figures, or handmade fake props.\n"
-        f"   - STATIONARY 3D STOCK RENDERS & ABSTRACT SHAPES: ZERO-SCORE REJECT completely stationary 3D rendered pill bottles, abstract 3D floating rings/text, or generic spinning DNA helices floating in dark void.\n"
-        f"   - GENERIC WALLS & ROOMS: ZERO-SCORE REJECT plain beige/white/gray walls, empty apartment/office rooms, plain ceilings, or blurry indoor backgrounds.\n"
-        f"   - CARTOON & FANTASY ANALOGIES: ZERO-SCORE REJECT cartoon characters, superheroes, or fantasy monsters used as analogies for biology or physics.\n"
-        f"   - STRICT ORGANISM & PHYSICAL ENTITY IDENTITY (SCORE 0 REJECT):\n"
-        f"     If the topic or narration specifies a distinct organism, animal, machine, or artifact (e.g. beetle, shark, octopus, owl, ant, tunnel boring machine, submarine, trebuchet), ANY candidate showing a completely different organism or entity (e.g. showing a fly, dragonfly, grasshopper, fish, bird, or human worker when topic is a beetle) MUST BE GIVEN SCORE 0 (STRICT REJECT).\n"
-        f"     Showing a frog catching a FLY when the narration is about a BEETLE escaping is an absolute fatal failure -> SCORE 0.\n"
-        f"     Showing empty scenery, landscape, or pond with NO focal organism -> SCORE 0.\n"
-        f"   - REAL-WORLD APPARATUS, LABS & MACHINES: ACCEPT authentic contextual documentary footage showing the physical hardware/equipment up close (e.g. quantum computers, cryogenic dilution refrigerators, optical laser tables, silicon wafers/lithography steppers, vacuum chambers, oscilloscopes, supercomputers, observatories, geological formations, natural habitats, construction machinery) as HIGH-VALUE VALID MATCHES (scores 80-95)! Do not accept generic posed lab workers or classroom students looking into basic microscopes when the query describes frontier physics/photolithography hardware.\n"
-        f"   - UNRELATED TERRESTRIAL ANALOGIES: If video topic is SPACE, ASTRONOMY, or PLANETS, ZERO-SCORE REJECT ANY terrestrial Earth scenes, factories, foundries, metal smelting, blast furnaces, industrial machinery, modern city streets, cars, beaches, sunsets, or modern offices.\n"
-        f"   - UNRELATED INDUSTRIAL/OFFICE/CAR SCENES IN NATURE: If video topic is NATURE, WILDLIFE, or DEEP SEA, ZERO-SCORE REJECT modern offices, factory floors, city traffic, paved roads, cars driving in rain/water, or commercial electronics. Narration metaphors like 'chemical flood' or 'toxic rush' MUST NOT be matched to literal rainstorms, puddles, or cars!\n"
-        f"   - MODERN ANACHRONISMS IN ANCIENT HISTORY: If video topic is ANCIENT / MEDIEVAL HISTORY, ZERO-SCORE REJECT modern concrete dams, modern suspension bridges, electrical power lines, modern highways, electric streetlamps, or tourists in modern clothing.\n"
-        f"   - COMPUTER SCREENS & DESKTOPS IN PHYSICAL SCIENCE: If video topic is PHYSICS, CHEMISTRY, GEOLOGY, or BIOLOGY, ZERO-SCORE REJECT desktop window screencasts (Windows 7/10, WinRAR, MATLAB, browser windows), command prompt consoles, or personal computer monitor recordings.\n"
-        f"   - ANY candidate showing cosplayers, LARP, amateur costume roleplay, Comic-Con footage, plastic props/armor, or amateur fantasy reenactments.\n"
-        f"   - ANY candidate showing modern car showrooms, indoor car dealerships, vehicle sales floors, or indoor auto expos.\n"
-        f"   - ANY candidate showing indoor modern dancers, contemporary choreography, dance studio rehearsals, stage routines, or ballroom dancing.\n"
-        f"   - ANY candidate showing stuffed toys, plushies, puppet animals, toy jungles, or kid playsets when narration is financial, economic, business, or serious factual news.\n"
-        f"   - ANY candidate showing crypto trading charts, candlestick charts, stock tickers, or day-trading screens when narration is about nature, wildlife, geography, biology, space, or history.\n"
-        f"   - ANY candidate showing generic VJ party particle loops, EDM tunnel visualizers, neon DJ background loops, disco/rave graphics, or abstract motion graphics lacking physical real-world relevance.\n"
-        f"   - FULL-SCREEN SLIDES & TUTORIALS: Reject pure PowerPoint presentation slides, software tutorials, or pure text documents. NOTE: YouTube candidate thumbnails often feature title text or headlines overlaid on genuine video footage. DO NOT zero-score reject a candidate thumbnail solely because of overlaid title lettering if the underlying visual represents the subject!\n"
-        f"   - HOUSEHOLD APPLIANCES & SCHOOL BEAKERS IN FRONTIER PHYSICS/TECH: If video topic is quantum physics, semiconductors, superconductors, magnets, cryostats, lasers, or industrial engineering, ZERO-SCORE REJECT kitchen/household refrigerators, air conditioner boxes, laundry machines, convenience stores, OR generic school glass chemistry beakers boiling colored liquid on hot plates.\n"
-        f"   - BIOLOGY / POLLEN IN PHYSICS & ENGINEERING: If the topic is quantum mechanics, physics, optics, lasers, semiconductors, or engineering (NOT botany, flowers, or microbiology), ZERO-SCORE REJECT electron micrographs (SEM) showing spiky biological pollen grains, plant spores, algae/diatoms, fungal cells, or insects.\n"
-        f"   - TALKING HEADS: Reject candidates where a vlogger/podcaster/interview facecam fills the screen talking directly to camera with no documentary B-roll content.\n"
-        f"   - ANY candidate showing animated channel intro stingers, opening bumper logos, or 'like & subscribe' graphics.\n"
-        f"   - ANY candidate showing generic corporate stock models, smiling office workers, generic handshakes, modern boardroom meetings, or staged actors when discussing science, history, nature, or engineering.\n"
-        f"   - ANY candidate showing generic glowing particle soups, abstract blue light tunnels, or decorative stock graphics with zero concrete physical relevance.\n"
-        f"   - MODERN INDOOR CIVILIAN STOCK & DIY CRAFTS IN HISTORY: If topic is ANCIENT / MEDIEVAL HISTORY, ZERO-SCORE REJECT modern people in casual civilian clothes (t-shirts, jeans, hoodies) indoors, craft tables, or DIY workshops snapping wooden sticks or holding modern office items.\n"
-        f"   - GENERIC RUBBLE & GRAVEL IN MECHANICAL WEAPONRY: When narration describes metallurgy, spear shanks, or weapon engineering, ZERO-SCORE REJECT blurry piles of stones, gravel, dirt, or ceramic rubble.\n"
-        f"2. High-quality authentic documentary footage, NASA/ESA telemetry, real-world science apparatus, historical archival media, living nature specimens, and detailed schematics MUST be prioritized (scores 85-98).\n"
-        f"3. Score every candidate from 0-100:\n"
-        f"   - 85-100: exact physical subject or highly specific real-world match (authentic archival clip, real scientific apparatus, documentary specimen, or precise 3D engineering render)\n"
-        f"   - 75-84: strong contextual/thematic physical or documentary match of the main subject\n"
-        f"   - 0-74: generic stock filler, symbolic placeholder, talking heads, blank wall, cartoon analogy, or unrelated topic (REJECT)\n"
-        f"4. Set match_found=false whenever the best candidate scores below 70 or triggers any ban rule.\n"
-        f"5. CRAFT (separate from relevance): give each candidate a craft score 0-100 judged like a documentary DP: sharp focus, "
-        f"deliberate composition, natural motivated lighting, clean professional camera work and real motion = high; visible watermarks/logos, "
-        f"heavy compression or upscaling mush, shaky phone footage, garish over-saturated/HDR colour, dark noisy frames = low.\n"
-        f"6. CROP SAFETY: crop_safe=true if the main subject stays fully visible when the frame is cropped to a centred 9:16 vertical window.\n\n"
+        f"SCORING RULES — aligned strictly with final Forensic Judge AI:\n"
+        f"   - FANTASY / AI SLOP / CGI / 3D RENDERS: ZERO-SCORE REJECT ANY CGI, 3D animations/renders, schematics, 2D vector diagrams, anime, or game footage — REAL camera footage ONLY.\n"
+        f"   - STATIC AI IMAGES / POLLINATIONS SLOP: ZERO-SCORE REJECT AI paintings, floating mandalas, or stylized illustrations.\n"
+        f"   - 2D CARTOONS & DOODLES / TOYS & PROPS: ZERO-SCORE REJECT cartoons, doodles, plastic stand-in props, empty walls/rooms.\n"
+        f"   - STRICT SUBJECT & ORGANISM IDENTITY (SCORE 0 REJECT):\n"
+        f"     Look-alike substitutes or generic craft/baking/paint liquids standing in for the real subject/phenomenon -> SCORE 0.\n"
+        f"     If topic/subject names a distinct organism, material, or machine, showing a different species/material -> SCORE 0.\n"
+        f"   - BAKED SUBTITLES / SLIDES / BANNERS / WATERMARKS / TALKING HEADS: ZERO-SCORE REJECT presentation slides, desktop screencasts, talking heads, and burned-in captions/banners.\n"
+        f"   - UNRELATED TERRESTRIAL / DOMESTIC / ANACHRONISM SCENES: Strictly enforce niche domain match (space, nature, ancient history, industrial physics).\n"
+        f"2. Authentic documentary camera footage, NASA/ESA archival telemetry, real scientific labs/apparatus, living wildlife specimens, and historic monuments MUST be prioritized (scores 85-98).\n"
+        f"3. Score every candidate 0-100 (85-100 exact real physical match; 75-84 strong real documentary match; 0-74 reject).\n"
+        f"4. Set match_found=false whenever best candidate < 70 or triggers any ban.\n"
+        f"5. CRAFT (0-100): crisp focus, natural lighting, no watermarks/compression mush.\n"
+        f"6. CROP SAFETY: crop_safe=true ONLY if main subject stays clearly inside a 9:16 vertical crop.\n\n"
         f"Return ONLY valid JSON (no markdown):\n"
         f'{{"best_index": <int or null>, '
         f'"match_found": <bool>, '
@@ -304,7 +311,7 @@ def vision_rank_broll_detailed(
     for model_name in models_to_try:
         url = f"{GEMINI_API_BASE}/models/{model_name}:generateContent?key={{key}}"
         try:
-            resp = _post_with_rotation(url, payload, timeout=20)
+            resp = _post_with_rotation(url, payload, timeout=20, quick=True)
             if resp and resp.status_code == 200:
                 cand = resp.json().get("candidates", [{}])[0]
                 text_val = _cand_text(cand)
@@ -420,6 +427,7 @@ def verify_video_frames(
 
     prompt_text = (
         f"VIDEO TOPIC: \"{topic}\"\n"
+        f"{_subject_anchor_hint()}"
         f"SEGMENT NARRATION: \"{narration}\"\n"
         f"SEARCH QUERY: \"{query}\"\n\n"
         f"You are inspecting {len(frames)} actual video frame(s) extracted from a candidate B-roll clip.\n"
@@ -497,15 +505,18 @@ def verify_video_frames(
         "generationConfig": {"temperature": 0.1, "maxOutputTokens": 1024, "responseMimeType": "application/json"},
     }
 
-    from pipeline.gemini import VISION_MODELS, rotate_models as _rmv
-    models_to_try = [m for m in _rmv([GEMINI_FLASH, GEMINI_FLASH_BACKUP]) if m in VISION_MODELS or m in (GEMINI_FLASH, GEMINI_FLASH_BACKUP)]
+    from pipeline.gemini import VISION_MODELS, FULL_MODELS, rotate_models as _rmv
+    _ordered = _rmv([GEMINI_FLASH, GEMINI_FLASH_BACKUP])
+    _full = [m for m in _ordered if m in FULL_MODELS]
+    _rest = [m for m in _ordered if m not in FULL_MODELS and (m in VISION_MODELS or m in (GEMINI_FLASH, GEMINI_FLASH_BACKUP))]
+    models_to_try = _full + _rest
 
     resp = None
     last_err = None
     for model_name in models_to_try:
         url = f"{GEMINI_API_BASE}/models/{model_name}:generateContent?key={{key}}"
         try:
-            resp = _post_with_rotation(url, payload, timeout=20)
+            resp = _post_with_rotation(url, payload, timeout=20, quick=True)
             if resp and resp.status_code == 200:
                 cand = resp.json().get("candidates", [{}])[0]
                 text_val = _cand_text(cand)

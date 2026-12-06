@@ -27,11 +27,11 @@ import re
 import subprocess
 import time
 
-MIN_WIN_S = float(os.environ.get("SHOT_MIN_S", "3.0"))
-MAX_WIN_S = float(os.environ.get("SHOT_MAX_WIN_S", "9.0"))
-SCAN_BUDGET_S = float(os.environ.get("SHOT_SCAN_BUDGET_S", "25"))      # wall clock, per source
-SEEK_BUDGET = int(os.environ.get("SHOT_STRIP_SEEKS", "6"))              # extra frame grabs, per source
-FINE_BUDGET_S = float(os.environ.get("SHOT_FINE_BUDGET_S", "150"))      # proxy encodes, per scout
+MIN_WIN_S = float(os.environ.get("SHOT_MIN_S", "2.0"))
+MAX_WIN_S = float(os.environ.get("SHOT_MAX_WIN_S", "8.0"))
+SCAN_BUDGET_S = float(os.environ.get("SHOT_SCAN_BUDGET_S", "18"))      # wall clock, per source
+SEEK_BUDGET = int(os.environ.get("SHOT_STRIP_SEEKS", "4"))              # extra frame grabs, per source
+FINE_BUDGET_S = float(os.environ.get("SHOT_FINE_BUDGET_S", "75"))       # proxy encodes, per scout
 
 
 def _codec(path: str) -> str:
@@ -100,9 +100,9 @@ def all_keyframes(path: str, duration: float, cap: int = 400) -> list[tuple[floa
     tmpd = path + "_kfall"
     os.makedirs(tmpd, exist_ok=True)
     try:
-        r = subprocess.run(["ffmpeg", "-v", "info", "-skip_frame", "nokey", "-i", path,
+        r = subprocess.run(["ffmpeg", "-v", "info", "-threads", "2", "-skip_frame", "nokey", "-i", path,
                             "-vf", "scale=320:-2,showinfo", "-fps_mode", "vfr", "-q:v", "4",
-                            os.path.join(tmpd, "k_%04d.jpg")], capture_output=True, text=True, timeout=300)
+                            os.path.join(tmpd, "k_%04d.jpg")], capture_output=True, text=True, timeout=180)
         times = [float(m) for m in re.findall(r"pts_time:(-?[\d.]+)", r.stderr)]
         files = sorted(f for f in os.listdir(tmpd) if f.endswith(".jpg"))
         lo, hi = duration * 0.03, duration * 0.95
@@ -282,9 +282,9 @@ def _changed(path: str, t: float, kf: tuple, feat_kf, emb_kf) -> bool:
 
 def _grab(path: str, t: float) -> bytes | None:
     try:
-        b = subprocess.run(["ffmpeg", "-v", "error", "-ss", f"{max(0.0, t):.2f}", "-i", path, "-frames:v", "1",
+        b = subprocess.run(["ffmpeg", "-v", "error", "-threads", "2", "-ss", f"{max(0.0, t):.2f}", "-i", path, "-frames:v", "1",
                             "-vf", "scale=320:-2", "-f", "image2pipe", "-vcodec", "mjpeg", "-"],
-                           capture_output=True, timeout=40).stdout
+                           capture_output=True, timeout=25).stdout
         return b or None
     except Exception:
         return None
@@ -339,9 +339,9 @@ def _proxy(path: str, a: float, b: float) -> bytes | None:
     """Tiny 360p / 6 fps / silent proxy of a window for the model to watch (~100-300 KB)."""
     out = f"{path}_px_{int(a * 100)}.mp4"
     try:
-        subprocess.run(["ffmpeg", "-v", "error", "-y", "-ss", f"{a:.2f}", "-i", path, "-t", f"{max(0.5, b - a):.2f}",
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-threads", "2", "-ss", f"{a:.2f}", "-i", path, "-t", f"{max(0.5, b - a):.2f}",
                         "-vf", "fps=6,scale=-2:360", "-an", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "30",
-                        "-pix_fmt", "yuv420p", out], check=True, timeout=180)
+                        "-pix_fmt", "yuv420p", out], check=True, timeout=90)
         with open(out, "rb") as f:
             return f.read()
     except Exception:

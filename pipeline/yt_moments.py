@@ -383,8 +383,8 @@ def _download_analysis(vid: str, _retry: bool = True) -> dict | None:
     return meta
 
 
-def fetch_hires(m: dict) -> bool:
-    """Swap a lazy analysis meta to the full-quality file in place. False -> the source must not be used."""
+def fetch_hires(m: dict, span: tuple[float, float] | None = None) -> bool:
+    """Swap a lazy analysis meta to the full-quality file in place (uses targeted section download for long YouTube sources). False -> unusable."""
     if not m.get("lazy"):
         return True
     if m.get("hires_url"):  # V9.31 direct open-licence file (Wikimedia transcode)
@@ -404,13 +404,33 @@ def fetch_hires(m: dict) -> bool:
         m.update({"path": out, "width": int(st.get("width") or 0), "height": int(st.get("height") or 0),
                   "duration": dur, "lazy": False})
         return True
+    orig_dur = float(m.get("duration") or 0)
+    if span and orig_dur > 75.0 and (span[1] - span[0]) <= 36.0:
+        try:
+            from pipeline import open_sources as osrc
+            s0 = max(0.0, float(span[0]) - 1.5)
+            s1 = min(orig_dur, float(span[1]) + 1.5)
+            os.makedirs(CACHE, exist_ok=True)
+            sec_out = os.path.join(CACHE, f"{m['id']}_sec_{int(s0)}_{int(s1)}.mp4")
+            if not (os.path.exists(sec_out) and os.path.getsize(sec_out) > 10_000):
+                osrc.yt_download_section(m["id"], s0, s1, _ytdlp(), _proxy(), sec_out)
+            if os.path.exists(sec_out) and os.path.getsize(sec_out) > 10_000:
+                pj = json.loads(subprocess.check_output(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+                                                         "stream=width,height:format=duration", "-of", "json", sec_out], timeout=30))
+                st = (pj.get("streams") or [{}])[0]
+                sdur = float((pj.get("format") or {}).get("duration") or 0)
+                if sdur >= 2.0 and int(st.get("height") or 0) >= 480:
+                    m.update({"path": sec_out, "width": int(st.get("width") or 0), "height": int(st.get("height") or 0),
+                              "duration": sdur, "lazy": False, "_section_offset": s0})
+                    print(f"[YTMoments] section hi-res fetched {m['id']} [{s0:.1f}-{s1:.1f}s] -> {m['width']}x{m['height']} ({sdur:.1f}s)")
+                    return True
+        except Exception as _se:
+            print(f"[YTMoments] section hi-res fallback {m.get('id')}: {_se}")
     hm = _download(m["id"])
     if not hm and _LAST_DL.get("transient", True):
-        # V10: one retry. 12-03 audit: 14 storyboard shots lost to hi-res fetch failures that were transient (the same
-        # video fetched fine an hour later; one was the WARP proxy refusing for a moment) -> whole topics rejected.
         if not _proxy_alive():
             _reconnect_warp()
-        time.sleep(4)
+        time.sleep(2)
         print(f"[YTMoments] {m['id']} hi-res retry")
         hm = _download(m["id"])
     if not hm:
@@ -637,9 +657,9 @@ def _keyframes(path: str, duration: float, max_n: int = 20) -> list[tuple[float,
     tmpd = path + "_kf"
     os.makedirs(tmpd, exist_ok=True)
     try:
-        r = subprocess.run(["ffmpeg", "-v", "info", "-skip_frame", "nokey", "-i", path,
+        r = subprocess.run(["ffmpeg", "-v", "info", "-threads", "2", "-skip_frame", "nokey", "-i", path,
                             "-vf", "scale=320:-2,showinfo", "-fps_mode", "vfr", "-q:v", "4",
-                            os.path.join(tmpd, "k_%04d.jpg")], capture_output=True, text=True, timeout=240)
+                            os.path.join(tmpd, "k_%04d.jpg")], capture_output=True, text=True, timeout=180)
     except Exception:
         subprocess.run(["rm", "-rf", tmpd])
         return []
@@ -1301,10 +1321,10 @@ def _cut(segment_index, idx, ln, plan, duration, out_path, w, h):
     try:
         # -t BEFORE -i: limits SOURCE seconds, so a 1.25x slow-down keeps all of its (longer) output
         _bc = bars_crop(m["path"], m.get("duration", 0))
-        subprocess.run(["ffmpeg", "-v", "error", "-y", "-ss", f"{start:.2f}", "-t", f"{need:.2f}", "-i", m["path"],
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-threads", "2", "-ss", f"{start:.2f}", "-t", f"{need:.2f}", "-i", m["path"],
                         "-vf", ((_bc + ",") if _bc else "") + vf,
                         "-an", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "16", "-pix_fmt", "yuv420p", tmp],
-                       check=True, timeout=300)
+                       check=True, timeout=180)
     except Exception as e:
         print(f"[YTMoments] cut failed seg {idx}: {e}")
         return None

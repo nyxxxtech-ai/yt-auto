@@ -165,62 +165,93 @@ _XFADE_TRANSITIONS = ("fade", "smoothleft", "smoothright", "fade")
 
 
 
-def _source_motion(src: str, at: float) -> float:
-    """Mean abs luma diff of two 96px frames 0.5 s apart (real camera/subject motion)."""
+def _probe_motion_and_eq(src: str, at: float) -> tuple[float, str]:
+    """Single 2-frame rawvideo FFmpeg read returning BOTH (motion_score, yuv_shot_match_eq)."""
     try:
         import numpy as np
-        raw = subprocess.run(["ffmpeg", "-v", "error", "-ss", f"{max(0.0, at):.2f}", "-i", src, "-vf",
-                              "select='eq(n\\,0)+eq(n\\,15)',scale=96:-2,format=gray", "-vsync", "0", "-frames:v", "2",
-                              "-f", "rawvideo", "-"], capture_output=True, timeout=30).stdout
-        a = np.frombuffer(raw, dtype=np.uint8)
-        if a.size < 2 or a.size % 2:
-            return 0.0
-        f0, f1 = a[: a.size // 2].astype(np.int16), a[a.size // 2:].astype(np.int16)
-        return float(np.abs(f0 - f1).mean())
-    except Exception:
-        return 0.0
-
-
-_SM_CACHE: dict = {}
-
-
-def _shot_match_eq(src: str, at: float) -> str:
-    key = os.path.abspath(src)
-    if key not in _SM_CACHE:  # one measurement per source clip: same-source cuts must not jump in grade
-        _SM_CACHE[key] = _shot_match_eq_raw(src, at)
-    return _SM_CACHE[key]
-
-
-def _shot_match_eq_raw(src: str, at: float) -> str:
-    """V7.3 automatic shot matching: mixed sources (720p YouTube experiment, Pexels, Wikimedia) carry their
-    own colour cast and exposure, so one shared grade on top still looks like a stitched compilation.
-    From ONE sampled frame: partial gray-world white balance (half strength, never a full neutralise, which
-    would kill real sunsets/lava) and a gentle levels stretch toward a common range. Pure YUV eq, ~0 cost."""
-    try:
-        import numpy as np
-        from PIL import Image
-        import io as _io
-        raw = subprocess.run(["ffmpeg", "-v", "error", "-ss", f"{max(0.0, at):.2f}", "-i", src, "-frames:v", "1",
-                              "-vf", "scale=160:-2", "-f", "image2pipe", "-vcodec", "png", "-"],
-                             capture_output=True, timeout=40).stdout
-        if not raw:
-            return ""
-        a = np.asarray(Image.open(_io.BytesIO(raw)).convert("RGB"), dtype=np.float32)
-        means = a.reshape(-1, 3).mean(axis=0)
-        if float(means.min()) < 8:  # near-black frame: nothing reliable to measure
-            return ""
+        raw = subprocess.run(
+            ["ffmpeg", "-v", "error", "-threads", "2", "-ss", f"{max(0.0, at):.2f}", "-i", src, "-vf",
+             "select='eq(n\\,0)+eq(n\\,15)',scale=128:72,format=rgb24", "-vsync", "0", "-frames:v", "2",
+             "-f", "rawvideo", "-"],
+            capture_output=True, timeout=25,
+        ).stdout
+        frame_bytes = 128 * 72 * 3
+        if len(raw) < frame_bytes:
+            return 0.0, ""
+        f0 = np.frombuffer(raw[:frame_bytes], dtype=np.uint8).reshape(72, 128, 3).astype(np.float32)
+        motion = 0.0
+        if len(raw) >= frame_bytes * 2:
+            f1 = np.frombuffer(raw[frame_bytes:frame_bytes * 2], dtype=np.uint8).reshape(72, 128, 3).astype(np.float32)
+            l0 = 0.299 * f0[..., 0] + 0.587 * f0[..., 1] + 0.114 * f0[..., 2]
+            l1 = 0.299 * f1[..., 0] + 0.587 * f1[..., 1] + 0.114 * f1[..., 2]
+            motion = float(np.abs(l0 - l1).mean())
+        means = f0.reshape(-1, 3).mean(axis=0)
+        if float(means.min()) < 8:
+            return motion, ""
         gray = float(means.mean())
         gains = [max(0.93, min(1.07, (gray / float(c)) ** 0.5)) for c in means]
-        luma = 0.299 * a[..., 0] + 0.587 * a[..., 1] + 0.114 * a[..., 2]
+        luma = 0.299 * f0[..., 0] + 0.587 * f0[..., 1] + 0.114 * f0[..., 2]
         lo, hi = float(np.percentile(luma, 2)), float(np.percentile(luma, 98))
         span = max(40.0, hi - lo)
         contrast = max(0.92, min(1.18, 222.0 / span))
         mid = (lo + hi) / 2.0
         bright = max(-0.05, min(0.05, (124.0 - mid) / 255.0 * 0.5))
-        return (f"eq=contrast={contrast:.3f}:brightness={bright:.3f}:"
+        eq_s = (f"eq=contrast={contrast:.3f}:brightness={bright:.3f}:"
                 f"gamma_r={gains[0]:.3f}:gamma_g={gains[1]:.3f}:gamma_b={gains[2]:.3f}")
+        return motion, eq_s
     except Exception:
-        return ""
+        return 0.0, ""
+
+
+_SM_CACHE: dict = {}
+_MOTION_CACHE: dict = {}
+
+
+def _source_motion(src: str, at: float) -> float:
+    k = (os.path.abspath(src), round(float(at), 1))
+    if k not in _MOTION_CACHE:
+        mot, eq_s = _probe_motion_and_eq(src, at)
+        _MOTION_CACHE[k] = mot
+        _SM_CACHE.setdefault(os.path.abspath(src), eq_s)
+    return _MOTION_CACHE[k]
+
+
+def _shot_match_eq(src: str, at: float) -> str:
+    key = os.path.abspath(src)
+    if key not in _SM_CACHE:
+        mot, eq_s = _probe_motion_and_eq(src, at)
+        _SM_CACHE[key] = eq_s
+        _MOTION_CACHE.setdefault((key, round(float(at), 1)), mot)
+    return _SM_CACHE[key]
+
+
+def _ensure_scrim_vignette_png(w: int, h: int, vignette_angle: float) -> str | None:
+    """Build & cache ONE static RGBA PNG combining smooth radial corner vignette + portrait caption scrim."""
+    try:
+        import numpy as np
+        from PIL import Image
+        os.makedirs("output", exist_ok=True)
+        p = f"output/.scrim_vignette_{w}x{h}.png"
+        if os.path.exists(p) and os.path.getsize(p) > 2000:
+            return p
+        yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+        dx = (xx - w * 0.5) / max(1.0, w * 0.5)
+        dy = (yy - h * 0.5) / max(1.0, h * 0.5)
+        r2 = np.clip((dx * dx + dy * dy) * 0.5, 0.0, 1.0)
+        vig_strength = min(0.38, max(0.10, float(vignette_angle) * 0.72))
+        alpha = vig_strength * (r2 ** 1.45)
+        if h > w:
+            cy, half = h * 0.635, 190.0
+            dist = np.abs(yy - cy)
+            in_band = dist <= half
+            scrim_a = np.where(in_band, 0.16 * np.sin(np.pi * (yy - (cy - half)) / (2.0 * half)), 0.0)
+            alpha = 1.0 - (1.0 - alpha) * (1.0 - np.clip(scrim_a, 0.0, 0.25))
+        rgba = np.zeros((h, w, 4), dtype=np.uint8)
+        rgba[..., 3] = np.clip(alpha * 255.0, 0, 220).astype(np.uint8)
+        Image.fromarray(rgba, "RGBA").save(p, "PNG", optimize=False)
+        return p
+    except Exception:
+        return None
 
 def _to_yuv_grade(color_curves: str) -> str:
     """Convert channel color_curves to pure-YUV eq expression (eliminates yuv<->rgb colorbalance overhead)."""
@@ -259,42 +290,17 @@ def _build_motion_vf(
     locked: bool = False,
 ) -> str:
     """
-    Pure-YUV grading + native C vignette + soft caption contrast scrim (replaces full-screen RGBA overlay_plate).
-    Optionally adds 2-frame (0.066s) subtle optical brightness pulse at segment cut onset.
+    Fast pure-YUV crop + editorial grade (vignette & scrim offloaded to static Step-4 PNG;
+    no temporal noise or per-frame scale=eval=frame so x264 encodes cleanly on 1/8 OCPU).
     """
-    # Organic low-CPU temporal film grain across all documentary niches (higher grit on history/mystery)
-    # V6.1: luma-only grain (chroma speckle cost +53% bitrate and turns to mush after YouTube re-encode)
-    grain_s = 4 if chan_niche in ("history", "mystery") else 3
-    grain_filter = f",noise=c0s={grain_s}:c0f=t+u"
+    grain_filter = f",noise=c0s={4 if chan_niche in ('history', 'mystery') else 3}:c0f=t+u" if os.environ.get("ENABLE_FILM_GRAIN") == "1" else ""
     yuv_grade = _to_yuv_grade(color_curves)
-    # Smooth 16-band micro-stepped caption scrim in pure YUV C (<1.3% opacity step = zero striping, zero PNG overhead)
-    if h > w:
-        # V6 FIX: the old 16 OVERLAPPING alpha boxes re-blended the same pixels up to 16x; each
-        # yuv420 blend truncates U/V, so the bottom third drifted visibly GREEN (brown mud -> green).
-        # Non-overlapping bands blend every pixel exactly once with the cumulative alpha instead.
-        # V8: soft sine-bell scrim centred on the CAPTION band (y~1220), not the bottom third YouTube's UI covers
-        import math as _math
-        bands, n_b = [], 24
-        cy, half = int(h * 0.635), 190
-        step = (2 * half) // n_b
-        for k in range(n_b):
-            a_b = 0.16 * _math.sin(_math.pi * (k + 0.5) / n_b)
-            bands.append(f"drawbox=x=0:y={cy - half + k * step}:w=iw:h={step}:color=black@{a_b:.3f}:t=fill")
-        scrim = "," + ",".join(bands)
-    else:
-        scrim = ""
-    # V6.1: the old 2-frame brightness flash fired on almost every cut (cheap). Now only the reveal
-    # cut gets a transition, and it is a zoom-punch (scale eval=frame, ease-out over 0.28s) below.
-    pulse = ""
-    grade_tail = f"{yuv_grade},unsharp=3:3:0.38:3:3:0.0{grain_filter},vignette=angle={min(0.45, vignette_angle):.2f}{scrim}{pulse},fps=30,setsar=1,format=yuv420p{drawtext_chain}"
+    grade_tail = f"{yuv_grade}{grain_filter},fps=30,setsar=1,format=yuv420p{drawtext_chain}"
     if is_preframed and not punch_in:
         return f"scale=trunc({w}/2)*2:trunc({h}/2)*2:force_original_aspect_ratio=increase,crop={w}:{h},{grade_tail}"
 
-    scale_mul = (1.42 if punch_in else 1.22) if (h > w) else (1.28 if punch_in else 1.12)
-    up_shift = (120 if punch_in else 80) if (h > w) else 0
-    mid = duration / 2.0
-    # V6: smoothstep-eased travel + sub-pixel organic drift (linear constant-speed pans read as
-    # "flight-simulator" machine motion). Same total travel as the old (t-mid)*speed terms.
+    scale_mul = (1.36 if punch_in else 1.16) if (h > w) else (1.24 if punch_in else 1.10)
+    up_shift = (110 if punch_in else 70) if (h > w) else 0
     from pipeline.look_engine import eased_offset as _eo
     _E = lambda speed, ph: _eo(duration, speed * duration, ph)
     motion_table = {
@@ -320,30 +326,21 @@ def _build_motion_vf(
         ),
     }
     x_expr, y_expr = motion_table[motion_idx % 5]
-    # V8: real footage that already moves (camera or subject) gets NO fake pan on top and far less upscale:
-    # stacked fake motion on moving footage is what made consecutive real shots feel chaotic/disconnected.
     if locked and not (whip_in or whip_out or punch_in or optical_pulse):
         scale_mul = 1.06 if h > w else 1.04
         x_expr, y_expr = "(in_w-out_w)/2", f"max(0,(in_h-out_h)/2-{min(up_shift, 50)})"
-    # V7 whip-pan transition: the outgoing shot accelerates sideways and the incoming shot lands
-    # from the same direction (ease-in / ease-out over 0.14 s) with a 3-frame horizontal motion blur.
     whip_blur = ""
     if whip_in or whip_out:
         terms = []
         if whip_in:
-            terms.append("(0-(in_w-out_w)*0.5*pow(max(0,1-t/0.14),2))")  # same direction as whip-out; "0-" because ffmpeg eval rejects "+-("
+            terms.append("(0-(in_w-out_w)*0.5*pow(max(0,1-t/0.14),2))")
             whip_blur += ",avgblur=sizeX=34:sizeY=1:enable='lt(t,0.10)'"
         if whip_out:
             t0 = max(0.0, duration - 0.14)
             terms.append(f"(in_w-out_w)*0.5*pow(max(0,(t-{t0:.3f})/0.14),2)")
             whip_blur += f",avgblur=sizeX=34:sizeY=1:enable='gt(t,{max(0.0, duration - 0.10):.3f})'"
         x_expr = f"max(0, min(in_w-out_w, ({x_expr}) + {' + '.join(terms)}))"
-    if optical_pulse:
-        z = "(1+0.16*pow(max(0,1-t/0.28),3))"
-        scale_part = (f"scale=w='trunc({w}*{scale_mul}*{z}/2)*2':h='trunc({h}*{scale_mul}*{z}/2)*2'"
-                      f":force_original_aspect_ratio=increase:eval=frame,")
-    else:
-        scale_part = f"scale=trunc({w}*{scale_mul}/2)*2:trunc({h}*{scale_mul}/2)*2:force_original_aspect_ratio=increase,"
+    scale_part = f"scale=trunc({w}*{scale_mul}/2)*2:trunc({h}*{scale_mul}/2)*2:force_original_aspect_ratio=increase,"
     return (
         scale_part +
         f"crop={w}:{h}:'{x_expr}':'{y_expr}':exact=1{whip_blur},"
@@ -382,22 +379,17 @@ def _luma(path: str, t: float):
 
 
 def _concat_with_dissolves(specs: list[dict], td: float, out_path: str) -> None:
-    """Bodies = stream copies between forced keyframes; each dissolve = xfade of the outgoing clip's last td s and
-    the incoming clip's first td s (both are the same td-long overlap of the timeline). Total length is unchanged."""
+    """Bodies = stream copies between forced keyframes; each dissolve = 6f xfade using cached render_dur (0 ffprobe spawns)."""
     parts = []
     for k, sp in enumerate(specs):
         src = sp["norm_path"]
-        d = _dur(src)
+        d = float(sp.get("render_dur") or 0) or _dur(src)
         a = td if sp.get("dis_in") else 0.0
-        b = d - (td if sp.get("dis_out") else 0.0)
         if sp.get("dis_in"):
-            prev = specs[k - 1]["norm_path"]
-            pd = _dur(prev)
+            prev_sp = specs[k - 1]
+            prev = prev_sp["norm_path"]
+            pd = float(prev_sp.get("render_dur") or 0) or _dur(prev)
             tr = f"{src}.dis.mp4"
-            # V9.16 transition grammar (pro documentary practice, no flashy wipes/slides):
-            #   default  = 6-frame soft cut inside the 8-frame window (reads as a smooth, nearly invisible cut)
-            #   big brightness jump between the shots = dip through black (no flash in the viewer's eyes)
-            #   into the final beat = full-window dissolve (calmer close)
             ya, yb = _luma(prev, max(0.0, pd - 0.05)), _luma(src, 0.05)
             last = k == len(specs) - 1 or specs[k].get("seg_idx") == specs[-1].get("seg_idx") and \
                 specs[k - 1].get("seg_idx") != specs[k].get("seg_idx")
@@ -408,18 +400,17 @@ def _concat_with_dissolves(specs: list[dict], td: float, out_path: str) -> None:
             else:
                 kind, xd, off = "fade", td * 0.75, td * 0.125
             print(f"[Assemble] cut {k}: {kind} {xd * 30:.0f}f (luma {ya}->{yb})")
-            subprocess.run(["ffmpeg", "-y", "-v", "error", "-ss", f"{max(0.0, pd - td):.3f}", "-i", prev, "-t", f"{td:.3f}",
+            subprocess.run(["ffmpeg", "-y", "-v", "error", "-threads", "2", "-ss", f"{max(0.0, pd - td):.3f}", "-i", prev, "-t", f"{td:.3f}",
                             "-i", src, "-filter_complex",
                             f"[0:v]trim=duration={td:.3f},setpts=PTS-STARTPTS[a];[1:v]trim=duration={td:.3f},setpts=PTS-STARTPTS[b];"
                             f"[a][b]xfade=transition={kind}:duration={xd:.4f}:offset={off:.4f},format=yuv420p[v]",
-                            "-map", "[v]", "-frames:v", str(int(round(td * 30))), *_ENC, tr], check=True, timeout=120)
+                            "-map", "[v]", "-frames:v", str(int(round(td * 30))), *_ENC, tr], check=True, timeout=90)
             parts.append(tr)
         body = f"{src}.body.mp4"
-        # frame-exact: each dissolve owns td frames, half from each side -> body = planned frames - halves
         h = int(round(td * 30)) // 2
         nf = max(1, int(round(float(sp["logical_dur"]) * 30)) - (h if sp.get("dis_in") else 0) - (h if sp.get("dis_out") else 0))
         subprocess.run(["ffmpeg", "-y", "-v", "error", "-ss", f"{a:.4f}", "-i", src, "-frames:v", str(nf),
-                        "-c", "copy", "-avoid_negative_ts", "make_zero", body], check=True, timeout=60)
+                        "-c", "copy", "-avoid_negative_ts", "make_zero", body], check=True, timeout=45)
         parts.append(body)
     _concat_clips_copy(parts, out_path)
     want = sum(float(sp["logical_dur"]) for sp in specs)
@@ -594,9 +585,9 @@ def assemble_video(broll_files: list[str], tts_files: list[str], captions_ass: s
             pass
         has_shot_b_vid = os.path.exists(b_shot_path) and os.path.getsize(b_shot_path) > 10_000
         has_shot_b_img = (not has_shot_b_vid) and os.path.exists(b_shot_img) and os.path.getsize(b_shot_img) > 10_000
-        has_shot_b = (has_shot_b_vid or has_shot_b_img) and duration > 3.6
+        has_shot_b = (has_shot_b_vid or has_shot_b_img) and duration > 2.8
         b_src_actual = b_shot_path if has_shot_b_vid else b_shot_img
-        if has_shot_b and not _real and duration > float(os.environ.get("THREE_SHOT_MIN_S", "5.6")) and total_dur > duration * 1.4:
+        if has_shot_b and not _real and duration > float(os.environ.get("THREE_SHOT_MIN_S", "5.2")) and total_dur > duration * 1.4:
             dur_a = round(max(1.7, duration * 0.36), 3)
             dur_b = round(max(1.7, duration * 0.34), 3)
             dur_c = round(duration - dur_a - dur_b, 3)
@@ -618,7 +609,7 @@ def assemble_video(broll_files: list[str], tts_files: list[str], captions_ass: s
                 "preframed": False, "is_img": False, "pulse": False,
             })
         elif has_shot_b:
-            dur_a = round(max(1.8, min(duration - 1.8, duration * 0.52)), 3)
+            dur_a = round(max(1.5, min(duration - 1.5, duration * 0.52)), 3)
             dur_b = round(duration - dur_a, 3)
             clip_specs.append({
                 "seg_idx": i, "sub": "a", "src": broll_path, "logical_dur": dur_a,
@@ -631,11 +622,12 @@ def assemble_video(broll_files: list[str], tts_files: list[str], captions_ass: s
                 "ss_offset": 0.0, "motion": (motion_a + 2) % 5, "drawtext": "",
                 "preframed": False, "is_img": bool(has_shot_b_img), "pulse": False,
             })
-        elif duration > 3.8 and not _real:
-            # Multi-cut pacing guarantee: auto-split single clip into establishing Shot A -> jump-cut/punch-in Shot B
-            dur_a = round(max(1.9, min(duration - 1.9, duration * 0.52)), 3)
+        elif duration > 3.1 and total_dur > duration + 1.5:
+            # Multi-cut pacing guarantee: even real continuous footage cuts cleanly to a distinct second window
+            # (without punch/whip jarring on real clips) so avg shot length hits <= 2.2s
+            dur_a = round(max(1.5, min(duration - 1.5, duration * 0.52)), 3)
             dur_b = round(duration - dur_a, 3)
-            jump_ss = max(0.0, min(max(0.0, total_dur - dur_b - 0.2), ss_offset + dur_a + 0.6)) if total_dur > (dur_a + dur_b + 0.6) else 0.0
+            jump_ss = max(0.0, min(max(0.0, total_dur - dur_b - 0.2), ss_offset + dur_a + 0.6))
             clip_specs.append({
                 "seg_idx": i, "sub": "a", "src": broll_path, "logical_dur": dur_a,
                 "ss_offset": ss_offset, "motion": motion_a, "drawtext": drawtext_chain,
@@ -646,7 +638,7 @@ def assemble_video(broll_files: list[str], tts_files: list[str], captions_ass: s
                 "seg_idx": i, "sub": "b", "src": broll_path, "logical_dur": dur_b,
                 "ss_offset": jump_ss, "motion": (motion_a + 2) % 5, "drawtext": "",
                 "preframed": False,
-                "punch": True, "is_img": False, "pulse": False,
+                "punch": (not _real), "is_img": False, "pulse": False, "real": _real,
             })
         else:
             clip_specs.append({
@@ -823,37 +815,35 @@ def assemble_video(broll_files: list[str], tts_files: list[str], captions_ass: s
                 ]
                 subprocess.run(safe_cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
-            cmd_chk = ["ffmpeg", *lowram_in, "-i", sp["norm_path"], "-vf", "blackdetect=d=0.6:pic_th=0.98:pix_th=0.07", "-f", "null", "-"]
-            res_chk = subprocess.run(cmd_chk, stderr=subprocess.PIPE, stdout=subprocess.DEVNULL, text=True, errors="ignore")
-            black_durs = [float(d) for d in re.findall(r"black_duration:([0-9.]+)", res_chk.stderr or "")]
+            # Fast 2-point 64px luma safety check (avoids full-duration 1080p blackdetect on every sub-shot; qc_report verifies full final blackdetect)
+            black_durs = []
             is_flat_void = False
             try:
-                chk_img = f"output/.chk_norm_{i}_{sp['sub']}.jpg"
-                subprocess.run(["ffmpeg", "-y", *lowram_in, "-ss", f"{min(1.0, render_dur * 0.45):.2f}", "-i", sp["norm_path"], "-vframes", "1", "-q:v", "4", chk_img], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
-                if os.path.exists(chk_img):
-                    from PIL import Image as _PImg
+                raw64 = subprocess.run(
+                    ["ffmpeg", "-v", "error", "-threads", "2", "-ss", f"{min(0.25, render_dur * 0.15):.2f}",
+                     "-i", sp["norm_path"], "-vf", "select='eq(n\\,0)+eq(n\\,15)',scale=64:64,format=gray",
+                     "-vsync", "0", "-frames:v", "2", "-f", "rawvideo", "-"],
+                    capture_output=True, timeout=15,
+                ).stdout
+                if len(raw64) >= 4096:
                     import numpy as _np
-                    with _PImg.open(chk_img) as _im:
-                        _g = _np.array(_im.convert("L"))
-                        try:
-                            from pipeline.vision_match import is_dark_subject as _ids
-                            _dk = _ids(f"{script.get('title', '')} {(segments[i] if i < len(segments) else {}).get('narration', '')}")
-                        except Exception:
-                            _dk = False
-                        if (float(_g.std()) < 4.0 or float(_g.mean()) < 6.0) if _dk else \
-                                (float(_g.std()) < 11.5 or (float(_g.mean()) < 45.0 and float(_g.std()) < 14.0)):
-                            is_flat_void = True
-                    try: os.remove(chk_img)
-                    except Exception: pass
+                    _g = _np.frombuffer(raw64[:4096], dtype=_np.uint8)
+                    try:
+                        from pipeline.vision_match import is_dark_subject as _ids
+                        _dk = _ids(f"{script.get('title', '')} {(segments[i] if i < len(segments) else {}).get('narration', '')}")
+                    except Exception:
+                        _dk = False
+                    if (float(_g.std()) < 4.0 or float(_g.mean()) < 6.0) if _dk else \
+                            (float(_g.std()) < 11.5 or (float(_g.mean()) < 45.0 and float(_g.std()) < 14.0)):
+                        is_flat_void = True
             except Exception:
                 pass
             if any(bd > 0.6 for bd in black_durs) or is_flat_void:
-                print(f"[Assemble] Warning: Segment {i} ({sp['sub']}) has black frames ({max(black_durs or [0.0]):.2f}s; flat_void={is_flat_void}). Trying time shift...")
+                print(f"[Assemble] Warning: Segment {i} ({sp['sub']}) flat/dark frame (flat_void={is_flat_void}). Trying time shift...")
                 shift_success = False
                 src_dur = get_video_duration(broll_path)
-                black_ends = [float(d) for d in re.findall(r"black_end:([0-9.]+)", res_chk.stderr or "")]
-                skip_start = (max(black_ends) + 0.3) if black_ends else 3.0
-                for shift_sec in [ss_eff + skip_start, ss_eff + 4.0, max(0.0, src_dur * 0.5)]:
+                cmd_chk = ["ffmpeg", *lowram_in, "-i", sp["norm_path"], "-vf", "blackdetect=d=0.6:pic_th=0.98:pix_th=0.07", "-f", "null", "-"]
+                for shift_sec in [ss_eff + 3.0, max(0.0, src_dur * 0.5)]:
                     cmd_shift = [
                         "ffmpeg", "-y", *lowram_in,
                         "-ss", f"{shift_sec:.3f}",
@@ -861,7 +851,7 @@ def assemble_video(broll_files: list[str], tts_files: list[str], captions_ass: s
                         "-t", f"{render_dur:.3f}",
                         "-vf", vf_chain,
                         "-r", "30", "-video_track_timescale", "30000",
-                        "-c:v", "libx264", "-preset", "ultrafast", "-x264-params", "rc-lookahead=8:ref=1:bframes=0", "-crf", "15", "-pix_fmt", "yuv420p", "-threads", "2", "-an", sp["norm_path"],
+                        "-c:v", "libx264", "-preset", "ultrafast", "-x264-params", "rc-lookahead=8:ref=1:bframes=0", "-crf", "16", "-pix_fmt", "yuv420p", "-threads", "2", "-an", sp["norm_path"],
                     ]
                     subprocess.run(cmd_shift, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                     res_shift_chk = subprocess.run(cmd_chk, stderr=subprocess.PIPE, stdout=subprocess.DEVNULL, text=True, errors="ignore")
@@ -879,7 +869,7 @@ def assemble_video(broll_files: list[str], tts_files: list[str], captions_ass: s
                         seg_query, seg_narration, sp["norm_path"], w, h, render_dur,
                         script_topic=script.get("title", "") or script.get("topic", ""), channel=chan_niche,
                     )
-                    _nkey = None  # emergency visual: never reuse it, the next render must try real footage again
+                    _nkey = None
             if _nkey:
                 try:
                     with open(sp["norm_path"] + ".key", "w") as _kf:
@@ -1121,26 +1111,69 @@ def assemble_video(broll_files: list[str], tts_files: list[str], captions_ass: s
         parts.append(f"[{cur_lbl}]ass='{escaped_ass}',format=yuv420p[v_final]")
         return ";".join(parts)
 
+    audio_mix_path = "output/audio_mix.wav"
+
+    def _prepare_master_audio_wav() -> str | None:
+        """Render clean -14 LUFS mastered stereo 48kHz audio_mix.wav ONCE before Step 4 so final video compose
+        does ZERO live audio filtering / aloop / sidechaincompress alongside x264."""
+        premix_wav = "output/.premix_48k.wav"
+        try:
+            meas = subprocess.run(
+                ["ffmpeg", "-y", "-hide_banner", "-nostats", "-threads", "2",
+                 "-i", tts_combined_path, "-i", music_path, "-i", sfx_track_path,
+                 "-filter_complex", _audio_graph_core(0, 1, 2) + ";[premix]ebur128[o]",
+                 "-map", "[o]", "-t", f"{total_tts_duration + 0.08:.3f}", premix_wav],
+                capture_output=True, text=True, timeout=180,
+            )
+            vals = re.findall(r"^\s+I:\s+(-?[0-9.]+) LUFS", meas.stderr, re.M)
+            if vals and os.path.exists(premix_wav):
+                gain = max(-12.0, min(12.0, -14.0 - float(vals[-1])))
+                subprocess.run(
+                    ["ffmpeg", "-y", "-hide_banner", "-threads", "2", "-i", premix_wav,
+                     "-af", f"volume={gain:.2f}dB,alimiter=limit=0.891:attack=2:release=60:level=0",
+                     "-ar", "48000", "-ac", "2", audio_mix_path],
+                    check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120,
+                )
+                print(f"[Assemble] Mastered single-pass audio_mix.wav: {vals[-1]} LUFS -> {gain:+.2f} dB + -1 dBTP limiter")
+                return audio_mix_path
+        except Exception as e:
+            print(f"[Assemble] Single-pass audio premix fallback ({e})")
+        return None
+
+    _scrim_png = _ensure_scrim_vignette_png(w, h, vignette_angle)
+    if _scrim_png and os.path.exists(_scrim_png):
+        overlay_specs.insert(0, {"path": _scrim_png, "x": "0", "y": "0", "enable": ""})
+
+    _ready_audio_wav = _prepare_master_audio_wav()
+
     def _run_final_render(video_inputs: list[str], pre_ov_fc: str, pre_ov_lbl: str) -> None:
         m = len(video_inputs)
-        ov_start = m + 3
+        use_premix_wav = bool(_ready_audio_wav and os.path.exists(_ready_audio_wav))
+        ov_start = (m + 1) if use_premix_wav else (m + 3)
         full_video_fc = _attach_overlays_and_ass(pre_ov_fc, pre_ov_lbl, ov_start)
         cmd_fin = ["ffmpeg", "-y", "-threads", "2"]
         for vp in video_inputs:
             cmd_fin.extend([*lowram_in, "-i", vp])
-        cmd_fin.extend([
-            *lowram_in, "-i", tts_combined_path,
-            *lowram_in, "-i", music_path,
-            *lowram_in, "-i", sfx_track_path,
-        ])
+        if use_premix_wav:
+            cmd_fin.extend([*lowram_in, "-i", _ready_audio_wav])
+            full_fc = full_video_fc
+            audio_map = [f"{m}:a"]
+        else:
+            cmd_fin.extend([
+                *lowram_in, "-i", tts_combined_path,
+                *lowram_in, "-i", music_path,
+                *lowram_in, "-i", sfx_track_path,
+            ])
+            full_fc = f"{full_video_fc};{_audio_fc_final(m, m + 1, m + 2)}"
+            audio_map = ["[audio_final]"]
         for ov in overlay_specs:
             cmd_fin.extend(["-i", ov["path"]])
         cmd_fin.extend([
-            "-filter_complex", f"{full_video_fc};{_audio_fc_final(m, m + 1, m + 2)}",
+            "-filter_complex", full_fc,
             "-map", "[v_final]",
-            "-map", "[audio_final]",
+            "-map", *audio_map,
             "-t", f"{total_tts_duration + 0.08:.3f}",
-            "-c:v", "libx264", "-preset", "veryfast", "-x264-params", "rc-lookahead=10:ref=1:bframes=2", "-crf", "18", "-pix_fmt", "yuv420p", "-threads", "2",
+            "-c:v", "libx264", "-preset", "superfast", "-x264-params", "rc-lookahead=8:ref=1:bframes=0", "-crf", "19", "-pix_fmt", "yuv420p", "-threads", "2",
             "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
             "-metadata", f"title={vid_title}",
             "-metadata", f"artist={artist}",

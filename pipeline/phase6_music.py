@@ -638,16 +638,25 @@ def generate_music(topic: str, duration_seconds: int = 35) -> str:
 
     def _finalize_music_bed(src_wav: str, track_id: str) -> str:
         os.makedirs("output", exist_ok=True)
-        off = _energy_offset(src_wav)
-        if off > 0:
-            print(f"[Music] Skipping {off:.1f}s low-energy intro.")
-        try:
-            subprocess.run(
-                ["ffmpeg", "-y", "-ss", f"{off:.2f}", "-i", src_wav, "-af", "loudnorm=I=-18:TP=-2.0:LRA=7", "-ar", "44100", "-ac", "1", out_path],
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True,
-            )
-        except Exception:
-            shutil.copy(src_wav, out_path)
+        norm_cache = os.path.join(cache_dir, f"norm_{re.sub(r'[^a-zA-Z0-9._-]', '_', track_id)}.wav")
+        if os.path.exists(norm_cache) and os.path.getsize(norm_cache) > 50_000:
+            shutil.copy(norm_cache, out_path)
+        else:
+            off = _energy_offset(src_wav)
+            if off > 0:
+                print(f"[Music] Skipping {off:.1f}s low-energy intro.")
+            try:
+                subprocess.run(
+                    ["ffmpeg", "-y", "-threads", "2", "-ss", f"{off:.2f}", "-i", src_wav,
+                     "-af", "loudnorm=I=-18:TP=-2.0:LRA=7", "-ar", "44100", "-ac", "1", out_path],
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True,
+                )
+                try:
+                    shutil.copy(out_path, norm_cache)
+                except Exception:
+                    pass
+            except Exception:
+                shutil.copy(src_wav, out_path)
         recent_history.append(track_id)
         try:
             with open(history_file, "w") as hf:

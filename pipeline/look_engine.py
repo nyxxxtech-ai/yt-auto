@@ -167,12 +167,11 @@ def active_word_tags(style: str, look: dict, dur_ms: int, emphasis: bool) -> str
 
 
 def doc_word_tags(look: dict, key: bool, state: str) -> str:
-    """documentary style: state = 'said' | 'now' | 'next'. Upcoming words sit at ~70% opacity and fill in as they
-    are spoken (quiet karaoke); key words carry the accent for the whole phrase. Soft dark halo, no hard outline."""
+    """documentary style: state = 'said' | 'now' | 'next'. Crisp dark outline (no per-word \\blur6 so libass caches glyphs!)."""
     p = look["palette"]
     col = hex_to_ass(p["accent"]) if key else hex_to_ass(p["paper"])
     alpha = {"said": "&H00&", "now": "&H00&", "next": "&H55&"}.get(state, "&H00&")
-    return f"{{\\c{col}\\1a{alpha}\\3c&H000000&\\3a&H70&\\bord4\\blur6\\shad0\\fscx100\\fscy100}}"
+    return f"{{\\c{col}\\1a{alpha}\\3c&H000000&\\3a&H60&\\bord4\\shad2\\fscx100\\fscy100}}"
 
 
 def idle_word_tags(style: str, look: dict, spoken: bool) -> str:
@@ -224,19 +223,21 @@ def stat_card_events(text: str, kicker: str, t0: float, t1: float, look: dict,
         f"\\t({dur_ms - exit_ms},{dur_ms},\\clip({rx0 + rule_w},{y - 100},{rx0 + rule_w},{y - 70}))}}"
         f"m 0 0 l {rule_w} 0 {rule_w} {rule_h} 0 {rule_h}{{\\p0}}"
     )
-    # 2) Kicker: letter-by-letter type-on above the rule
+    # 2) Kicker: fast chunked reveal (<=6 steps instead of per-letter)
     if kicker:
-        step = min(0.035, 0.4 / max(1, len(kicker)))
-        for i in range(1, len(kicker) + 1):
-            s = t0 + 0.08 + (i - 1) * step
-            e = (t0 + 0.08 + i * step) if i < len(kicker) else t1
+        n_chunks = min(6, len(kicker))
+        step = min(0.055, 0.35 / max(1, n_chunks))
+        for ci in range(n_chunks):
+            end_ch = len(kicker) if ci == n_chunks - 1 else int(round((ci + 1) * len(kicker) / n_chunks))
+            s = t0 + 0.08 + ci * step
+            e = (t0 + 0.08 + (ci + 1) * step) if ci < n_chunks - 1 else t1
             ev.append(
                 f"Dialogue: 6,{_fmt(s)},{_fmt(e)},MGK,,0,0,0,,"
                 f"{{\\an2\\pos({cx},{y - 108})\\c{paper}\\3c{ink}\\bord1.6\\shad0\\fsp5"
-                + (f"\\t({int((e - s) * 1000) - exit_ms},{int((e - s) * 1000)},\\alpha&HFF&)" if i == len(kicker) else "")
-                + f"}}{kicker[:i]}"
+                + (f"\\t({int((e - s) * 1000) - exit_ms},{int((e - s) * 1000)},\\alpha&HFF&)" if ci == n_chunks - 1 else "")
+                + f"}}{kicker[:end_ch]}"
             )
-    # 3) Main figure: count-up if numeric, else slam-in
+    # 3) Main figure: fast 8-step count-up if numeric, else slam-in (cuts 3x libass glyph rasterization)
     m = _NUM_RE.match(text)
     base = f"{{\\an8\\pos({cx},{y - 60})\\c{paper}\\3c{ink}\\bord8\\shad3\\4c{hex_to_ass(p['ink'], '50')}"
     if m and m.group("num"):
@@ -247,8 +248,8 @@ def stat_card_events(text: str, kicker: str, t0: float, t1: float, look: dict,
             target = None
         if target is not None and abs(target) < 1e13:
             decimals = len(raw.split(".")[1]) if "." in raw else 0
-            count_s = min(0.6, (t1 - t0) * 0.35)
-            frames = max(12, min(24, int(round(count_s * 30))))  # V9.24: one new value per video frame (no ticking)
+            count_s = min(0.55, (t1 - t0) * 0.35)
+            frames = 8
             for k in range(frames):
                 prog = (k + 1) / frames
                 eased = 1 - (1 - prog) ** 3  # easeOutCubic
@@ -260,10 +261,7 @@ def stat_card_events(text: str, kicker: str, t0: float, t1: float, look: dict,
                     f"\\t({int((e - s) * 1000) - exit_ms},{int((e - s) * 1000)},0.5,\\alpha&HFF&\\fscy40)"
                     if k == frames - 1 else ""
                 )
-                # V9.24 soft entry: fade + rise across the first 4 values (~130 ms) instead of a 1-frame pop
-                ent = ""
-                if k < 4:
-                    ent = f"\\alpha&H{int(255 * (1 - (k + 1) / 4)):02X}&\\fscy{85 + 5 * (k + 1)}"
+                ent = f"\\alpha&H{int(255 * (1 - (k + 1) / 3)):02X}&\\fscy{85 + 5 * (k + 1)}" if k < 3 else ""
                 ev.append(
                     f"Dialogue: 7,{_fmt(s)},{_fmt(e)},MG,,0,0,0,,{base}{ent}{tail}}}"
                     f"{m.group('pre')}{num_s}{{\\c{acc}}}{m.group('post')}"
@@ -306,7 +304,7 @@ def data_glyph_kind(text: str):
     return None
 
 
-def _ring_path(cx: float, cy: float, r_out: float, r_in: float, frac: float, n: int = 64) -> str:
+def _ring_path(cx: float, cy: float, r_out: float, r_in: float, frac: float, n: int = 20) -> str:
     """Closed annulus sector from 12 o'clock clockwise, as an ASS drawing (absolute coords)."""
     import math
     frac = max(0.0, min(1.0, frac))
@@ -367,7 +365,7 @@ def data_glyph_events(text: str, t0: float, t1: float, look: dict, res=(1080, 19
     ev.append(f"{head}\\c{paper}{trk_fade}}}{_ring_path(cx, rcy, r_out, r_in, 1.0)}{{\\p0}}")
     ev.append(f"{head}\\c{paper}{fade_in}{fade_out}}}"
               f"m {cx - 3} {rcy - r_out - 12} l {cx + 3} {rcy - r_out - 12} {cx + 3} {rcy - r_out - 2} {cx - 3} {rcy - r_out - 2}{{\\p0}}")
-    frames = max(12, min(24, int(round(count_s * 30))))
+    frames = 8
     for k in range(frames):
         prog = 1 - (1 - (k + 1) / frames) ** 3
         s_ = c0 + k * count_s / frames
@@ -440,7 +438,7 @@ def annotation_events(text: str, t0: float, t1: float, look: dict, res=(1080, 19
             f"b {r} {r * 0.55:.0f} {r * 0.55:.0f} {r} 0 {r} b {-r * 0.55:.0f} {r} {-r} {r * 0.55:.0f} {-r} 0")
     ev.append(
         f"Dialogue: 6,{_fmt(t0)},{_fmt(t1)},MG,,0,0,0,,"
-        f"{{\\an7\\pos({ax},{ay})\\p1\\bord5\\3c{acc}\\1a&HFF&\\shad0\\blur0.6"
+        f"{{\\an7\\pos({ax},{ay})\\p1\\bord5\\3c{acc}\\1a&HFF&\\shad0"
         f"\\clip({ax},{ay},{ax},{ay})\\t(0,260,0.4,\\clip({ax - r - 10},{ay - r - 10},{ax + r + 10},{ay + r + 10}))"
         f"\\t({dur - ex},{dur},\\alpha&HFF&)}}{ring}{{\\p0}}"
     )
@@ -472,13 +470,15 @@ def annotation_events(text: str, t0: float, t1: float, look: dict, res=(1080, 19
         align, side_lbl = 4, 1
     else:
         side_lbl = side
-    step = min(0.03, 0.35 / max(1, len(text)))
-    for i in range(1, len(text) + 1):
-        s = t0 + 0.5 + (i - 1) * step
-        e = (t0 + 0.5 + i * step) if i < len(text) else t1
-        fade = f"\\t({int((e - s) * 1000) - ex},{int((e - s) * 1000)},\\alpha&HFF&)" if i == len(text) else ""
+    n_lchunks = min(6, len(text))
+    step = min(0.05, 0.30 / max(1, n_lchunks))
+    for ci in range(n_lchunks):
+        end_ch = len(text) if ci == n_lchunks - 1 else int(round((ci + 1) * len(text) / n_lchunks))
+        s = t0 + 0.5 + ci * step
+        e = (t0 + 0.5 + (ci + 1) * step) if ci < n_lchunks - 1 else t1
+        fade = f"\\t({int((e - s) * 1000) - ex},{int((e - s) * 1000)},\\alpha&HFF&)" if ci == n_lchunks - 1 else ""
         ev.append(
             f"Dialogue: 7,{_fmt(s)},{_fmt(e)},MGK,,0,0,0,,"
-            f"{{\\an{align}\\pos({lx1 + side_lbl * 18},{ly1 - 4})\\fs64\\c{paper}\\3c{ink}\\bord3\\shad1{fade}}}{text[:i]}"
+            f"{{\\an{align}\\pos({lx1 + side_lbl * 18},{ly1 - 4})\\fs64\\c{paper}\\3c{ink}\\bord3\\shad1{fade}}}{text[:end_ch]}"
         )
     return ev

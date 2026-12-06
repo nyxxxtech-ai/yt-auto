@@ -569,21 +569,25 @@ def create_sfx_track_v6(seg_starts: list, seg_durations: list, total_duration: f
 # motivated edit events: the two whip-pan cuts, the reveal cut and kinetic stat cards.
 
 def _v7_biquad_bp(x, fc_arr, q, sr):
-    """Time-varying band-pass (RBJ cookbook), per-sample coefficients."""
-    y = np.zeros_like(x)
+    """Time-varying band-pass (RBJ cookbook), vectorized coefficient setup."""
+    w0 = (2.0 * np.pi / sr) * fc_arr
+    alpha = np.sin(w0) / (2.0 * q)
+    inv_a0 = 1.0 / (1.0 + alpha)
+    b0_arr = (alpha * inv_a0).tolist()
+    a1_arr = (-2.0 * np.cos(w0) * inv_a0).tolist()
+    a2_arr = ((1.0 - alpha) * inv_a0).tolist()
+    x_list = x.tolist()
+    n_len = len(x_list)
+    y_list = [0.0] * n_len
     x1 = x2 = y1 = y2 = 0.0
-    for n in range(len(x)):
-        w0 = 2 * np.pi * fc_arr[n] / sr
-        alpha = np.sin(w0) / (2 * q)
-        cw = np.cos(w0)
-        a0 = 1 + alpha
-        b0, b2 = alpha / a0, -alpha / a0
-        a1, a2 = -2 * cw / a0, (1 - alpha) / a0
-        yn = b0 * x[n] + b2 * x2 - a1 * y1 - a2 * y2
-        x2, x1 = x1, x[n]
+    for n in range(n_len):
+        xn = x_list[n]
+        b0 = b0_arr[n]
+        yn = b0 * (xn - x2) - a1_arr[n] * y1 - a2_arr[n] * y2
+        x2, x1 = x1, xn
         y2, y1 = y1, yn
-        y[n] = yn
-    return y
+        y_list[n] = yn
+    return np.asarray(y_list, dtype=np.float64)
 
 
 def _v7_whoosh(sr, rng, dur=None):

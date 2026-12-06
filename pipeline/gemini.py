@@ -541,7 +541,7 @@ def _post_with_rotation(
         url = url_template.format(key=key)
         slot = _shared_pool._keys.index(key) + 1
 
-        same_key_attempts = 2 if quick else 3
+        same_key_attempts = 1 if quick else 2
         for k_attempt in range(same_key_attempts):
             try:
                 resp = requests.post(
@@ -645,7 +645,7 @@ def _post_with_rotation(
 
             except requests.exceptions.RequestException as exc:
                 if k_attempt < same_key_attempts - 1:
-                    wait_s = (k_attempt + 1) * 2
+                    wait_s = 1.0 if quick else (k_attempt + 1) * 2
                     print(f"[GeminiClient] Network error on key slot {slot} (attempt {k_attempt+1}/{same_key_attempts}): {exc}. Waiting {wait_s}s...")
                     time.sleep(wait_s)
                     continue

@@ -104,7 +104,7 @@ Return ONLY a valid JSON list of 4 string queries."""
         clean_base = _sanitize_broll_query(base_query)
         if clean_base and clean_base not in queries:
             queries.append(clean_base)
-        queries.append(f"{topic} {clean_base}".strip())
+        queries.append(f"{_sanitize_broll_query(topic)} {clean_base}".strip())
         queries.append(f"documentary {clean_base}".strip())
 
     return [q for q in queries if q and len(q.split()) >= 1][:8]
@@ -154,22 +154,23 @@ def _apply_donor_frame_fallback(
     if search_pool:
         try:
             from pipeline.phase4_broll import (
-                _wikipedia_hd_image, _save_broll_source_meta, fetch_best_open_image_batch,
+                _wikipedia_hd_image, _save_broll_source_meta, fetch_best_open_image_batch, _sanitize_broll_query,
             )
             from pipeline.editorial_overlays import render_archival_print_lift
-            for q_try in search_pool[:3]:
+            for q_try in search_pool[:2]:
                 if frame_extracted:
                     break
-                print(f"  [Surgical Fallback] Batch web photo scan for '{q_try}'...")
-                if _wikipedia_hd_image(q_try, donor_frame, used_urls=used_urls, topic=topic, narration=seg_narr):
+                _sq_try = _sanitize_broll_query(q_try) or q_try
+                print(f"  [Surgical Fallback] Batch web photo scan for '{_sq_try}'...")
+                if _wikipedia_hd_image(_sq_try, donor_frame, used_urls=used_urls, topic=_sanitize_broll_query(topic), narration=seg_narr):
                     if os.path.exists(donor_frame) and os.path.getsize(donor_frame) > 10_000:
                         print(f"  [Surgical Fallback] Acquired verified Wikipedia archival image for segment {seg_idx}!")
-                        _save_broll_source_meta(seg_idx, "WIKIPEDIA // ARCHIVAL PHOTO", q_try)
+                        _save_broll_source_meta(seg_idx, "WIKIPEDIA // ARCHIVAL PHOTO", _sq_try)
                         frame_extracted = True
                         break
                 batch_win = fetch_best_open_image_batch(
-                    query=q_try, img_path=donor_frame, segment_index=seg_idx,
-                    narration=seg_narr, topic=topic, channel=channel,
+                    query=_sq_try, img_path=donor_frame, segment_index=seg_idx,
+                    narration=seg_narr, topic=_sanitize_broll_query(topic), channel=channel,
                     format_type="short" if w < h else "long", used_urls=used_urls, min_score=68,
                 )
                 if batch_win and os.path.exists(donor_frame) and os.path.getsize(donor_frame) > 10_000:
@@ -330,7 +331,7 @@ def replace_single_segment(
             try:
                 with open(meta_p, "r") as mf:
                     mobj = json.load(mf)
-                for u_k in ("source_url", "video_url"):
+                for u_k in ("url", "source_url", "video_url"):
                     if mobj.get(u_k):
                         used_urls.add(str(mobj[u_k]))
             except Exception:
@@ -371,7 +372,8 @@ def replace_single_segment(
 
         if web_cands:
             web_cands = _osrc.prescreen(
-                web_cands[:28], [narration[:180], surgical_queries[0], topic or surgical_queries[0]], keep=10
+                web_cands[:20], [narration[:180], surgical_queries[0], topic or surgical_queries[0]],
+                keep=8, release_after=True,
             )
         # Fetch multi-frame thumbnails/collages and rank in one batch via Gemini Vision
         thumbs, scored_cands = [], []
@@ -393,7 +395,8 @@ def replace_single_segment(
 
         if scored_cands:
             best_idx, match_ok, cand_scores = vision_rank_broll_detailed(
-                thumbs, narration, surgical_queries[0], topic=topic
+                thumbs, narration, surgical_queries[0], topic=topic,
+                titles=[str(c.get("title") or "") for c in scored_cands],
             )
             order = sorted(
                 range(len(scored_cands)),
@@ -458,6 +461,7 @@ def replace_single_segment(
         prev_repair_env = os.environ.get("BROLL_REPAIR_MODE")
         prev_issue_env = os.environ.get(f"BROLL_ISSUE_{seg_idx}")
         os.environ["BROLL_REPAIR_MODE"] = "1"
+        os.environ["SKIP_DUP_WEB_SCAN"] = "1"
         if issue:
             os.environ[f"BROLL_ISSUE_{seg_idx}"] = issue
         try:
@@ -480,6 +484,7 @@ def replace_single_segment(
         except Exception as _f_err:
             print(f"  [Surgical Phase4 Repair Note] Seg {seg_idx + 1}: {_f_err}")
         finally:
+            os.environ.pop("SKIP_DUP_WEB_SCAN", None)
             if prev_repair_env is None:
                 os.environ.pop("BROLL_REPAIR_MODE", None)
             else:

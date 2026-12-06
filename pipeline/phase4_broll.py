@@ -61,6 +61,7 @@ BANNED_IMAGE_PATTERNS = [
     "consent", "gdpr", "settings_cookie", "cookie_notice", "settings_dialog",
     "3d-balls", "unit-cell", "unit_cell", "ball-and-stick", "chemical_structure",
     "molecular_model", "crystal_structure", "lewis_structure", "dispersive",
+    "sex_toy", "sex toy", "vibrator", "dildo", "erotic", "nsfw", "fetish", "nude",
 ]
 
 def _validate_and_normalize_image(img_path: str) -> bool:
@@ -89,8 +90,11 @@ def _validate_and_normalize_image(img_path: str) -> bool:
                 scale = 2560 / max(w, h)
                 im = im.resize((int(w * scale), int(h * scale)), Image.Resampling.LANCZOS)
 
-            # 1. Pitch-black, transparent-turned-black CAD void, or flat solid blank screen rejection
-            gray = np.array(im.convert("L"))
+            # 1-3. Fast uint8 luminance + compact 720px OCR checks (cuts 160 MB RAM arrays & 12x OCR CPU)
+            ocr_im = im.copy()
+            if max(ocr_im.size) > 720:
+                ocr_im.thumbnail((720, 720), Image.Resampling.BILINEAR)
+            gray = np.asarray(ocr_im.convert("L"), dtype=np.uint8)
             ch, cw = gray.shape
             center_crop = gray[int(ch*0.25):int(ch*0.75), int(cw*0.15):int(cw*0.85)]
             black_void_ratio = float(np.mean(gray < 10))
@@ -98,16 +102,20 @@ def _validate_and_normalize_image(img_path: str) -> bool:
                 print(f"[B-roll] Image rejected as blank/CAD-void frame (mean={float(np.mean(center_crop)):.1f}, std={float(np.std(center_crop)):.1f}, black_void={black_void_ratio:.1%}).")
                 return False
 
-            # 2. Scientific diagram, cladogram, circuit schematic, chart, and slide rejection
-            arr = np.array(im)
-            r, g, b = arr[:, :, 0].astype(int), arr[:, :, 1].astype(int), arr[:, :, 2].astype(int)
-            is_paper = (r > 170) & (g > 170) & (b > 170) & (np.maximum(np.maximum(r, g), b) - np.minimum(np.minimum(r, g), b) < 20)
-            paper_ratio = float(np.mean(is_paper))
+            arr = np.asarray(ocr_im, dtype=np.uint8)
+            mx = np.max(arr, axis=2)
+            mn = np.min(arr, axis=2)
+            paper_ratio = float(np.mean((mn > 170) & ((mx - mn) < 20)))
+            _ocr_txt = None
+            def _get_ocr():
+                nonlocal _ocr_txt
+                if _ocr_txt is None:
+                    import pytesseract
+                    _ocr_txt = pytesseract.image_to_string(ocr_im, config="--oem 1 --psm 6", timeout=3).lower()
+                return _ocr_txt
             if paper_ratio > 0.35:
                 try:
-                    import pytesseract
-                    txt = pytesseract.image_to_string(im).lower()
-                    words = re.findall(r'\b[a-z]{3,}\b', txt)
+                    words = re.findall(r'\b[a-z]{3,}\b', _get_ocr())
                     if len(words) >= 3 or paper_ratio > 0.65:
                         print(f"[B-roll] Image rejected as scientific diagram/paper slide (paper_ratio={paper_ratio:.1%}, words={len(words)}).")
                         return False
@@ -116,12 +124,8 @@ def _validate_and_normalize_image(img_path: str) -> bool:
                         print(f"[B-roll] Image rejected as scientific diagram/white plate (paper_ratio={paper_ratio:.1%}).")
                         return False
 
-            # 3. UI, browser dialog, cookie consent popup, and software window rejection
             try:
-                import pytesseract
-                h_im, w_im = im.size[1], im.size[0]
-                dialog_crop = im.crop((int(w_im*0.05), int(h_im*0.15), int(w_im*0.95), int(h_im*0.85)))
-                dialog_txt = pytesseract.image_to_string(dialog_crop).lower()
+                dialog_txt = _get_ocr()
                 ui_tokens = {"cookie", "cookies", "settings", "privacy", "consent", "gdpr", "accept", "decline", "terms", "browser", "dialog", "wikipedia.org", "en.m.wikipedia", "confirm", "preferences", "opt-out", "sign in", "login", "password", "username", "account", "click here", "webpage", "website", "http", "https", "url", "www."}
                 found_ui = [tok for tok in ui_tokens if re.search(r'\b' + re.escape(tok) + r'\b', dialog_txt)]
                 if len(found_ui) >= 2 or any(k in dialog_txt for k in ["cookie notice", "settings cookie", "en.m.wikipedia", "wikipedia.org wants to", "accept all cookies"]):
@@ -169,10 +173,15 @@ def _wikipedia_hd_image(query: str, img_path: str, used_urls: set[str] | None = 
         STOPLIST = {
             "footage", "real", "authentic", "documentary", "megaproject", "construction", "colossal", "machinery",
             "what", "inside", "secret", "incredible", "shocking", "4k", "1080p", "hd", "video", "broll", "clip",
-            "the", "and", "for", "with", "this", "that", "from", "into", "over", "under", "about", "scene", "view"
+            "the", "and", "for", "with", "this", "that", "from", "into", "over", "under", "about", "scene", "view",
+            "why", "how", "when", "where", "does", "did", "can", "could", "would", "should", "you", "your",
+            "making", "makes", "make", "hitting", "hit", "putting", "puts", "creating", "create", "turned", "turns",
+            "toy", "test", "way", "using", "instant", "instantly", "sudden", "suddenly", "like",
         }
-        query_words = [w.lower() for w in re.sub(r'[^a-zA-Z0-9\s]', '', query).split() if len(w) > 2 and w.lower() not in STOPLIST]
-        topic_words = [w.lower() for w in re.sub(r'[^a-zA-Z0-9\s]', '', topic).split() if len(w) > 2 and w.lower() not in STOPLIST] if topic else []
+        _clean_q_s = _sanitize_broll_query(query)
+        _clean_t_s = _sanitize_broll_query(topic) if topic else ""
+        query_words = [w.lower() for w in re.sub(r'[^a-zA-Z0-9\s]', '', _clean_q_s).split() if len(w) > 2 and w.lower() not in STOPLIST]
+        topic_words = [w.lower() for w in re.sub(r'[^a-zA-Z0-9\s]', '', _clean_t_s).split() if len(w) > 2 and w.lower() not in STOPLIST] if _clean_t_s else []
         anchor_words = set(query_words + topic_words)
         if not anchor_words:
             return False
@@ -509,6 +518,8 @@ def _pexels_candidates(query: str, orientation: str, n: int = 8) -> list[dict]:
                     elif isinstance(t, str):
                         tags_list.append(t)
 
+                _user_obj = video.get("user") or {}
+                _uploader = str(_user_obj.get("name") or "").strip() if isinstance(_user_obj, dict) else ""
                 candidates.append({
                     "video_url": chosen_vf["link"],
                     "width": chosen_vf.get("width"),
@@ -520,6 +531,8 @@ def _pexels_candidates(query: str, orientation: str, n: int = 8) -> list[dict]:
                     "page_url": v_page_url,
                     "title": slug_clean,
                     "tags": tags_list,
+                    "author": _uploader,
+                    "uploader_name": _uploader or "Pexels",
                     "source": "Pexels"
                 })
         return candidates
@@ -3045,10 +3058,11 @@ def _deep_inspect_video_frames(
         except Exception:
             pass
 
-        # 3. Lightweight OCR text & slide check on up to 2 representative frames
-        for ocr_idx, tf_path in enumerate(temp_frames[:2]):
-            if _has_baked_text_ocr(tf_path):
-                return False, f"Baked text / presentation slide detected in frame {ocr_idx}"
+        # 3. Skip redundant Tesseract OCR on already-trusted stock sources
+        if not trusted:
+            for ocr_idx, tf_path in enumerate(temp_frames[:2]):
+                if _has_baked_text_ocr(tf_path):
+                    return False, f"Baked text / presentation slide detected in frame {ocr_idx}"
 
         # 4. Gemini Flash Vision check on extracted frames
         if (narration or query) and len(frame_bytes_list) >= 2:
@@ -3290,7 +3304,7 @@ def fetch_best_open_image_batch(
     orientation = "portrait" if format_type == "short" else "landscape"
     ex_urls = set(used_urls or ()) | set(_REJECTED_WIKI_IMAGE_URLS)
     cands = _osrc.search_open_images(
-        query=query, subject=topic, niche=channel, n_per=4, exclude_urls=ex_urls, orientation=orientation
+        query=query, subject=_sanitize_broll_query(topic), niche=channel, n_per=4, exclude_urls=ex_urls, orientation=orientation
     )
     if not cands:
         return None
@@ -3340,8 +3354,11 @@ def fetch_best_open_image_batch(
             except Exception:
                 pass
 
+    if format_type == "short":
+        from pipeline.vision_match import _center_9_16
+        thumbs = [_center_9_16(tb) for tb in thumbs]
     best_idx, match_found, scores = vision_rank_broll_detailed(
-        thumbs, narration or query, query, topic=topic
+        thumbs, narration or query, query, topic=topic, titles=[str(c.get("title") or "") for c in valid_cands]
     )
     scored = []
     for i, c in enumerate(valid_cands):
@@ -3405,12 +3422,12 @@ def _fetch_broll_core(query: str, format_type: str, segment_index: int, duration
     out_path    = f"output/broll_{segment_index}.mp4"
     img_path    = f"output/broll_{segment_index}.jpg"
     w, h        = (1080, 1920) if format_type == "short" else (1920, 1080)
-    budget_default = "180" if format_type == "short" else "300"
+    budget_default = "100" if format_type == "short" else "240"
     budget_seconds = int(os.environ.get("BROLL_SEGMENT_BUDGET_SECONDS", budget_default))
     if os.environ.get("FAST_BROLL_FALLBACK") == "1":
         budget_seconds = min(budget_seconds, 45)
     deadline = time.monotonic() + budget_seconds
-    _cap_s = max(budget_seconds * 2, 240) if format_type == "short" else max(budget_seconds * 2, 420)
+    _cap_s = max(budget_seconds * 1.4, 130) if format_type == "short" else max(budget_seconds * 1.6, 300)
     if os.environ.get("FAST_BROLL_FALLBACK") == "1":
         _cap_s = min(_cap_s, 120)
     seg_hard_deadline = time.monotonic() + _cap_s
@@ -3525,7 +3542,7 @@ def _fetch_broll_core(query: str, format_type: str, segment_index: int, duration
 
     candidates = []
 
-    if os.environ.get("BROLL_REPAIR_MODE") == "1" and not budget_exceeded():
+    if os.environ.get("BROLL_REPAIR_MODE") == "1" and os.environ.get("SKIP_DUP_WEB_SCAN") != "1" and not budget_exceeded():
         try:
             from pipeline import open_sources as _osrc
             _issue_hint = os.environ.get(f"BROLL_ISSUE_{segment_index}", "")
@@ -3560,29 +3577,29 @@ def _fetch_broll_core(query: str, format_type: str, segment_index: int, duration
         except Exception as _dwe:
             print(f"[B-roll] Diverse web scan note: {_dwe}")
 
-    # ── Phase 4.1: High-Precision Semantic Entity & Multi-Platform Harvester ──
-    try:
-        from pipeline.video_harvester_engine import get_video_harvester
-        harvester = get_video_harvester()
-        profile, harvested = harvester.harvest_for_sentence(narration or query, niche=channel, max_candidates=8, topic=topic)
-        if harvested:
-            print(f"[B-roll] Segment {segment_index}: Entity Harvester identified anchor '{profile.anchor_entity}' ({profile.entity_category}) with {len(harvested)} verified authentic candidates.")
-            for hc in harvested:
-                cand_dict = {
-                    "source": hc.platform.capitalize(),
-                    "video_url": hc.stream_url or hc.url,
-                    "thumb_url": hc.thumbnail_url or (f"https://img.youtube.com/vi/{hc.id}/hqdefault.jpg" if "youtube" in hc.platform.lower() else ""),
-                    "title": hc.title,
-                    "description": hc.description,
-                    "duration": hc.duration,
-                    "uploader_name": hc.channel_name,
-                    "uploader_handle": hc.channel_name if str(hc.channel_name).startswith(("@", "u/")) else f"@{hc.channel_name}",
-                    "channel_url": hc.url,
-                    "_score": float(hc.score + 50.0)
-                }
-                candidates.append(cand_dict)
-    except Exception as e_harv:
-        print(f"[B-roll] Entity Harvester note: {e_harv}")
+    if os.environ.get("ENABLE_ENTITY_HARVESTER") == "1" and not budget_exceeded():
+        try:
+            from pipeline.video_harvester_engine import get_video_harvester
+            harvester = get_video_harvester()
+            profile, harvested = harvester.harvest_for_sentence(narration or query, niche=channel, max_candidates=6, topic=topic)
+            if harvested:
+                print(f"[B-roll] Segment {segment_index}: Entity Harvester identified anchor '{profile.anchor_entity}' ({profile.entity_category}) with {len(harvested)} verified authentic candidates.")
+                for hc in harvested:
+                    cand_dict = {
+                        "source": hc.platform.capitalize(),
+                        "video_url": hc.stream_url or hc.url,
+                        "thumb_url": hc.thumbnail_url or (f"https://img.youtube.com/vi/{hc.id}/hqdefault.jpg" if "youtube" in hc.platform.lower() else ""),
+                        "title": hc.title,
+                        "description": hc.description,
+                        "duration": hc.duration,
+                        "uploader_name": hc.channel_name,
+                        "uploader_handle": hc.channel_name if str(hc.channel_name).startswith(("@", "u/")) else f"@{hc.channel_name}",
+                        "channel_url": hc.url,
+                        "_score": float(hc.score + 50.0)
+                    }
+                    candidates.append(cand_dict)
+        except Exception as e_harv:
+            print(f"[B-roll] Entity Harvester note: {e_harv}")
 
     # Deduplicate final query list (case-insensitive while preserving order)
     seen_q = set()
@@ -3728,6 +3745,9 @@ def _fetch_broll_core(query: str, format_type: str, segment_index: int, duration
         for c in candidates:
             vurl = c.get("video_url", "")
             fp = _candidate_fingerprint(c)
+            _auth = str(c.get("uploader_name") or c.get("author") or "").strip().lower()
+            if _auth and f"author:{_auth}" in used_urls:
+                continue
             if vurl in used_urls or fp in used_urls or fp in _ledger:
                 continue
             filtered_cands.append(c)
@@ -3900,8 +3920,12 @@ def _fetch_broll_core(query: str, format_type: str, segment_index: int, duration
 
         if valid_candidates:
             print(f"[B-roll] Segment {segment_index}: Ranking {len(valid_candidates)} candidates from: {', '.join(set(c.get('source', 'Unknown') for c in valid_candidates))}…")
-            from pipeline.vision_match import vision_rank_broll_detailed
-            best_idx, match_found, cand_scores = vision_rank_broll_detailed(thumbs, narration, query, topic=topic)
+            from pipeline.vision_match import vision_rank_broll_detailed, _center_9_16
+            if format_type == "short":
+                thumbs = [_center_9_16(tb) for tb in thumbs]
+            best_idx, match_found, cand_scores = vision_rank_broll_detailed(
+                thumbs, narration, query, topic=topic, titles=[str(c.get("title") or "") for c in valid_candidates]
+            )
             max_cand_score = max(cand_scores) if cand_scores else 0
             stock_all_rejected = (match_found is False and max_cand_score < 45)
 
@@ -4638,7 +4662,9 @@ def _fetch_broll_core(query: str, format_type: str, segment_index: int, duration
     if alt_queries:
         all_fallback_queries.extend([_sanitize_broll_query(aq) for aq in alt_queries])
     if topic:
-        all_fallback_queries.append(topic)
+        _san_t = _sanitize_broll_query(topic)[:80]
+        if _san_t:
+            all_fallback_queries.append(_san_t)
     seen_fq = set()
     for fq in all_fallback_queries:
         if not fq or fq.lower() in seen_fq or time.monotonic() > fast_img_deadline:

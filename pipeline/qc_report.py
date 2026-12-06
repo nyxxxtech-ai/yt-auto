@@ -22,26 +22,32 @@ def _probe(path: str) -> dict:
         return {}
 
 
-def _loudness(path: str) -> tuple[float | None, float | None]:
+def _loudness_and_black(path: str, dur: float) -> tuple[float | None, float | None, float]:
+    """Single-pass fused blackdetect + ebur128 measurement (-threads 2)."""
     try:
-        r = subprocess.run(["ffmpeg", "-hide_banner", "-nostats", "-i", path, "-af", "ebur128=peak=true", "-f", "null", "-"],
-                           capture_output=True, text=True, timeout=240)
-        tail = r.stderr[r.stderr.rfind("Summary:"):]
+        r = subprocess.run(
+            ["ffmpeg", "-hide_banner", "-nostats", "-threads", "2", "-i", path,
+             "-vf", "blackdetect=d=0.3:pix_th=0.08", "-af", "ebur128=peak=true", "-f", "null", "-"],
+            capture_output=True, text=True, timeout=240,
+        )
+        err = r.stderr or ""
+        tail = err[err.rfind("Summary:"):]
         i = re.search(r"I:\s+(-?[\d.]+) LUFS", tail)
         p = re.search(r"Peak:\s+(-?[\d.]+) dBFS", tail)
-        return (float(i.group(1)) if i else None, float(p.group(1)) if p else None)
+        tot = sum(float(x) for x in re.findall(r"black_duration:([\d.]+)", err))
+        return (float(i.group(1)) if i else None, float(p.group(1)) if p else None, tot / max(dur, 0.1))
     except Exception:
-        return None, None
+        return None, None, 0.0
+
+
+def _loudness(path: str) -> tuple[float | None, float | None]:
+    l, p, _ = _loudness_and_black(path, 1.0)
+    return l, p
 
 
 def _black_frac(path: str, dur: float) -> float:
-    try:
-        r = subprocess.run(["ffmpeg", "-hide_banner", "-nostats", "-i", path, "-vf", "blackdetect=d=0.3:pix_th=0.08",
-                            "-an", "-f", "null", "-"], capture_output=True, text=True, timeout=300)
-        tot = sum(float(x) for x in re.findall(r"black_duration:([\d.]+)", r.stderr))
-        return tot / max(dur, 0.1)
-    except Exception:
-        return 0.0
+    _, _, bf = _loudness_and_black(path, dur)
+    return bf
 
 
 def run(final_video: str, script: dict, thumbnail: str | None, fmt: str = "short") -> dict:
@@ -61,12 +67,11 @@ def run(final_video: str, script: dict, thumbnail: str | None, fmt: str = "short
             hard.append(f"resolution {w}x{h} != 1080x1920")
     if fmt == "short" and not (12 <= dur <= 60):
         hard.append(f"duration {dur:.1f}s outside 12-60 s")
-    bf = _black_frac(final_video, dur)
+    lufs, peak, bf = _loudness_and_black(final_video, dur)
     m["black_frac"] = round(bf, 3)
     if bf > 0.05:
         hard.append(f"{bf:.0%} black frames")
     # 2. sound
-    lufs, peak = _loudness(final_video)
     m["lufs"], m["peak_dbfs"] = lufs, peak
     if lufs is None:
         soft.append("loudness unmeasured")

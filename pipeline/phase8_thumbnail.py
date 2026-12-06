@@ -321,16 +321,18 @@ def generate_thumbnail(final_video_path: str, thumbnail_text: str, topic_prompt:
         base = ImageEnhance.Contrast(base).enhance(1.16)
         base = ImageEnhance.Color(base).enhance(1.18).convert("RGBA")
 
-        # Keep upper hero imagery luminous; feather bottom contrast only behind display title
-        grad = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-        gd = ImageDraw.Draw(grad)
-        for y in range(H):
-            t = y / float(H)
-            if vertical:
-                alpha = int(min(150, 150 * max(0.0, (0.42 - t) / 0.42)))
-            else:
-                alpha = int(min(168, 22 + (146 * max(0.0, (t - 0.30) / 0.70))))
-            gd.line([(0, y), (W, y)], fill=(5, 8, 16, alpha))
+        # Keep upper hero imagery luminous; feather contrast via vectorized NumPy ramp (<2ms vs 1920 draw.line calls)
+        t_col = np.linspace(0.0, 1.0, H, dtype=np.float32)
+        if vertical:
+            a_col = np.clip(150.0 * np.maximum(0.0, (0.42 - t_col) / 0.42), 0.0, 150.0).astype(np.uint8)
+        else:
+            a_col = np.clip(22.0 + 146.0 * np.maximum(0.0, (t_col - 0.30) / 0.70), 0.0, 168.0).astype(np.uint8)
+        grad_arr = np.zeros((H, W, 4), dtype=np.uint8)
+        grad_arr[..., 0] = 5
+        grad_arr[..., 1] = 8
+        grad_arr[..., 2] = 16
+        grad_arr[..., 3] = a_col[:, None]
+        grad = Image.fromarray(grad_arr, "RGBA")
         comp = Image.alpha_composite(base, grad)
 
         font_path = _resolve_font_path([profile.get("thumb_font", "Bebas Neue"), "Montserrat Black", "Rajdhani", "DejaVuSans-Bold"])

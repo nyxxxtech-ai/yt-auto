@@ -213,8 +213,8 @@ def main():
                 print(f"[Ledger] check skipped: {_le}")
             _fp = None
             _scout_t0 = time.time()
-            _scout_budget_s = float(os.environ.get("FOOTAGE_SCOUT_BUDGET_S", "1800"))
-            for _att in range(int(os.environ.get("FOOTAGE_TOPIC_TRIES", "4"))):
+            _scout_budget_s = float(os.environ.get("FOOTAGE_SCOUT_BUDGET_S", "420"))
+            for _att in range(int(os.environ.get("FOOTAGE_TOPIC_TRIES", "3"))):
                 if _att > 0 and time.time() - _scout_t0 > _scout_budget_s:
                     print(f"[Footage] Scout time budget ({int(_scout_budget_s)}s) reached; stopping topic search early.")
                     break
@@ -379,6 +379,14 @@ def main():
             )
             with urls_lock:
                 used_urls.update(snapshot_used)
+                try:
+                    _cf = f"output/broll_{idx}_credit.json"
+                    if os.path.exists(_cf):
+                        _auth = str(json.load(open(_cf)).get("uploader_name") or "").strip().lower()
+                        if _auth and _auth not in ("", "pexels", "pixabay", "coverr", "nasa", "youtube"):
+                            used_urls.add(f"author:{_auth}")
+                except Exception:
+                    pass
             return idx, bpath
 
         if args.format == "short":
@@ -464,9 +472,9 @@ def main():
         # ── V11 Pre-Render Visual & Duplicate Gate (BEFORE expensive Phase 5/6/7 FFmpeg assembly) ──
         if os.environ.get("PRE_RENDER_CLIP_GATE", "1") == "1" and broll_files:
             from pipeline import surgical_repair as _sr
-            _pre_passes = int(os.environ.get("PRE_RENDER_SWAP_PASSES", "2"))
+            _pre_passes = int(os.environ.get("PRE_RENDER_SWAP_PASSES", "1"))
             _check_idx = None
-            _pre_budget = float(os.environ.get("PRE_RENDER_GATE_BUDGET_S", "360"))
+            _pre_budget = float(os.environ.get("PRE_RENDER_GATE_BUDGET_S", "210"))
             _t_pre = time.time()
             for _pp_i in range(1, _pre_passes + 2):
                 if _pp_i > _pre_passes and not _check_idx:
@@ -495,13 +503,13 @@ def main():
                         _sp_p = f"output/broll_{_fi}_source.json"
                         if os.path.exists(_sp_p):
                             _so = json.load(open(_sp_p, "r"))
-                            _su = str(_so.get("source_url") or "")
+                            _su = str(_so.get("url") or _so.get("source_url") or "")
                             if _su:
                                 used_urls.add(_su)
                             if "youtube.com" in _su and any(k in _iss_txt for k in ("slop", "backyard", "domestic", "anachron", "cgi", "cartoon", "blur")):
                                 _bad_slop_ids.append(_su.split("v=")[-1].split("&")[0])
                     if _bad_slop_ids:
-                        _ym_pre.ban_sources(_bad_slop_ids, f"Pre-render gate slop/mismatch: {_iss_txt[:120]}")
+                        _ym_pre.ban_sources(_bad_slop_ids)
                 except Exception:
                     pass
                 _swapped = _sr.repair_segments_batch(
@@ -517,13 +525,12 @@ def main():
                 _check_idx = list(_swapped)
 
         try:
-            from pipeline import clip_rank as _cr
+            from pipeline import clip_rank as _cr, word_align as _wa, phase7_assemble as _p7, yt_moments as _ym_rel, precision_broll as _pb_rel
             _cr.release()  # V7.3: free local CLIP (~250 MB) before captions/music/render
-        except Exception:
-            pass
-        try:
-            from pipeline import word_align as _wa
             _wa.release()
+            _p7._SM_CACHE.clear(); _p7._MOTION_CACHE.clear()
+            _ym_rel._SCENE_CACHE.clear(); _ym_rel._BARS.clear()
+            _pb_rel._SEARCH_CACHE.clear(); _pb_rel._RESERVE.clear()
             import gc as _gc, ctypes as _ctypes
             _gc.collect()
             _ctypes.CDLL("libc.so.6").malloc_trim(0)
@@ -955,12 +962,13 @@ def main():
                 else:
                     print(f"[Phase 7b] Direct copy concat fallback; re-encoding transition...")
                     cmd_reencode = [
-                        "ffmpeg", "-y",
+                        "ffmpeg", "-y", "-threads", "2",
                         "-i", final_video,
                         "-i", bumper_path,
                         "-filter_complex", "[0:v:0][0:a:0][1:v:0][1:a:0]concat=n=2:v=1:a=1[v][a]",
                         "-map", "[v]", "-map", "[a]",
-                        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k",
+                        "-c:v", "libx264", "-preset", "superfast", "-crf", "19", "-threads", "2", "-pix_fmt", "yuv420p",
+                        "-c:a", "aac", "-b:a", "192k",
                         final_with_ad
                     ]
                     res2 = subprocess.run(cmd_reencode, capture_output=True)

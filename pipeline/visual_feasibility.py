@@ -19,7 +19,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import requests
 
-
+_HTTP = requests.Session()
 _STOP = {"the", "and", "with", "from", "close", "closeup", "shot", "view", "footage", "video", "real", "of", "in", "on", "a", "an"}
 
 
@@ -42,7 +42,7 @@ def _pexels_hits(q: str, words: list[str]) -> int:
     if not key:
         return 0
     try:
-        r = requests.get(
+        r = _HTTP.get(
             "https://api.pexels.com/videos/search",
             params={"query": q, "per_page": 8},
             headers={"Authorization": key}, timeout=12,
@@ -59,7 +59,7 @@ def _pixabay_hits(q: str, words: list[str]) -> int:
     if not key:
         return 0
     try:
-        r = requests.get(
+        r = _HTTP.get(
             "https://pixabay.com/api/videos/",
             params={"key": key, "q": q[:100], "per_page": 8, "safesearch": "true"}, timeout=12,
         )
@@ -72,8 +72,8 @@ def _pixabay_hits(q: str, words: list[str]) -> int:
 def _nasa_hits(q: str, words: list[str]) -> int:
     """NASA Image & Video Library: public-domain launch/ISS/solar footage, no API key."""
     try:
-        r = requests.get("https://images-api.nasa.gov/search",
-                         params={"q": q, "media_type": "video", "page_size": 10}, timeout=12)
+        r = _HTTP.get("https://images-api.nasa.gov/search",
+                      params={"q": q, "media_type": "video", "page_size": 10}, timeout=12)
         items = r.json().get("collection", {}).get("items", []) if r.status_code == 200 else []
         n = 0
         for it in items[:10]:
@@ -92,7 +92,7 @@ def _commons_hits(q: str, words: list[str]) -> int:
     except Exception:
         _OSRC_UA = "yt-auto-bot/2.0 (https://github.com/nyxxxtech-ai/yt-auto)"
     try:
-        r = requests.get(
+        r = _HTTP.get(
             "https://commons.wikimedia.org/w/api.php",
             params={"action": "query", "format": "json", "list": "search", "srnamespace": 6,
                     "srsearch": f"filetype:video {q}", "srlimit": 6},
@@ -132,15 +132,20 @@ def score_topic(item: dict) -> tuple[float, list[str]]:
 
 
 def rank_candidates(candidates: list[dict], min_score: float = 0.75) -> list[dict]:
-    """Annotate each candidate with feasibility and return best-first. Never raises."""
+    """Annotate each candidate with feasibility in parallel and return best-first. Never raises."""
     if os.environ.get("VISUAL_FEASIBILITY", "1") != "1":
         return candidates
     scored = []
-    for idx, c in enumerate(candidates):
+    def _eval(idx_c):
+        idx, c = idx_c
         try:
             s, verified = score_topic(c)
         except Exception:
             s, verified = 0.0, []
+        return idx, c, s, verified
+    with ThreadPoolExecutor(max_workers=4) as ex:
+        res = list(ex.map(_eval, list(enumerate(candidates))))
+    for idx, c, s, verified in res:
         c["visual_score"] = round(s, 2)
         c["verified_shots"] = verified
         try:
@@ -161,9 +166,7 @@ def rank_candidates(candidates: list[dict], min_score: float = 0.75) -> list[dic
 
 
 def _census_rerank(ranked: list[dict]) -> list[dict]:
-    """V8.7 resources before the house: re-rank the top finalists by the footage the storyboard will ACTUALLY use
-    (open-licence + YouTube-CC census, local CLIP previews, zero Gemini). Stock title counts alone picked topics
-    whose real footage was 2 usable shots (plasma globe) or a different event (molten copper -> pepper)."""
+    """V12 pooled census: keep MobileCLIP warm across finalists and carry prefetch results to footage_first."""
     if os.environ.get("TOPIC_CENSUS", "1") != "1" or len(ranked) < 2:
         return ranked
     try:
@@ -172,32 +175,44 @@ def _census_rerank(ranked: list[dict]) -> list[dict]:
     except Exception as e:
         print(f"[Census] unavailable ({e})")
         return ranked
-    n = int(os.environ.get("TOPIC_CENSUS_N", "5"))
+    n = int(os.environ.get("TOPIC_CENSUS_N", "3"))
     rescored = []
     pool = list(ranked[:n])
-    for c in pool:
-        subj = str(c.get("subject") or "").strip()
-        if not subj:
-            continue
+    try:
+        for c in pool:
+            subj = str(c.get("subject") or "").strip()
+            if not subj:
+                continue
+            try:
+                r = footage_census(
+                    subj, list(c.get("shot_list") or []),
+                    niche=os.environ.get("CHANNEL_NICHE") or CHANNEL_NICHE,
+                    release_after=False,
+                )
+            except Exception as e:
+                print(f"[Census] '{subj}' failed: {e}")
+                continue
+            k = max(1, len(c.get("shot_list") or []) or 4)
+            cs = 0.5 * min(1.0, r["clips"] / 10) + 0.3 * r["shots_covered"] / k + 0.2 * min(1.0, r["yt_cc"] / 4)
+            c["census"] = {"ok": r["ok"], "clips": r["clips"], "shots": r["shots_covered"], "yt_cc": r["yt_cc"],
+                           "score": round(cs, 2)}
+            if r.get("_prefetch"):
+                c["_prefetch"] = r["_prefetch"]
+            try:
+                appeal = max(0.0, min(10.0, float(c.get("appeal", 5)))) / 10.0
+            except Exception:
+                appeal = 0.5
+            score = (0.35 * appeal + 0.5 * cs + 0.15 * float(c.get("visual_score", 0))) * (1.0 if r["ok"] else 0.5)
+            c["topic_rank_score"] = round(score, 3)
+            rescored.append(c)
+            if c is pool[-1] and len(pool) < len(ranked) and not any(x["census"]["ok"] for x in rescored):
+                pool.extend(ranked[len(pool):min(len(ranked), len(pool) + 2)])
+    finally:
         try:
-            r = footage_census(subj, list(c.get("shot_list") or []), niche=os.environ.get("CHANNEL_NICHE") or CHANNEL_NICHE)
-        except Exception as e:
-            print(f"[Census] '{subj}' failed: {e}")
-            continue
-        k = max(1, len(c.get("shot_list") or []) or 4)
-        cs = 0.5 * min(1.0, r["clips"] / 10) + 0.3 * r["shots_covered"] / k + 0.2 * min(1.0, r["yt_cc"] / 4)
-        c["census"] = {"ok": r["ok"], "clips": r["clips"], "shots": r["shots_covered"], "yt_cc": r["yt_cc"],
-                       "score": round(cs, 2)}
-        try:
-            appeal = max(0.0, min(10.0, float(c.get("appeal", 5)))) / 10.0
+            from pipeline import clip_rank
+            clip_rank.release()
         except Exception:
-            appeal = 0.5
-        score = (0.35 * appeal + 0.5 * cs + 0.15 * float(c.get("visual_score", 0))) * (1.0 if r["ok"] else 0.5)
-        c["topic_rank_score"] = round(score, 3)
-        rescored.append(c)
-        # V8.9: first n all THIN -> census the remaining finalists too before giving up on this batch
-        if c is pool[-1] and len(pool) < len(ranked) and not any(x["census"]["ok"] for x in rescored):
-            pool.extend(ranked[len(pool):len(pool) + n])
+            pass
     if not rescored:
         return ranked
     rescored.sort(key=lambda c: c["topic_rank_score"], reverse=True)

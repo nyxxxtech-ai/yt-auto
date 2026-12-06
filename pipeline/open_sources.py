@@ -40,7 +40,7 @@ MAX_BYTES = int(os.environ.get("OPEN_MEDIA_MAX_BYTES", "160000000"))
 MAX_SECS = int(os.environ.get("OPEN_MEDIA_MAX_SECS", "180"))
 _S = requests.Session()
 _S.headers["User-Agent"] = UA
-_TERMS_CACHE = "output/wd_terms.json"
+_TERMS_CACHE = os.path.join(os.environ.get("BROLL_CACHE_DIR", "cache_broll"), "wd_terms.json")
 
 # titles / descriptions / categories that mean "not filmed for real"
 CGI = re.compile(r"\b(animat\w*|cgi|3d|render\w*|simulat\w*|visuali[sz]ation|artist'?s? (concept|impression)|"
@@ -253,9 +253,10 @@ def subject_terms(subject: str, langs: str = "en|de|fr|es|ja|zh", _retry: str = 
         for b in ((js or {}).get("results") or {}).get("bindings", []):
             out["instances"].append({"label": b["xLabel"]["value"], "commons_cat": (b.get("cat") or {}).get("value", "")})
     try:
-        os.makedirs("output", exist_ok=True)
+        os.makedirs(os.path.dirname(_TERMS_CACHE) or ".", exist_ok=True)
         cache[key] = out
-        json.dump(cache, open(_TERMS_CACHE + ".tmp", "w"))
+        with open(_TERMS_CACHE + ".tmp", "w") as _tcf:
+            json.dump(cache, _tcf)
         os.replace(_TERMS_CACHE + ".tmp", _TERMS_CACHE)
     except Exception:
         pass
@@ -591,6 +592,9 @@ _STOCK_FLUFF = {
     "4k", "1080p", "720p", "hd", "uhd", "footage", "real", "authentic", "cinematic", "documentary",
     "b-roll", "broll", "video", "clip", "clips", "macro", "closeup", "close", "up", "slow",
     "motion", "slowmotion", "shot", "view", "scene", "research", "experiment", "the", "and", "with",
+    "why", "how", "what", "when", "where", "does", "did", "can", "could", "would", "should", "you", "your",
+    "making", "makes", "make", "hitting", "hit", "putting", "puts", "creating", "create", "turned", "turns",
+    "toy", "test", "way", "using", "instant", "instantly", "sudden", "suddenly", "like", "into", "when",
 }
 
 
@@ -1115,10 +1119,11 @@ def pixabay_images(q: str, n: int = 5) -> list[dict]:
 
 def search_open_images(query: str, subject: str = "", niche: str = "", n_per: int = 4,
                        exclude_urls: set[str] | None = None, orientation: str = "portrait") -> list[dict]:
-    """V11.5 parallel free open-web & stock photo search across Wikimedia, Openverse, iNaturalist, Pexels, Pixabay."""
+    """V12 parallel free open-web & stock photo search across Wikimedia, Openverse, iNaturalist (bio only), Pexels, Pixabay."""
     q_primary = _clean_stock_query(query) or _clean(query, 80)
-    q_subj = _clean_stock_query(subject) or _stock_anchor_fallback(query)
-    qs = list(dict.fromkeys([x for x in (q_primary, q_subj) if x]))
+    q_anchor = _stock_anchor_fallback(query)
+    q_subj = _stock_anchor_fallback(subject) or _clean_stock_query(subject)
+    qs = list(dict.fromkeys([x for x in (q_primary, q_anchor, q_subj) if x]))
     if not qs:
         return []
     jobs = []
@@ -1127,9 +1132,15 @@ def search_open_images(query: str, subject: str = "", niche: str = "", n_per: in
         jobs.append((openverse_images, sq, n_per))
         jobs.append((pexels_images, sq, n_per, orientation))
         jobs.append((pixabay_images, sq, n_per))
-    if niche.lower() in ("nature", "biology", "wildlife", "science", "") or re.search(
-        r"bird|falcon|shark|squid|octopus|whale|fish|insect|beetle|snake|frog|animal|species", f"{query} {subject}", re.I
-    ):
+    # Ensure short 2-noun query always reaches Commons & Openverse when 3-word query is narrow
+    if q_anchor and q_anchor not in qs[:2]:
+        jobs.append((commons_images, q_anchor, n_per))
+        jobs.append((openverse_images, q_anchor, n_per))
+    is_bio = niche.lower() in ("nature", "biology", "wildlife") or bool(re.search(
+        r"\b(bird|falcon|shark|squid|octopus|whale|fish|insect|beetle|snake|frog|animal|species|bee|ant|spider|leaf|plant|coral)\b",
+        f"{query} {subject}", re.I,
+    ))
+    if is_bio:
         jobs.append((inaturalist_images, qs[0], n_per))
         if len(qs) > 1:
             jobs.append((inaturalist_images, qs[1], n_per))
@@ -1191,16 +1202,52 @@ def clip_contrast(images: list[bytes], positives: list[str], confusers: list[str
         return None
 
 
-def prescreen(cands: list[dict], positives: list[str], confusers: list[str] | None = None, keep: int = 4) -> list[dict]:
-    """Rank candidates on their remote preview frames (no video download). Sets c['_clip'], c['_margin']."""
+def prescreen(cands: list[dict], positives: list[str], confusers: list[str] | None = None,
+              keep: int = 4, release_after: bool = False) -> list[dict]:
+    """Rank candidates on remote preview frames (parallel fetch + 1 batched CLIP text/image pass)."""
+    if not cands:
+        return []
+    with ThreadPoolExecutor(max_workers=4) as ex:
+        all_ims = list(ex.map(lambda c: preview_images(c, 4), cands))
+    flat_imgs, owners = [], []
+    for ci, ims in enumerate(all_ims):
+        for _, b in ims:
+            flat_imgs.append(b)
+            owners.append(ci)
+    pos_max = [0.0] * len(cands)
+    mar_max = [0.0] * len(cands)
+    has_clip = [False] * len(cands)
+    if flat_imgs:
+        try:
+            from pipeline import clip_rank
+            iv = clip_rank.embed_images(flat_imgs)
+            neg = list(confusers or []) + JUNK
+            tv = clip_rank.embed_texts(list(positives) + neg) if iv is not None else None
+            if iv is not None and tv is not None:
+                S = iv @ tv.T
+                P = len(positives)
+                p_vec, m_vec = S[:, :P].max(axis=1), S[:, :P].max(axis=1) - S[:, P:].max(axis=1)
+                for idx, ci in enumerate(owners):
+                    pv, mv = float(p_vec[idx]), float(m_vec[idx])
+                    if not has_clip[ci]:
+                        pos_max[ci], mar_max[ci], has_clip[ci] = pv, mv, True
+                    else:
+                        if pv > pos_max[ci]:
+                            pos_max[ci] = pv
+                        if mv > mar_max[ci]:
+                            mar_max[ci] = mv
+        except Exception as e:
+            print(f"[OpenSrc] batched prescreen note: {e}")
+        finally:
+            if release_after:
+                try:
+                    from pipeline import clip_rank
+                    clip_rank.release()
+                except Exception:
+                    pass
     scored = []
-    for c in cands:
-        ims = preview_images(c, 4)
-        r = clip_contrast([b for _, b in ims], positives, confusers) if ims else None
-        if r is None:
-            c["_clip"], c["_margin"] = 0.0, 0.0
-        else:
-            c["_clip"], c["_margin"] = float(r[0].max()), float(r[1].max())
+    for ci, c in enumerate(cands):
+        c["_clip"], c["_margin"] = pos_max[ci], mar_max[ci]
         scored.append(c)
     scored.sort(key=lambda c: -(c["_clip"] + 0.5 * min(0.0, c["_margin"])))
     good = [c for c in scored if c["_margin"] > 0] or scored
@@ -1354,15 +1401,8 @@ def _words4(x: str) -> set[str]:
 
 
 def footage_census(subject: str, shot_list: list[str], confusers: list[str] | None = None, niche: str = "",
-                   need_clips: int = 6, need_shots: int = 3) -> dict:
-    """'Does real, licensable footage of THIS story exist?' Run on the 2-3 finalist topics only.
-    Cost: Wikidata 3-4 calls, Commons <=6, NASA/DVIDS/Europeana <=6, 1-2 YouTube flat searches, <=48 preview JPEGs
-    through local MobileCLIP. ~20-40 s, ZERO Gemini calls.
-      clips   = distinct open-licence candidates whose previews look like the subject (CLIP margin > 0 vs
-                confusers + junk) + 2 per on-subject YouTube-CC video (capped at 4 videos)
-      shots   = planned shots with >= 1 candidate frame that matches the SHOT better than the bare subject
-                (catches 'oobleck' existing while 'oobleck stops a bullet' does not)
-    ok = clips >= need_clips AND shots >= need_shots AND >= 2 independent origins."""
+                   need_clips: int = 6, need_shots: int = 3, release_after: bool = True) -> dict:
+    """'Does real, licensable footage of THIS story exist?' Pooled HTTP/preview fetch + single CLIP pass."""
     shots = [x for x in shot_list if isinstance(x, str) and x.strip()][:4]
     lad = query_ladder(subject, shots)
     names = [subject] + lad["terms"]["aliases"][:3]
@@ -1370,9 +1410,11 @@ def footage_census(subject: str, shot_list: list[str], confusers: list[str] | No
     cands = search_all(subject, [subject] + lad["archive"][:1], niche=niche, n_per=4, ladder=lad)
     on = [c for c in cands if subj_w & _words4(f"{c['title']} {' '.join(map(str, c['tags']))}")
           or (c["source"] == "Wikimedia Commons" and lad["commons_cats"])][:12]
+    with ThreadPoolExecutor(max_workers=4) as ex:
+        prev_lists = list(ex.map(lambda c: preview_images(c, 4), on))
     imgs, owner = [], []
-    for k, c in enumerate(on):
-        for _, b in preview_images(c, 4):
+    for k, pl in enumerate(prev_lists):
+        for _, b in pl:
             imgs.append(b)
             owner.append(k)
     shot_hit = [False] * len(shots)
@@ -1395,22 +1437,27 @@ def footage_census(subject: str, shot_list: list[str], confusers: list[str] | No
                 if owner[i] in good and shot_s[i, j] > neg[i] and (not specific or shot_s[i, j] >= subj[i] - 0.005):
                     shot_hit[j] = True
                     break
-        try:
-            clip_rank.release()
-        except Exception:
-            pass
+        if release_after:
+            try:
+                clip_rank.release()
+            except Exception:
+                pass
     else:  # no CLIP: fall back to text evidence only
         for j, sh in enumerate(shots):
             extra = _words4(sh) - subj_w
             shot_hit[j] = any(not extra or extra & _words4(f"{c['title']} {' '.join(map(str, c['tags']))}") for c in on)
-    yt, yt_titles, yt_full = 0, [], 0
+    yt, yt_titles, yt_full, yt_rows = 0, [], 0, []
     if os.environ.get("FEAS_YT", "1") == "1":
         try:
             from pipeline import yt_moments as ym
             if ym._proxy_alive() and not ym.yt_blocked():
                 spec = max(shots, key=lambda x: len(_words4(x) - subj_w), default="")
+                seen_yt = set()
                 for q in dict.fromkeys([subject, spec]):
                     for r in ym._search(q, 12) if q else []:
+                        if r.get("id") and r["id"] not in seen_yt:
+                            seen_yt.add(r["id"])
+                            yt_rows.append(r)
                         if subj_w & ym._stems(r["title"]) and not ym._BAN.search(r["title"]) and not ym._STOCK.search(r["title"]) \
                                 and 12 <= r["duration"] <= 1500 and r["title"] not in yt_titles:
                             yt_titles.append(r["title"])
@@ -1426,8 +1473,6 @@ def footage_census(subject: str, shot_list: list[str], confusers: list[str] | No
         except Exception:
             pass
     origins = {on[k]["source"] for k in good} | ({"YouTube CC"} if yt else set())
-    # V10.11: a YouTube title sharing ONE subject word ('Suzuki sx4 on snow' for 'snow rollers', 'Iron Lung Status
-    # Effect' for 'plastron effect') is weak evidence: 2 points only for whole-subject titles, 1 for partial ones
     clips = len(good) + 2 * min(yt_full, 4) + min(yt - yt_full, 2)
     n_shots = sum(shot_hit)
     ok = clips >= need_clips and n_shots >= min(need_shots, len(shots)) and len(origins) >= 2
@@ -1435,4 +1480,5 @@ def footage_census(subject: str, shot_list: list[str], confusers: list[str] | No
           f"origins={sorted(origins)} -> {'OK' if ok else 'THIN'}")
     return {"ok": ok, "clips": clips, "shots_covered": n_shots, "sources": sorted(origins), "yt_cc": yt, "yt_full": yt_full,
             "shot_hits": dict(zip(shots, shot_hit)),
+            "_prefetch": {"subject": subject.lower(), "cands": cands, "ladder": lad, "yt_rows": yt_rows},
             "detail": [{"source": on[k]["source"], "title": on[k]["title"][:60], "page": on[k]["page_url"]} for k in sorted(good)][:8]}
