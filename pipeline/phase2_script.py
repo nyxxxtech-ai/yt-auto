@@ -1296,6 +1296,8 @@ Return ONLY raw JSON:
         script = _table_read(script, topic, client)  # V9.37: the finished script, read as ONE story
         script = _repeat_guarantee(script, topic, client)  # V9.43: QC's repeat rule, guaranteed last
         script = _story_gate(script, topic, client)  # V9.45: the judge's story test BEFORE any render work
+        if script.get("story_gate") != "fail":
+            script = _repeat_guarantee(script, topic, client)  # V12.6.2: re-check after StoryGate hook/final-fact rewrites so QC never aborts 1h later
         if script.get("fact_gate") in ("fixed", "fail"):
             try:
                 from pipeline.creative_director import add_performance_markup
@@ -1780,6 +1782,7 @@ def _story_gate(script: dict, topic: dict, client) -> dict:
                 segs[0]["narration"] = _nh
                 segs[0].pop("tts_text", None)
                 script = _final_fact_gate(script, topic, client, max_rounds=1)
+                script = _repeat_guarantee(script, topic, client)
                 if not _body_bad:
                     continue  # only the hook needed work; re-test immediately without touching body lines
         if sc >= need and _sj and _ff and not _subject_named(_sj, " ".join(str(sg.get("narration") or "") for sg in segs)):
