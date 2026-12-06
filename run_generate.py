@@ -456,7 +456,10 @@ def main():
                 try:
                     wobj = json.load(open(win_p, "r"))
                     mq = str(wobj.get("matched_query") or "").strip()
-                    if mq and wobj.get("engine") != "yt_moments" and not mq.startswith("hold from segment"):
+                    _is_stub_id = bool(re.fullmatch(r"id\s*\d+", mq, re.I))
+                    if mq and not _is_stub_id and wobj.get("repaired"):
+                        return mq[:120]
+                    if mq and not _is_stub_id and wobj.get("engine") != "yt_moments" and not mq.startswith("hold from segment"):
                         return f"{base_q} ({mq[:70]})" if base_q and mq.lower() != base_q.lower() else (base_q or mq)
                 except Exception:
                     pass
@@ -908,6 +911,8 @@ def main():
                     topic=topic.get("topic", "")
                 )
                 broll_files[idx] = bpath
+                if primary_query and idx not in _rehunted:
+                    seg["broll_query"] = primary_query[:120]
             os.environ.pop("BROLL_REPAIR_MODE", None)
             try:
                 from pipeline import clip_rank as _cr

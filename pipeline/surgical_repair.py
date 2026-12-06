@@ -506,7 +506,25 @@ def replace_single_segment(
             topic=topic, extra_queries=surgical_queries, used_urls=used_urls,
             allow_donor_crop=True, failed_segs=(report or {}).get("failed_segments"),
         )
-    return bool(repaired and os.path.exists(out_path) and os.path.getsize(out_path) > 10_000)
+    ok = bool(repaired and os.path.exists(out_path) and os.path.getsize(out_path) > 10_000)
+    if ok:
+        # Clear rejected legacy target (e.g. 'descending cable car') so Judge evaluates the replacement clip cleanly.
+        win_p = f"output/broll_{seg_idx}_winner.json"
+        new_q = surgical_queries[0] if surgical_queries else str(seg.get("broll_query") or "")
+        try:
+            wobj = json.load(open(win_p, "r")) if os.path.exists(win_p) else {}
+            mq = str(wobj.get("matched_query") or "").strip()
+            if mq and not re.fullmatch(r"id\s*\d+", mq, re.I) and not mq.startswith("hold from segment"):
+                new_q = mq
+            wobj["matched_query"] = new_q
+            wobj["repaired"] = True
+            with open(win_p, "w") as wf:
+                json.dump(wobj, wf)
+        except Exception:
+            pass
+        if new_q:
+            seg["broll_query"] = new_q[:120]
+    return ok
 
 
 def repair_segments_batch(
