@@ -87,7 +87,7 @@ def prune_cache(max_gb: float | None = None) -> None:
 CC_FILTER = "EgIwAQ%253D%253D"
 _STOCK = re.compile(r"\b(free (stock )?(footage|video)|stock (footage|video)|green ?screen|no copyright|copyright free|"
                     r"royalty free|background (video|loop)|screensaver|overlay)\b", re.I)
-_BAN = re.compile(r"\b(podcast|lecture|explained|explains|reaction|reacts|review|tutorial|lesson|class|"
+_BAN = re.compile(r"(?:\b(?:podcast|lecture|explained|explains|reaction|reacts|review|tutorial|lesson|class|"
                   r"interview|news|livestream|live stream|minecraft|roblox|fortnite|gta|game|gameplay|osu!?|let'?s play|"
                   r"playthrough|walkthrough|speedrun|boss fight|cutscene|skyrim|elden ring|dawnwalker|witcher|cyberpunk|"
                   r"valorant|league of legends|game mods?|modded|gamers?|gaming|streamers?|"
@@ -99,7 +99,9 @@ _BAN = re.compile(r"\b(podcast|lecture|explained|explains|reaction|reacts|review
                   r"trailer|full movie|movie scenes?|movie clip|film scene|hollywood|re-?enactment|recreation|reconstruction|simulation|vloggers?|vlog|unboxing|top 10|top ten|compilation|ai generated|original mix|remix|mix|"
                   r"official|song|music|beats?|lofi|meditation|consciousness|spiritual|healing|frequency|"
                   r"prophecy|conspiracy|motivation(al)?|sermon|astrology|horoscope|nightcore|"
-                  r"top \d+|\d+ (strange|weird|amazing|bizarre)|finally (solved|explained)|you won'?t believe)\b", re.I)
+                  r"book ?talk|book ?club|audio ?book|book ?review|encyclopedia|talk ?show|keynote|symposium|colloquium|"
+                  r"top \d+|\d+ (strange|weird|amazing|bizarre)|finally (solved|explained)|you won'?t believe)\b|"
+                  r"북토크|오디오북|도서리뷰|강연|강의|서평|책소개)", re.I)
 
 
 def _proxy() -> str:

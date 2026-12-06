@@ -213,10 +213,11 @@ def main():
                 print(f"[Ledger] check skipped: {_le}")
             _fp = None
             _scout_t0 = time.time()
-            _scout_budget_s = float(os.environ.get("FOOTAGE_SCOUT_BUDGET_S", "420"))
+            _scout_budget_s = float(os.environ.get("FOOTAGE_SCOUT_BUDGET_S", "660"))
             for _att in range(int(os.environ.get("FOOTAGE_TOPIC_TRIES", "3"))):
-                if _att > 0 and time.time() - _scout_t0 > _scout_budget_s:
-                    print(f"[Footage] Scout time budget ({int(_scout_budget_s)}s) reached; stopping topic search early.")
+                _eff_budget_s = _scout_budget_s + (120.0 if _att == 1 and (topic.get("census") or {}).get("ok") else 0.0)
+                if _att > 0 and time.time() - _scout_t0 > _eff_budget_s:
+                    print(f"[Footage] Scout time budget ({int(_eff_budget_s)}s) reached; stopping topic search early.")
                     break
                 try:
                     _fp = footage_first.scout(topic)

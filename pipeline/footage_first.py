@@ -118,9 +118,13 @@ def _gather(topic: dict, subject: str, t0: float, exclude: set | None = None) ->
                        confusers=head_confusers(subject))
         _tsc = {r["id"]: sc for sc, r in ranked}
         _full = {r["id"] for r in _top if subject_hit(subject, r["title"])}
-        if any(r["id"] in _full or (r.get("_vis") or 0) > 0 for r in _top):
-            _top = [r for r in _top if r["id"] in _full or r.get("_vis") is None or r["_vis"] > 0]
-        _top.sort(key=lambda r: (-(r["id"] in _full),
+        # Never allow vis=0.0 with negative margin (or when vis>0 exists) to ride subject_hit into downloads.
+        _top = [r for r in _top if not (r.get("_vis") == 0.0 and float(r.get("_vmargin") or 0) < -0.015)]
+        if any((r.get("_vis") or 0) > 0 for r in _top):
+            _top = [r for r in _top if r.get("_vis") is None or r["_vis"] > 0]
+        elif any(r["id"] in _full for r in _top):
+            _top = [r for r in _top if r["id"] in _full or r.get("_vis") is None]
+        _top.sort(key=lambda r: (-(r["id"] in _full and (r.get("_vis") is None or r["_vis"] > 0)),
                                  -((r["_vis"] if r.get("_vis") is not None else 0.4) + 0.5 * r.get("_vmargin", 0.0)
                                    - (0.4 if r.get("_hd") is False else 0.0) + _tsc.get(r["id"], 0) / 400.0)))
         print(f"[Footage] thumbnail probe ({time.monotonic() - _tt:.0f}s): " + "; ".join(
@@ -159,25 +163,44 @@ def _gather(topic: dict, subject: str, t0: float, exclude: set | None = None) ->
             _semantic_pool = [c for c in _alt_clean if c not in _stem_hits and c.get("source") in ("Pexels", "Pixabay", "Coverr", "NASA", "DVIDS", "Europeana")]
             _hconf = head_confusers(subject)
             _web_rescue = []
-            if _semantic_pool:
-                _res_pos = [subject] + [s for s in _shot_qs if s][:3]
-                _scored_sem = osrc.prescreen(_semantic_pool[:16], _res_pos, _hconf, keep=10)
-                _web_rescue = [c for c in _scored_sem if float(c.get("_margin") or 0) > 0.015]
-            alt = _stem_hits + [c for c in _web_rescue if c not in _stem_hits]
-            if _web_rescue:
-                print(f"[Gather] semantic web rescue retained {len(_web_rescue)}/{len(_semantic_pool)} "
-                      f"CLIP-verified open/stock clip(s) (stem_hits={len(_stem_hits)})")
-            print(f"[Footage] open-licence candidates: {len(alt)} ({', '.join(sorted({c.get('source', '?') for c in alt}))})")
-            _yon = topic.get("_yt_on_subject")
-            if _yon is not None and _yon < int(os.environ.get("THIN_YT_MIN", "3")) and \
-                    len(alt) < int(os.environ.get("THIN_OPEN_MIN", "8")):
-                print(f"[Footage] NOT FEASIBLE (thin footage): {_yon} on-subject CC videos, {len(alt)} open-licence "
-                      f"candidates for '{subject}'. Rejecting before any download.")
-                topic["_infeasible_why"] = f"thin footage ({_yon} CC videos, {len(alt)} open)"
-                for v in vids:
-                    v["_thin"] = True
-                return []
-            _pre_ranked = osrc.prescreen(alt[:20], [subject, f"{subject} close up"] + _shot_qs[:2], _hconf, keep=10)
+            _stem_hits_loaded = False
+            try:
+                if _semantic_pool:
+                    _res_pos = [subject] + [s for s in _shot_qs if s][:3]
+                    _scored_sem = osrc.prescreen(_semantic_pool[:16], _res_pos, _hconf, keep=10, release_after=False)
+                    _web_rescue = [c for c in _scored_sem if float(c.get("_margin") or 0) > 0.015]
+                alt = _stem_hits + [c for c in _web_rescue if c not in _stem_hits]
+                if _web_rescue:
+                    print(f"[Gather] semantic web rescue retained {len(_web_rescue)}/{len(_semantic_pool)} "
+                          f"CLIP-verified open/stock clip(s) (stem_hits={len(_stem_hits)})")
+                print(f"[Footage] open-licence candidates: {len(alt)} ({', '.join(sorted({c.get('source', '?') for c in alt}))})")
+                _yon = topic.get("_yt_on_subject")
+                if _yon is not None and _yon < int(os.environ.get("THIN_YT_MIN", "3")) and \
+                        len(alt) < int(os.environ.get("THIN_OPEN_MIN", "8")):
+                    print(f"[Footage] NOT FEASIBLE (thin footage): {_yon} on-subject CC videos, {len(alt)} open-licence "
+                          f"candidates for '{subject}'. Rejecting before any download.")
+                    topic["_infeasible_why"] = f"thin footage ({_yon} CC videos, {len(alt)} open)"
+                    for v in vids:
+                        v["_thin"] = True
+                    return []
+                _scored_stems = osrc.prescreen(_stem_hits[:20], [subject, f"{subject} close up"] + _shot_qs[:2],
+                                               _hconf, keep=10, release_after=False) if _stem_hits else []
+            finally:
+                if _semantic_pool or _stem_hits:
+                    try:
+                        from pipeline import clip_rank
+                        clip_rank.release()
+                    except Exception:
+                        pass
+            _seen_pre: set = set()
+            _pre_ranked = []
+            for _c in sorted(_scored_stems + _web_rescue,
+                             key=lambda c: -(float(c.get("_clip") or 0.0) + 0.5 * min(0.0, float(c.get("_margin") or 0.0)))):
+                _cid = _c.get("id")
+                if _cid not in _seen_pre:
+                    _seen_pre.add(_cid)
+                    _pre_ranked.append(_c)
+            _pre_ranked = _pre_ranked[:12]
             _author_cnt: dict[str, int] = {}
             for c in _pre_ranked:
                 _stock = c.get("source") in ("Pexels", "Pixabay", "Coverr")
@@ -603,9 +626,9 @@ def _clip_prio(kfs: list, texts: list[str], cap: int = 200):
     try:
         import numpy as np
         from pipeline import clip_rank
-        ns = int(os.environ.get("CLIP_SAMPLE_BIG", "64"))  # V10.25.4: 64 kf cuts CLIP CPU nearly in half vs 120
+        ns = min(int(os.environ.get("CLIP_SAMPLE_BIG", "36")), cap)
         idx = list(range(len(kfs))) if len(kfs) <= cap else \
-            sorted({int(i * (len(kfs) - 1) / (ns - 1)) for i in range(ns)})
+            sorted({int(i * (len(kfs) - 1) / max(1, ns - 1)) for i in range(ns)})
         E = clip_rank.embed_images([kfs[i][1] for i in idx])
         T = clip_rank.embed_texts(texts)
         if E is None or T is None:

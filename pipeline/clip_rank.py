@@ -23,6 +23,7 @@ _FILES = {"vision": "onnx/vision_model.onnx", "text": "onnx/text_model_quantized
           "tok": "tokenizer.json"}
 _LOCK = threading.Lock()
 _S = {}
+_TXT_VEC: dict[str, np.ndarray] = {}
 
 
 def _ensure() -> bool:
@@ -95,9 +96,16 @@ def embed_images(images: list[bytes], batch: int = 8) -> np.ndarray | None:
 def embed_texts(texts: list[str]) -> np.ndarray | None:
     if not texts or not _ensure():
         return None
-    enc = _S["tok"].encode_batch([f"a photo of {t}" for t in texts])
-    ids = np.array([e.ids for e in enc], dtype=np.int64)
-    return _norm(_S["txt"].run(None, {"input_ids": ids})[0])
+    missing = [t for t in dict.fromkeys(texts) if t not in _TXT_VEC]
+    if missing:
+        enc = _S["tok"].encode_batch([f"a photo of {t}" for t in missing])
+        ids = np.array([e.ids for e in enc], dtype=np.int64)
+        vecs = _norm(_S["txt"].run(None, {"input_ids": ids})[0])
+        if len(_TXT_VEC) > 256:
+            _TXT_VEC.clear()
+        for t, v in zip(missing, vecs):
+            _TXT_VEC[t] = v
+    return np.stack([_TXT_VEC[t] for t in texts])
 
 
 def similarity(images: list[bytes], texts: list[str]) -> np.ndarray | None:
@@ -116,6 +124,7 @@ def release() -> None:
     """Free the ONNX sessions (~250 MB) once B-roll selection is done."""
     with _LOCK:
         _S.clear()
+        _TXT_VEC.clear()
     import gc
     gc.collect()
     try:

@@ -389,6 +389,7 @@ Each object must have exactly these fields:
             topics_list = rank_candidates(_valid)
     except Exception as _vf_err:
         print(f"[Feasibility] ranking skipped: {_vf_err}")
+    _weak_pick = None
     for item in topics_list:
         if not isinstance(item, dict):
             continue
@@ -400,6 +401,9 @@ Each object must have exactly these fields:
             print(f"[Phase1 Boundary Filter] Dropping off-niche candidate '{topic_title}': {reason}")
             continue
         if is_duplicate(topic_title, published):
+            continue
+        if "visual_score" in item and float(item.get("visual_score") or 0) < 0.25 and not (item.get("census") or {}).get("ok"):
+            _weak_pick = _weak_pick or item
             continue
         selected_topic = item
         # V8.7: keep the other vetted finalists; if the storyboard rejects this one, run_generate tries these
@@ -450,6 +454,8 @@ Each object must have exactly these fields:
         except Exception as e:
             print(f"[Phase1] Error during retry topic generation: {e}")
 
+    if not selected_topic and _weak_pick:
+        selected_topic = _weak_pick
     # ── 5. Rich fallback pool if Gemini failed or produced off-niche output ───
     if not selected_topic:
         print(f"[Phase1] Using verified non-duplicate topic from {niche_name} RICH_FALLBACK_TOPICS pool...")
