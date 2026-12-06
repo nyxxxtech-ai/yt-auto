@@ -30,6 +30,28 @@ ACCEPT_MIN = int(os.environ.get("PRECISION_ACCEPT_MIN", "72"))
 HOLD_MIN = int(os.environ.get("PRECISION_HOLD_MIN", "62"))
 _SEARCH_CACHE: dict[tuple, list] = {}
 _RESERVE: list[dict] = []  # verified-relevant runner-ups from earlier segments of this video
+_SEG_BAD_MEDIA: dict[str, set[str]] = {}  # V12.5: failed candidate tokens per segment (stop duplicate re-slicing)
+
+
+def _mark_seg_bad(pb, segment_index, cand: dict) -> None:
+    try:
+        from pipeline import open_sources as _osrc_u
+        bad = _SEG_BAD_MEDIA.setdefault(str(segment_index), set())
+        if cand.get("video_url"):
+            bad.add(cand["video_url"])
+        bad.add(pb._candidate_fingerprint(cand))
+        bad.update(_osrc_u.media_tokens(cand))
+    except Exception:
+        pass
+
+
+def _clear_seg_still(segment_index) -> None:
+    p_still = f"output/broll_{segment_index}.jpg"
+    if os.path.exists(p_still):
+        try:
+            os.remove(p_still)
+        except OSError:
+            pass
 
 _STOP = set("""a an the of in on at to for from with by and or but is are was were be been being this that these
 those it its into over under than then as up down out off very just how why what when where who which
@@ -221,9 +243,11 @@ def _finalize(pb, cand: dict, segment_index, out_path, w, h, duration, channel, 
     tmp = f"output/temp_precision_{segment_index}.mp4"
     if not pb._download_video_robust(cand["video_url"], tmp, segment_index, candidate_info=cand,
                                      query=query, narration=narration, topic=topic):
+        _mark_seg_bad(pb, segment_index, cand)
         return False
     _span = _clean_span(tmp, duration)
     if _span is None:
+        _mark_seg_bad(pb, segment_index, cand)
         print(f"[Precision] Segment {segment_index}: '{str(cand.get('title', ''))[:50]}' has a cut/graphic inside every "
               f"usable span; next candidate")
         try:
@@ -255,10 +279,12 @@ def _finalize(pb, cand: dict, segment_index, out_path, w, h, duration, channel, 
             from pipeline import yt_moments as _ymd
             if _ymd.looks_duplicate(out_path, segment_index):
                 print(f"[Precision] Segment {segment_index}: {cand.get('source')} clip looks like another segment; next")
+                _mark_seg_bad(pb, segment_index, cand)
                 os.remove(out_path)
                 return False
         except Exception:
             pass
+        _clear_seg_still(segment_index)
         print(f"[Precision] Segment {segment_index}: {label} {cand.get('source')} '{cand.get('title', '')[:50]}' vscore={cand.get('_vscore')}")
     return ok
 
@@ -422,6 +448,7 @@ def fetch(query: str, format_type: str, segment_index, duration: float, narratio
 
     ledger = pb._ledger_load()
     used = set(used_urls or ())
+    seg_bad = _SEG_BAD_MEDIA.get(str(segment_index), set())
     seen, pool = set(), []
     for res in results:
         for c in res:
@@ -430,7 +457,8 @@ def fetch(query: str, format_type: str, segment_index, duration: float, narratio
             _auth = str(c.get("uploader_name") or c.get("author") or "").strip().lower()
             if _auth and f"author:{_auth}" in used:
                 continue
-            if fp in seen or fp in ledger or fp in used or c.get("video_url") in used or _osrc_u.is_used(c, used):
+            if (fp in seen or fp in ledger or fp in used or c.get("video_url") in used or _osrc_u.is_used(c, used)
+                    or fp in seg_bad or c.get("video_url") in seg_bad or _osrc_u.is_used(c, seg_bad)):
                 continue
             seen.add(fp)
             pool.append(c)
@@ -591,14 +619,17 @@ def _second_shot(pb, winner, ranked, segment_index, w, h, duration, channel, use
     return None
 
 
-def _hold(pb, segment_index, out_path, w, h, duration, channel, used_urls, query, narration, topic):
+def _hold(pb, segment_index, out_path, w, h, duration, channel, used_urls, query, narration, topic,
+          fresh_reserve_only: bool = False):
     """Subject hold: best unused runner-up already verified as on-subject for this video."""
     used = set(used_urls or ())
+    seg_bad = _SEG_BAD_MEDIA.get(str(segment_index), set())
     _RESERVE.sort(key=lambda c: c.get("_vscore", 0), reverse=True)
     while _RESERVE:
         c = _RESERVE.pop(0)
         from pipeline import open_sources as _osrc_u
-        if c.get("video_url") in used or pb._candidate_fingerprint(c) in used or _osrc_u.is_used(c, used):
+        if (c.get("video_url") in used or pb._candidate_fingerprint(c) in used or _osrc_u.is_used(c, used)
+                or c.get("video_url") in seg_bad or _osrc_u.is_used(c, seg_bad)):
             continue
         if _finalize(pb, c, segment_index, out_path, w, h, duration, channel, used_urls, "SUBJECT-HOLD",
                      query, narration, topic):
@@ -615,6 +646,8 @@ def _hold(pb, segment_index, out_path, w, h, duration, channel, used_urls, query
             except Exception:
                 pass
             return out_path
+    if fresh_reserve_only:
+        return None
     # V9.9 extreme case only: every fresh source failed -> allow a REPEAT window of footage already in this video
     # (user rule: repeats only after other tries fail). Same frame inspection as any cut.
     if os.environ.get("FOOTAGE_FIRST", "1") == "1" and "_" not in str(segment_index):

@@ -99,7 +99,7 @@ def run(final_video: str, script: dict, thumbnail: str | None, fmt: str = "short
         soft.append("shot list unavailable")
     # 4. B-roll provenance
     import glob
-    cards = [f for f in glob.glob("output/broll_*.jpg")]
+    cards = [f for f in glob.glob("output/broll_*.jpg") if re.fullmatch(r"broll_\d+\.jpg", os.path.basename(f))]
     holds = 0
     for f in glob.glob("output/broll_*_winner.json"):
         try:

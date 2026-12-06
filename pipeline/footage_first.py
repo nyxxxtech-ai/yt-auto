@@ -138,8 +138,8 @@ def _gather(topic: dict, subject: str, t0: float, exclude: set | None = None) ->
             f"{'' if r.get('_hd') is not False else ' sub-HD'}" for r in _top[:5]))
         ranked = [(_tsc.get(r["id"], 0), r) for r in _top]
     vids: list[dict] = []
-    _max_yt_dl = int(os.environ.get("FOOTAGE_MAX_YT_DL", "2"))
-    for _, r in ranked[:5]:
+    _max_yt_dl = int(os.environ.get("FOOTAGE_MAX_YT_DL", "3" if os.environ.get("FOOTAGE_LAZY_HIRES", "1") == "1" else "2"))
+    for _, r in ranked[:6]:
         if len(vids) >= _max_yt_dl or time.monotonic() - t0 > 180 or ym.yt_blocked():
             break
         m = ym._download_analysis(r["id"]) if os.environ.get("FOOTAGE_LAZY_HIRES", "1") == "1" else ym._download(r["id"])

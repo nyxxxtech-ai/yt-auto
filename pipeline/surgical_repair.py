@@ -423,12 +423,12 @@ def replace_single_segment(
                 ),
                 reverse=True,
             )
-            step1_dl_cap = max(budget_seconds * 0.85, 95.0)
+            step1_dl_cap = min(max(budget_seconds * 0.55, 55.0), 75.0)
             dl_tries = 0
             for idx in order[:4]:
                 if dl_tries >= 2 and (time.time() - t_seg_start > step1_dl_cap):
                     break
-                if dl_tries >= 1 and (time.time() - t_seg_start > budget_seconds):
+                if dl_tries >= 1 and (time.time() - t_seg_start > min(budget_seconds * 0.72, step1_dl_cap + 12.0)):
                     break
                 vscore = cand_scores[idx] if cand_scores and idx < len(cand_scores) else 0
                 if not match_ok and vscore < 60:
@@ -476,8 +476,8 @@ def replace_single_segment(
     except Exception as _web_err:
         print(f"  [Surgical Diverse Web Note] Seg {seg_idx + 1}: {_web_err}")
 
-    # Step 2: Full unified Phase 4 fetch_broll in REPAIR mode (skips stale shot_plan.shows, tries YouTube CC + batch open photos + _passes_dedup)
-    if not repaired and time.time() - t_seg_start < max(budget_seconds * 1.15, 110.0):
+    # Step 2: Full unified Phase 4 fetch_broll in REPAIR mode (skips stale shot_plan.shows, tries YouTube CC + Stage 2 video + reserve before photos)
+    if not repaired and time.time() - t_seg_start < max(budget_seconds * 1.35, 140.0):
         prev_repair_env = os.environ.get("BROLL_REPAIR_MODE")
         prev_issue_env = os.environ.get(f"BROLL_ISSUE_{seg_idx}")
         os.environ["BROLL_REPAIR_MODE"] = "1"
@@ -495,6 +495,7 @@ def replace_single_segment(
                 used_urls=used_urls,
                 channel=channel,
                 topic=topic,
+                budget_seconds=max(90, int(budget_seconds)),
             )
             if got_path and os.path.exists(got_path) and os.path.getsize(got_path) > 10_000:
                 if _passes_visual_dedup(got_path, seg_idx, "phase4_repair"):

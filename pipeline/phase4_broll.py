@@ -2027,7 +2027,7 @@ def _download_video_robust(
         # Fast-path: HTTP Range seek directly via FFmpeg (downloads ~2-4MB instead of 45MB!)
         range_downloaded = False
         is_mp4_stream = ".mp4" in urllib.parse.urlparse(url).path.lower()
-        for seek_t in [3.0, 0.5]:
+        for seek_t in [3.0, 9.0, 0.5]:
             cmd_rng_copy = [
                 "ffmpeg", "-y", "-threads", "2", "-analyzeduration", "500000", "-probesize", "500000",
                 "-user_agent", stream_ua,
@@ -3277,7 +3277,7 @@ def _maybe_extract_shot_b(
                 pass
 
 
-def fetch_broll(query: str, format_type: str, segment_index: int, duration: float = 6.0, narration: str = "", alt_queries: list[str] | None = None, used_urls: set[str] | None = None, channel: str = "general", topic: str = "") -> str:
+def fetch_broll(query: str, format_type: str, segment_index: int, duration: float = 6.0, narration: str = "", alt_queries: list[str] | None = None, used_urls: set[str] | None = None, channel: str = "general", topic: str = "", budget_seconds: int | None = None) -> str:
     """
     Unified B-roll candidate ranking across multiple platforms (Reddit & YouTube prioritized, Coverr, Pexels, Pixabay, NASA, Wikimedia)
     using Gemini Vision matching and URL de-duplication. Ensures deterministic GC cleanup on return.
@@ -3286,7 +3286,7 @@ def fetch_broll(query: str, format_type: str, segment_index: int, duration: floa
         return _fetch_broll_core(
             query=query, format_type=format_type, segment_index=segment_index,
             duration=duration, narration=narration, alt_queries=alt_queries,
-            used_urls=used_urls, channel=channel, topic=topic,
+            used_urls=used_urls, channel=channel, topic=topic, budget_seconds=budget_seconds,
         )
     finally:
         gc.collect()
@@ -3431,13 +3431,13 @@ def fetch_best_open_image_batch(
     return None
 
 
-def _fetch_broll_core(query: str, format_type: str, segment_index: int, duration: float = 6.0, narration: str = "", alt_queries: list[str] | None = None, used_urls: set[str] | None = None, channel: str = "general", topic: str = "") -> str:
+def _fetch_broll_core(query: str, format_type: str, segment_index: int, duration: float = 6.0, narration: str = "", alt_queries: list[str] | None = None, used_urls: set[str] | None = None, channel: str = "general", topic: str = "", budget_seconds: int | None = None) -> str:
     orientation = "portrait" if format_type == "short" else "landscape"
     out_path    = f"output/broll_{segment_index}.mp4"
     img_path    = f"output/broll_{segment_index}.jpg"
     w, h        = (1080, 1920) if format_type == "short" else (1920, 1080)
     budget_default = "100" if format_type == "short" else "240"
-    budget_seconds = int(os.environ.get("BROLL_SEGMENT_BUDGET_SECONDS", budget_default))
+    budget_seconds = int(budget_seconds) if budget_seconds is not None else int(os.environ.get("BROLL_SEGMENT_BUDGET_SECONDS", budget_default))
     if os.environ.get("FAST_BROLL_FALLBACK") == "1":
         budget_seconds = min(budget_seconds, 45)
     deadline = time.monotonic() + budget_seconds
@@ -3637,11 +3637,14 @@ def _fetch_broll_core(query: str, format_type: str, segment_index: int, duration
         "general":     ["wikimedia", "youtube", "pexels", "pixabay", "archive"],
     }
 
+    _yt_queries_seen: set[str] = set()
+
     def run_source_query(source: str, q: str) -> list[dict]:
         try:
             if source == "reddit":
                 return _reddit_candidates(q, n=4, channel=channel)
             elif source == "youtube":
+                _yt_queries_seen.add(str(q or "").strip().lower())
                 return _youtube_candidates(q, n=5, topic=topic, narration=narration)
             elif source == "nasa":
                 if not NASA_BROLL_ENABLED or not is_space_active:
@@ -4149,15 +4152,12 @@ def _fetch_broll_core(query: str, format_type: str, segment_index: int, duration
                 other_videos.append(("DVIDS video (fallback)", lambda q=_wf_q2: _dvids_video(q)))
         # 2. YouTube CC (single call — never evaluate _youtube_candidates twice!)
         if not _YOUTUBE_DL_DISABLED:
-            other_videos.append((
-                "YouTube CC (main)",
-                lambda q=_wf_q1: (_youtube_candidates(q, n=1, topic=topic, narration=narration) or [{}])[0].get("video_url"),
-            ))
+            def _wf_yt(q):
+                _yt_queries_seen.add(str(q or "").strip().lower())
+                return (_youtube_candidates(q, n=1, topic=topic, narration=narration) or [{}])[0].get("video_url")
+            other_videos.append(("YouTube CC (main)", lambda q=_wf_q1: _wf_yt(q)))
             if _wf_q2:
-                other_videos.append((
-                    "YouTube CC (fallback)",
-                    lambda q=_wf_q2: (_youtube_candidates(q, n=1, topic=topic, narration=narration) or [{}])[0].get("video_url"),
-                ))
+                other_videos.append(("YouTube CC (fallback)", lambda q=_wf_q2: _wf_yt(q)))
         # 3. Direct HD stock fallbacks (Coverr + Pexels + Pixabay, never skip due to YouTube timeout)
         other_videos.extend([
             ("Coverr (main)", lambda q=_wf_q1: _coverr_video(q, orientation=orientation)),
@@ -4293,6 +4293,9 @@ def _fetch_broll_core(query: str, format_type: str, segment_index: int, duration
 
         _mark_used_url(winner["video_url"], used_urls)
         _mark_used_url(_candidate_fingerprint(winner), used_urls)
+        if os.path.exists(img_path):
+            try: os.remove(img_path)
+            except Exception: pass
 
         # Clean up temporary video files
         for r in downloaded_results:
@@ -4304,17 +4307,24 @@ def _fetch_broll_core(query: str, format_type: str, segment_index: int, duration
                         pass
         return out_path
 
-    # If all parallel downloads failed, execute Stage 2 broad video harvest unless budget already expired
-    if not downloaded_results and not budget_exceeded():
+    # V12.5: Dedicated VIDEO recovery budget BEFORE any still photo fallback.
+    # Photos must only trigger for extreme/unknown subjects with zero real video available.
+    _vid_rec_s = float(os.environ.get("BROLL_VIDEO_RECOVERY_S", str(min(55, max(15, budget_seconds * 0.5)))))
+    video_deadline = min(seg_hard_deadline, max(deadline, time.monotonic() + _vid_rec_s))
+
+    def video_budget_exceeded() -> bool:
+        return time.monotonic() > video_deadline
+
+    # If all parallel downloads failed (or parallel stage ran out of budget), execute Stage 2 broad video harvest
+    if not downloaded_results and not video_budget_exceeded():
         print(f"[B-roll] Segment {segment_index}: Parallel candidates unavailable. Executing Stage 2 broad video harvest...")
 
-        # Stage 2 Broad Video Harvest across YouTube CC, Pexels, Pixabay
+        # Stage 2 Broad Video Harvest across YouTube CC, Pexels, Pixabay, Wikimedia, Archive
         broad_queries = []
-        if alt_queries:
-            for aq in alt_queries:
-                saq = _sanitize_broll_query(aq)
-                if saq and saq not in broad_queries:
-                    broad_queries.append(saq)
+        for _bq_cand in [_make_clean_fallback(topic), clean_fallback] + list(alt_queries or []) + [sanitized_q]:
+            saq = _sanitize_broll_query(_bq_cand) if _bq_cand else ""
+            if saq and saq not in broad_queries and saq.strip().lower() not in _yt_queries_seen:
+                broad_queries.append(saq)
 
         core_nouns_broad = [w for w in re.sub(r'[^a-zA-Z0-9\s]', '', query).split() if len(w) > 2 and w.lower() not in {"4k", "1080p", "footage", "real", "authentic", "video", "science", "nature", "biology", "discovery"}]
         anchor_word = core_nouns_broad[0] if core_nouns_broad else ""
@@ -4359,21 +4369,29 @@ def _fetch_broll_core(query: str, format_type: str, segment_index: int, duration
                 broad_queries.append(t.strip())
 
         stage2_results = []
-        for bq in broad_queries[:2]:
-            if budget_exceeded():
+        for bq in broad_queries[:3]:
+            if video_budget_exceeded():
                 break
             s2_cands = []
-            try: s2_cands.extend(_youtube_candidates(bq, n=2))
-            except Exception: pass
+            _bq_k = bq.strip().lower()
+            if not _YOUTUBE_DL_DISABLED and _bq_k not in _yt_queries_seen:
+                _yt_queries_seen.add(_bq_k)
+                try: s2_cands.extend(_youtube_candidates(bq, n=3, topic=topic, narration=narration))
+                except Exception: pass
             try: s2_cands.extend(_pexels_candidates(bq, orientation, n=3))
             except Exception: pass
             try: s2_cands.extend(_pixabay_candidates(bq, n=2))
             except Exception: pass
+            if len(s2_cands) < 3:
+                try: s2_cands.extend(_archive_candidates(bq, n=2))
+                except Exception: pass
+                try: s2_cands.extend(_wikimedia_candidates(bq, n=2))
+                except Exception: pass
 
             from pipeline import open_sources as _osrc_f
             fresh_s2 = [c for c in s2_cands if used_urls is None or (c.get("video_url") not in used_urls and not _osrc_f.is_used(c, used_urls))]
-            for cand in fresh_s2[:2]:
-                if budget_exceeded():
+            for cand in fresh_s2[:3]:
+                if video_budget_exceeded():
                     break
                 t_vid = f"output/broll_s2_{segment_index}_{len(stage2_results)}.mp4"
                 t_frm = f"output/broll_s2_{segment_index}_{len(stage2_results)}.jpg"
@@ -4395,7 +4413,12 @@ def _fetch_broll_core(query: str, format_type: str, segment_index: int, duration
                                 "temp_f": t_frm,
                                 "frame_data": f_data,
                                 "label": cand.get("source", "stage2"),
-                                "video_url": cand["video_url"]
+                                "source": cand.get("source", "stage2"),
+                                "id": cand.get("id", ""),
+                                "video_url": cand["video_url"],
+                                "title": cand.get("title", ""),
+                                "page_url": cand.get("page_url", ""),
+                                "uploader_name": cand.get("uploader_name") or cand.get("author") or cand.get("source", ""),
                             })
                         except Exception:
                             pass
@@ -4405,20 +4428,33 @@ def _fetch_broll_core(query: str, format_type: str, segment_index: int, duration
         if stage2_results:
             print(f"[B-roll] Stage 2: Ranking {len(stage2_results)} second-chance broad video candidates...")
             s2_thumbs = [r["frame_data"] for r in stage2_results]
-            s2_best_idx, s2_match = vision_rank_broll(s2_thumbs, narration, query, topic=topic)
-            if s2_match is True and s2_best_idx is not None and 0 <= s2_best_idx < len(stage2_results):
+            from pipeline.vision_match import vision_rank_broll_detailed
+            s2_best_idx, s2_match, s2_scores = vision_rank_broll_detailed(
+                s2_thumbs, narration, query, topic=topic,
+                titles=[r.get("title", "") for r in stage2_results],
+            )
+            s2_best_score = (s2_scores[s2_best_idx] if (s2_scores and s2_best_idx is not None and 0 <= s2_best_idx < len(s2_scores)) else 0)
+            if (s2_match is True or s2_best_score >= 60) and s2_best_idx is not None and 0 <= s2_best_idx < len(stage2_results):
                 s2_winner = stage2_results[s2_best_idx]
-                print(f"[B-roll] Stage 2 WINNER chosen! Source: {s2_winner['label']}. Using real motion video!")
+                print(f"[B-roll] Stage 2 WINNER chosen (score={s2_best_score})! Source: {s2_winner['label']}. Using real motion video!")
                 _image_to_ken_burns_video(s2_winner["temp_v"], out_path, w, h, duration, niche=channel, caption="")
                 s2_extra = [r["temp_v"] for j_s, r in enumerate(stage2_results) if j_s != s2_best_idx]
                 _maybe_extract_shot_b(
                     segment_index, s2_winner["temp_v"], w, h, duration, channel,
-                    secondary_ready_paths=s2_extra, budget_fn=budget_exceeded,
+                    secondary_ready_paths=s2_extra, budget_fn=video_budget_exceeded,
                     used_urls=used_urls, query=query, narration=narration, topic=topic, alt_queries=alt_queries,
                 )
-                if used_urls is not None:
-                    used_urls.add(s2_winner["video_url"])
-                    used_urls.add(_candidate_fingerprint(s2_winner))
+                _mark_used_url(s2_winner["video_url"], used_urls)
+                _mark_used_url(_candidate_fingerprint(s2_winner), used_urls)
+                _save_broll_source_meta(segment_index, f"{str(s2_winner['label']).upper()} // STAGE2", s2_winner["video_url"])
+                try:
+                    with open(f"output/broll_{segment_index}_winner.json", "w") as wf:
+                        json.dump({"matched_query": s2_winner.get("title") or sanitized_q or query, "source": s2_winner["label"], "vscore": s2_best_score}, wf)
+                except Exception:
+                    pass
+                if os.path.exists(img_path):
+                    try: os.remove(img_path)
+                    except Exception: pass
                 for r in stage2_results:
                     for p in [r["temp_v"], r["temp_f"]]:
                         if os.path.exists(p):
@@ -4426,12 +4462,47 @@ def _fetch_broll_core(query: str, format_type: str, segment_index: int, duration
                             except Exception: pass
                 return out_path
             else:
-                print(f"[B-roll] Stage 2 candidates rejected by vision gatekeeper. Proceeding to authentic institutional photography.")
+                print(f"[B-roll] Stage 2 candidates rejected by vision gatekeeper (best_score={s2_best_score}).")
                 for r in stage2_results:
                     for p in [r["temp_v"], r["temp_f"]]:
                         if os.path.exists(p):
                             try: os.remove(p)
                             except Exception: pass
+
+    # ── V12.5 Tier V2: Broad Subject Video + Verified Reserve Rescue BEFORE static photos ──
+    if not video_budget_exceeded() and os.environ.get("BROLL_PREFER_PHOTOS") != "1":
+        try:
+            import sys as _sys_v2
+            from pipeline import precision_broll as _pr_v2
+            _subj_v2 = ""
+            try:
+                _subj_v2 = str(json.load(open("output/topic.json")).get("subject") or "")
+            except Exception:
+                pass
+            _broad_q_v2 = _subj_v2 or _make_clean_fallback(topic) or clean_fallback or sanitized_q or query
+            _v2_alts = [q_v for q_v in [sanitized_q, clean_fallback, general_fallback, query] + list(alt_queries or []) if q_v]
+            _got_v2 = _pr_v2.fetch(
+                _broad_q_v2, format_type, segment_index, duration, narration,
+                _v2_alts, used_urls, channel, topic, accept_min=min(_pr_v2.ACCEPT_MIN, 60), broad=False,
+            )
+            if _got_v2 and os.path.exists(out_path) and os.path.getsize(out_path) > 10_000:
+                if os.path.exists(img_path):
+                    try: os.remove(img_path)
+                    except Exception: pass
+                print(f"[B-roll] Segment {segment_index}: broad video subject search recovered real motion footage.")
+                return out_path
+            _got_res = _pr_v2._hold(
+                _sys_v2.modules[__name__], segment_index, out_path, w, h, duration,
+                channel, used_urls, query, narration, topic, fresh_reserve_only=True,
+            )
+            if _got_res and os.path.exists(out_path) and os.path.getsize(out_path) > 10_000:
+                if os.path.exists(img_path):
+                    try: os.remove(img_path)
+                    except Exception: pass
+                print(f"[B-roll] Segment {segment_index}: verified unused reserve clip secured motion footage before photo fallback.")
+                return out_path
+        except Exception as _v2_err:
+            print(f"[B-roll] broad video/reserve rescue note: {_v2_err}")
 
     # Ensure stale video credit files are strictly wiped before any image fallback
     stale_credit_f = f"output/broll_{segment_index}_credit.json"
@@ -4471,8 +4542,8 @@ def _fetch_broll_core(query: str, format_type: str, segment_index: int, duration
             except Exception as e:
                 print(f"[B-roll] NASA image fetch failed: {e}")
 
-    # Direct official Wikipedia / Wikimedia Commons HD photograph (fast recovery budget)
-    fast_img_deadline = max(deadline, time.monotonic() + 26.0)
+    # Direct official Wikipedia / Wikimedia Commons HD photograph (extreme-unknown-only fallback)
+    fast_img_deadline = min(seg_hard_deadline, max(deadline, time.monotonic() + float(os.environ.get("BROLL_PHOTO_RECOVERY_S", "20"))))
     if time.monotonic() <= fast_img_deadline and _wikipedia_hd_image(sanitized_q or topic or query, img_path, used_urls=used_urls, topic=topic, narration=narration) and _passes_dedup(img_path, "Wikipedia HD"):
         _save_broll_source_meta(segment_index, "WIKIMEDIA // ARCHIVE", "")
         try:
@@ -4781,6 +4852,10 @@ def _real_footage_hold(segment_index, query, format_type, duration, narration, u
         got = _pr.fetch(subject or query, format_type, segment_index, duration, narration,
                         [query], used_urls, channel, topic, accept_min=min(_pr.ACCEPT_MIN, 62), broad=True)
         if got and os.path.exists(out_path) and os.path.getsize(out_path) > 10_000:
+            _p_st = f"output/broll_{segment_index}.jpg"
+            if os.path.exists(_p_st):
+                try: os.remove(_p_st)
+                except OSError: pass
             print(f"[B-roll] Segment {segment_index}: broad subject retry found real footage.")
             return out_path
     except StopIteration:
@@ -4826,6 +4901,10 @@ def _real_footage_hold(segment_index, query, format_type, duration, narration, u
                         json.dump({"matched_query": f"hold from segment {j}", "source": "HOLD"}, wf)
                 except Exception:
                     pass
+                _p_st = f"output/broll_{segment_index}.jpg"
+                if os.path.exists(_p_st):
+                    try: os.remove(_p_st)
+                    except OSError: pass
                 print(f"[B-roll] Segment {segment_index}: real-footage HOLD from segment {j} (t={ss:.1f}s).")
                 return out_path
         except Exception as e:

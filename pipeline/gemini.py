@@ -527,6 +527,17 @@ def _post_with_rotation(
     max_attempts = len(_shared_pool)
     server_error_count = 0
     notfound_count = 0
+    net_timeout_count = 0
+    has_media = isinstance(payload, dict) and any(
+        isinstance(p, dict) and ("inlineData" in p or "fileData" in p)
+        for c in (payload.get("contents") or []) if isinstance(c, dict)
+        for p in (c.get("parts") or [])
+    )
+    if isinstance(timeout, tuple):
+        req_timeout = timeout
+    else:
+        _r_cap = int(os.environ.get("GEMINI_READ_TIMEOUT_S", "95" if has_media else "65"))
+        req_timeout = (12, min(int(timeout), _r_cap))
     for attempt in range(max_attempts):
         key = _shared_pool.get_available_key(pool_model, quick=quick)
         if not key:
@@ -545,7 +556,7 @@ def _post_with_rotation(
         for k_attempt in range(same_key_attempts):
             try:
                 resp = requests.post(
-                    url, json=payload, timeout=timeout,
+                    url, json=payload, timeout=req_timeout,
                     headers={"Content-Type": "application/json"},
                 )
                 if resp.status_code == 200:
@@ -644,6 +655,17 @@ def _post_with_rotation(
                     resp.raise_for_status()
 
             except requests.exceptions.RequestException as exc:
+                if isinstance(exc, requests.exceptions.Timeout):
+                    net_timeout_count += 1
+                    _shared_pool.mark_failed(key, 0, transient=True, model=model_name)
+                    if net_timeout_count >= 2:
+                        print(f"[GeminiClient] Timeout repeated on {model_name or 'model'} ({net_timeout_count} key slots). Fast-failing over to next model...")
+                        if model_name:
+                            _MODEL_OVERLOAD[model_name] = time.time() + min(OVERLOAD_COOLDOWN_S, 180.0)
+                            _shared_pool._save_state()
+                        raise RuntimeError(f"Model {model_name} read-timeout across {net_timeout_count} key slots; failing over")
+                    print(f"[GeminiClient] Timeout on key slot {slot} ({exc}). Rotating key without same-key retry...")
+                    break
                 if k_attempt < same_key_attempts - 1:
                     wait_s = 1.0 if quick else (k_attempt + 1) * 2
                     print(f"[GeminiClient] Network error on key slot {slot} (attempt {k_attempt+1}/{same_key_attempts}): {exc}. Waiting {wait_s}s...")
@@ -791,6 +813,7 @@ class GeminiClient:
                     or "permanently disabled" in _err_l
                     or "server " in _err_l
                     or "404 across" in _err_l
+                    or "read-timeout" in _err_l
                 )
                 # Strip tools and retry the same model ONLY when the model itself isn't dead/overloaded
                 if payload.get("tools") and not _model_dead:

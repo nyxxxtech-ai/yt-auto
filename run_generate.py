@@ -569,7 +569,7 @@ def main():
             _wa.release()
             _p7._SM_CACHE.clear(); _p7._MOTION_CACHE.clear()
             _ym_rel._SCENE_CACHE.clear(); _ym_rel._BARS.clear()
-            _pb_rel._SEARCH_CACHE.clear(); _pb_rel._RESERVE.clear()
+            _pb_rel._SEARCH_CACHE.clear(); _pb_rel._RESERVE.clear(); _pb_rel._SEG_BAD_MEDIA.clear()
             import gc as _gc, ctypes as _ctypes
             _gc.collect()
             _ctypes.CDLL("libc.so.6").malloc_trim(0)
